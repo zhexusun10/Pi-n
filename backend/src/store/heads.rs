@@ -72,6 +72,16 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
             INSERT INTO run_heads SELECT run_id,MIN(sequence),MAX(sequence),COUNT(*)
                 FROM events WHERE run_id IN (OLD.run_id,NEW.run_id) GROUP BY run_id;
          END;
+         -- Image bodies are part of history even though an in-place repair
+         -- leaves every event sequence untouched. Normal Run deletion drops
+         -- the head first and must not invalidate unrelated cached histories.
+         CREATE TRIGGER IF NOT EXISTS image_repair AFTER UPDATE ON event_images BEGIN
+            UPDATE run_head_epoch SET epoch=epoch+1, repairs=repairs+1;
+         END;
+         CREATE TRIGGER IF NOT EXISTS image_delete AFTER DELETE ON event_images
+         WHEN EXISTS (SELECT 1 FROM run_heads WHERE run_id=OLD.run_id) BEGIN
+            UPDATE run_head_epoch SET epoch=epoch+1, repairs=repairs+1;
+         END;
          CREATE TRIGGER IF NOT EXISTS head_repair AFTER UPDATE ON events BEGIN
             DELETE FROM checkpoints WHERE (run_id=OLD.run_id AND sequence>=OLD.sequence)
                                        OR (run_id=NEW.run_id AND sequence>=NEW.sequence);

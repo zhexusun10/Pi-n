@@ -1,5 +1,5 @@
 import { t } from "../../i18n";
-import React, { Suspense, lazy, useState, useRef, useLayoutEffect, useEffect, useId, useCallback, useSyncExternalStore } from "react";
+import React, { useState, useRef, useLayoutEffect, useEffect, useId, useCallback, useSyncExternalStore } from "react";
 import { motion, AnimatePresence, useIsPresent, useReducedMotion } from "motion/react";
 import {
   ArrowUp,
@@ -23,10 +23,7 @@ import { ComposerNotice } from "./ComposerNotice";
 import { ComposerModelSelector } from "./ComposerModelSelector";
 import { AmbientHookButton } from "../ambient-hook/AmbientHookButton";
 import { ImagePreviewModal } from "../modals/ImagePreviewModal";
-
-const LazyScopedModelsModal = lazy(() =>
-  import("../modals/ScopedModelsModal").then(module => ({ default: module.ScopedModelsModal })),
-);
+import { LazyScopedModelsModal } from "../modals/lazyDialogs";
 import { ImageContextMenu } from "./ImageContextMenu";
 import type { ContextMenuAnchor } from "./context-menu";
 import { prepareSubmission } from "./prompt-input/prepareSubmission";
@@ -811,9 +808,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         </AnimatePresence>
         <AnimatePresence>
           {commands.scopedModelsOpen && (
-            <Suspense key="scoped-models-modal" fallback={null}>
-              <LazyScopedModelsModal onClose={commands.closeScopedModels} />
-            </Suspense>
+            <LazyScopedModelsModal key="scoped-models-modal" onClose={commands.closeScopedModels} />
           )}
         </AnimatePresence>
         {(commandError || commands.notice || commands.ui) && (

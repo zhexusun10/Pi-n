@@ -860,18 +860,10 @@ fn load_run_search_data(
     run_id: &str,
 ) -> Result<Option<RunSearchData>, String> {
     let mut statement = connection
-        .prepare_cached(
-            "SELECT sequence, timestamp, planning_id, nested_planning_id,
-                CASE WHEN json_valid(payload) THEN json_remove(payload,
-                    '$.images','$.output','$.execution.output','$.execution.metrics','$.metrics')
-                ELSE NULL END
-             FROM events
-             WHERE run_id = ?1
-             ORDER BY sequence ASC",
-        )
+        .prepare_cached(crate::store::REDUCED_EVENTS_SQL)
         .map_err(|e| e.to_string())?;
 
-    let mut rows = statement.query(params![run_id]).map_err(|e| e.to_string())?;
+    let mut rows = statement.query(params![run_id, 0]).map_err(|e| e.to_string())?;
     let mut state = Snapshot {
         run_id: run_id.to_string(),
         ..Default::default()
@@ -904,20 +896,16 @@ fn load_run_search_data(
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         let sequence: i64 = row.get(0).map_err(|e| e.to_string())?;
         let timestamp: u64 = row.get(1).map_err(|e| e.to_string())?;
-        let col_planning_id: Option<String> = row.get(2).map_err(|e| e.to_string())?;
-        let col_nested_planning_id: Option<String> = row.get(3).map_err(|e| e.to_string())?;
-        let payload: Option<String> = row.get(4).map_err(|e| e.to_string())?;
-
-        if let Some(id) = col_planning_id.as_deref() {
-            record_planning_id(id, sequence, timestamp);
+        for column in [2, 3] {
+            if let Some(id) = row.get_ref(column).map_err(|e| e.to_string())?
+                .as_str_or_null().map_err(|e| e.to_string())?
+            {
+                record_planning_id(id, sequence, timestamp);
+            }
         }
-        if let Some(id) = col_nested_planning_id.as_deref() {
-            record_planning_id(id, sequence, timestamp);
-        }
-
-        let Some(kind) = payload
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<EventKind>(raw).ok())
+        let payload = row.get_ref(4).map_err(|e| e.to_string())?
+            .as_str_or_null().map_err(|e| e.to_string())?;
+        let Some(kind) = payload.and_then(|raw| crate::store::reduced_event(raw).ok())
         else {
             return Ok(None);
         };
@@ -1153,7 +1141,7 @@ fn load_run_search_data(
         }
 
         let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::model::apply(
+            crate::model::project_event(
                 &mut state,
                 &Event {
                     sequence,
@@ -1166,8 +1154,6 @@ fn load_run_search_data(
         if !applied {
             return Ok(None);
         }
-        state.events.clear();
-        state.run_metrics = None;
     }
 
     let is_serial = state.plan_type.as_deref() == Some("serial");
@@ -1548,9 +1534,9 @@ fn visit_execution_lines(
                 break;
             }
         }
-        let Ok(chunk) = row.get::<_, String>(1) else {
-            break;
-        };
+        // Complete lines can be visited directly in SQLite's current row.
+        let Ok(value) = row.get_ref(1) else { break };
+        let Ok(chunk) = value.as_str() else { break };
         let slice = match end_offset {
             Some(limit) if offset.saturating_add(chunk.len()) > limit => {
                 let mut take = limit - offset;
@@ -1559,7 +1545,7 @@ fn visit_execution_lines(
                 }
                 &chunk[..take]
             }
-            _ => chunk.as_str(),
+            _ => chunk,
         };
 
         let mut start = 0;
@@ -1777,48 +1763,45 @@ fn clean_user_message(raw: &str) -> String {
         }
     }
 
-    // Strip `<file name="...">...</file>` blocks and managed attachment mentions.
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while !rest.is_empty() {
-        if let Some(after_open) = rest.strip_prefix("<file name=\"") {
-            if let Some(close_tag) = after_open.find("</file>") {
-                rest = &after_open[close_tag + "</file>".len()..];
-                rest = rest.trim_start_matches([' ', '\t', '\r', '\n']);
-                continue;
-            }
+    // Cache the next exact file tag. A single-character search for '@' can
+    // skip plain UTF-8 text without rescanning the suffix at every address.
+    let next_file = |start: usize| {
+        text[start..].find("<file name=\"").map_or(text.len(), |i| start + i)
+    };
+    let mut file = next_file(0);
+    let mut start = 0;
+    let mut out = String::new();
+    while start < text.len() {
+        let pos = text[start..file].find('@').map_or(file, |i| start + i);
+        out.push_str(&text[start..pos]);
+        if pos == text.len() {
+            break;
         }
-        if rest.starts_with('@')
-            && (out.is_empty() || out.chars().last().is_some_and(char::is_whitespace))
-        {
-            if let Some(consumed) = match_managed_attachment_mention(rest) {
-                rest = &rest[consumed..];
-                rest = rest.trim_start_matches([' ', '\t']);
+        let rest = &text[pos..];
+        let tail = if pos == file {
+            let Some((_, tail)) = rest.split_once("</file>") else {
+                // All remaining opening tags are literal. Still check mentions.
+                file = text.len();
+                start = pos;
                 continue;
-            }
-        }
-        let next_pos = next_special_offset(rest);
-        if next_pos == 0 {
-            let ch = rest.chars().next().unwrap();
-            out.push(ch);
-            rest = &rest[ch.len_utf8()..];
+            };
+            tail.trim_start_matches([' ', '\t', '\r', '\n'])
         } else {
-            out.push_str(&rest[..next_pos]);
-            rest = &rest[next_pos..];
+            let boundary = out.is_empty() || out.ends_with(char::is_whitespace);
+            let Some(consumed) = boundary.then(|| match_managed_attachment_mention(rest)).flatten() else {
+                out.push('@');
+                start = pos + 1;
+                continue;
+            };
+            rest[consumed..].trim_start_matches([' ', '\t'])
+        };
+        start = text.len() - tail.len();
+        if start > file {
+            file = next_file(start);
         }
     }
-    out.trim().to_string()
-}
-
-fn next_special_offset(text: &str) -> usize {
-    let file_pos = text.find("<file name=\"");
-    let at_pos = text.find('@');
-    match (file_pos, at_pos) {
-        (Some(a), Some(b)) => a.min(b),
-        (Some(a), None) => a,
-        (None, Some(b)) => b,
-        (None, None) => text.len(),
-    }
+    let trimmed = out.trim();
+    if trimmed.len() == out.len() { out } else { trimmed.to_owned() }
 }
 
 fn match_managed_attachment_mention(text: &str) -> Option<usize> {

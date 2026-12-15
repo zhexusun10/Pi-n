@@ -20,6 +20,9 @@
 /* The transparent macOS drag strip already provides space above both headers. */
 .has-desktop-titlebar .is-tauri-macos .workbench {
   --workbench-header-height: 38px;
+  --conversation-titlebar-overlap: var(--workbench-titlebar-inset, 0px);
+  padding-top: var(--workbench-titlebar-inset, 0px);
+  background-clip: content-box;
 }
 
 .workbench.resizing {

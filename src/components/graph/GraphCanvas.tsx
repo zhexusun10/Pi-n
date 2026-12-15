@@ -6,7 +6,8 @@ import { useAnimatedNodes } from "../../hooks/useAnimatedNodes";
 import { useGraphViewport } from "../../hooks/useGraphViewport";
 import { dependencyChain, filterGraph, type GraphFilter } from "../../lib/graphInspection";
 import { GraphStatusFilter } from "./GraphStatusFilter";
-import type { WorkNode } from "./TaskNode";
+import { TaskNode, type WorkNode } from "./TaskNode";
+import { SmoothWorkflowEdge } from "./WorkflowEdge";
 import { graphFitOptions, overviewViewport, runningViewportForGraph, taskNodeStrokeMetrics } from "../../lib/graphFit";
 
 /** Synchronize the viewport with the committed React Flow positions before paint. */
@@ -58,9 +59,13 @@ function FitGraphButton({ onFitStart }: { onFitStart: () => void }) {
 }
 
 /** Streaming conversation changes do not need to resubscribe/render the graph canvas. */
-export const GraphCanvas = memo(function GraphCanvas({ runKey, planning, savingNodeId, canvasRef, nodes, edges, nodeTypes, edgeTypes, tokens, onSelect, onPaneContextMenu }: {
+const defaultNodes = { work: TaskNode };
+const defaultEdges = { workflow: SmoothWorkflowEdge };
+
+export const GraphCanvas = memo(function GraphCanvas({ runKey, planning, savingNodeId, canvasRef, nodes, edges, nodeTypes = defaultNodes, edgeTypes = defaultEdges, tokens, onSelect, onPaneContextMenu, onCanvasReady }: {
   runKey: string; planning: boolean; savingNodeId?: string; canvasRef: React.RefObject<HTMLDivElement | null>;
-  nodes: WorkNode[]; edges: Edge[]; nodeTypes: NodeTypes; edgeTypes: EdgeTypes;
+  onCanvasReady?: () => void;
+  nodes: WorkNode[]; edges: Edge[]; nodeTypes?: NodeTypes; edgeTypes?: EdgeTypes;
   tokens: { graphEdgeDefault: string; graphEdgeFeedback: string; graphGridDot: string };
   onSelect: (id: string) => void;
   onPaneContextMenu: (event: React.MouseEvent | MouseEvent) => void;
@@ -70,6 +75,7 @@ export const GraphCanvas = memo(function GraphCanvas({ runKey, planning, savingN
   const visible = useMemo(() => filterGraph(nodes, edges, filter), [nodes, edges, filter]);
   const animated = useAnimatedNodes(visible.nodes, runKey);
   const { ready, initialize, synchronize, manualFit } = useGraphViewport(runKey, true, visible.nodes, visible.edges, planning, canvasRef);
+  useLayoutEffect(() => { if (ready) onCanvasReady?.(); }, [ready, onCanvasReady]);
   const selected = visible.nodes.find(node => node.data.selected)?.id;
   const hoveredFocus = hovered !== selected && visible.nodes.some(node => node.id === hovered) ? hovered : "";
   const selectedChain = useMemo(() => selected ? dependencyChain(edges, selected) : null, [edges, selected]);

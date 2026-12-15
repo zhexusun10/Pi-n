@@ -5,7 +5,9 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 const DELTA_BYTES: usize = 4 * 1024;
-const DELTA_INTERVAL: Duration = Duration::from_millis(50);
+// Only subsequent, compatible deltas wait. Keep the leading edge immediate
+// and halve the commit rate of a steady stream without delaying barriers.
+const DELTA_INTERVAL: Duration = Duration::from_millis(100);
 const READ_TIMEOUT: Duration = Duration::from_millis(100);
 
 #[derive(Default)]

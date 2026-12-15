@@ -4,22 +4,6 @@ import { Handle, Position, type NodeProps, type Node } from "@xyflow/react";
 import { ExecutionTimeTookText } from "../ExecutionTimeTook";
 import { type Execution, type FeedbackExhaustion, type Status } from "../../types";
 
-export const phaseText: Record<string, string> = {
-  draft: t("草稿"),
-  planning: t("规划中"),
-  awaiting_approval: t("等待审批"),
-  running: t("执行中"),
-  paused: t("已暂停"),
-  pausing: t("正在暂停"),
-  completed: t("已完成"),
-  followup: t("源目录直改中"),
-  publishing: t("正在写回工作文件夹"),
-  merging: t("merger 修复冲突中"),
-  publication_failed: t("回写失败"),
-  needs_attention: t("需要介入"),
-  rejected: t("已拒绝"),
-};
-
 export type WorkNode = Node<{
   id: string;
   task: string;

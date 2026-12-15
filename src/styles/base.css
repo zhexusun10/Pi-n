@@ -90,6 +90,16 @@
     background-color: var(--edge-scrollbar-color);
   }
 
+  /* WebKit can cache the inherited color in either direction. Use the same
+     pointer state for both paints, leaving an active drag to the native thumb. */
+  [data-edge-scrollbar="sidebar"]::-webkit-scrollbar-thumb:not(:active) {
+    background-color: transparent;
+  }
+
+  [data-edge-scrollbar="sidebar"][data-scrollbar-hover]::-webkit-scrollbar-thumb:not(:active) {
+    background-color: var(--scrollbar-thumb);
+  }
+
   @supports not selector(::-webkit-scrollbar) {
     [data-edge-scrollbar] {
       scrollbar-color: var(--edge-scrollbar-color) transparent;
@@ -364,18 +374,14 @@ h3 {
   pointer-events: none;
 }
 
-/* Continue the workbench surface under the transparent drag strip. On Home
-   the background already reaches the top. Keep interactive content below it. */
-.has-desktop-titlebar .app-shell.is-tauri-macos:not(.landing-active)::before {
-  content: "";
-  grid-area: 1 / 2;
-  height: var(--desktop-titlebar-inset);
+/* The workbench clips at the window edge so messages can scroll behind the
+   transparent drag strip. Keep controls below it, including absolute overlays. */
+.has-desktop-titlebar .app-shell.is-tauri-macos:not(.landing-active) .main {
+  --workbench-titlebar-inset: var(--desktop-titlebar-inset);
   background: var(--bg-surface);
-  border-top-left-radius: var(--window-radius);
-  pointer-events: none;
 }
 
-.has-desktop-titlebar .app-shell.is-tauri-macos .main {
+.has-desktop-titlebar .app-shell.is-tauri-macos.landing-active .main {
   margin-top: var(--desktop-titlebar-inset);
   border-top-left-radius: 0;
 }

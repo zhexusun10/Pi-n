@@ -1,7 +1,7 @@
 //! Disposable sidebar projection: no Store::load, transcript hydration, Git
 //! inspection, schema changes or runtime lock. Only business metadata is reduced;
 //! the canonical reducer remains the authority for phase and active work.
-use crate::model::{apply_without_metrics, Event, Snapshot};
+use crate::model::{project_event, Event, Snapshot};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use std::{
@@ -312,14 +312,7 @@ fn read_single_run_summary_from(
 ) -> Result<(CachedRunOutcome, Option<Snapshot>), String> {
     // Keep at most one Run's business projection; omit heavy current fields.
     let mut statement = transaction
-        .prepare_cached(
-            "SELECT sequence, timestamp,
-                CASE WHEN json_valid(payload) THEN json_remove(payload,
-                    '$.images','$.output','$.execution.output','$.execution.metrics','$.metrics')
-                    ELSE NULL END
-             FROM events WHERE run_id = ?1 AND sequence > ?2
-             ORDER BY sequence",
-        )
+        .prepare_cached(super::REDUCED_EVENTS_SQL)
         .map_err(|e| e.to_string())?;
     let mut rows = statement
         .query(params![id, after_sequence])
@@ -329,16 +322,15 @@ fn read_single_run_summary_from(
         let sequence = row.get(0).map_err(|e| e.to_string())?;
         let timestamp = row.get(1).map_err(|e| e.to_string())?;
         latest = Some((timestamp, sequence));
-        let payload: Option<String> = row.get(2).map_err(|e| e.to_string())?;
-        *replay_bytes = replay_bytes.saturating_add(payload.as_ref().map_or(0, String::len));
-        let kind = payload
-            .as_deref()
-            .and_then(|payload| serde_json::from_str(payload).ok());
+        let payload = row.get_ref(4).map_err(|e| e.to_string())?
+            .as_str_or_null().map_err(|e| e.to_string())?;
+        *replay_bytes = replay_bytes.saturating_add(payload.map_or(0, str::len));
+        let kind = payload.and_then(|payload| super::reduced_event(payload).ok());
         let succeeded = kind.is_some_and(|kind| {
             // Invalid references in a damaged Run must not poison the cache
             // mutex or prevent unrelated Runs/settings from loading.
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                apply_without_metrics(
+                project_event(
                     &mut state,
                     &Event {
                         sequence,
@@ -353,8 +345,6 @@ fn read_single_run_summary_from(
             eprintln!("[Pi^n] Sidebar metadata unavailable for Run {id}");
             return Ok((CachedRunOutcome::Unavailable, None));
         }
-        state.events.clear();
-        state.run_metrics = None;
     }
     let summary = latest.and_then(|(time, sequence)| build_summary(&state, time, sequence));
     Ok((CachedRunOutcome::Summary(summary), Some(state)))

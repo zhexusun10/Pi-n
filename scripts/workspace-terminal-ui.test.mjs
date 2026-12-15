@@ -804,6 +804,12 @@ for (const platform of ["macos", "windows"]) {
       const workbenchRadius = await page.locator(".workbench").evaluate((el) => getComputedStyle(el).borderRadius);
       assert.equal(cardRadius, workbenchRadius, "terminal corner radius must match workbench");
 
+      // The resize handle shares the sidebar divider's stacking context.
+      const sidebarAboveTerminal = () => card.evaluate(el => {
+        const { left, top, height } = el.getBoundingClientRect();
+        return document.elementFromPoint(left + 2, top + height / 2)?.matches(".sidebar-resizer");
+      });
+      assert.ok(await sidebarAboveTerminal(), "the dock must not cover the sidebar edge");
       const wbCardBox = await card.boundingBox();
       assert.ok(Math.abs(wbCardBox.x - workbenchBox.x) <= 1, "terminal left edge aligns with workbench");
       assert.ok(Math.abs(wbCardBox.width - workbenchBox.width) <= 1, "terminal width aligns with workbench");
@@ -829,7 +835,12 @@ for (const platform of ["macos", "windows"]) {
       assert.equal(await page.locator(".prompt-box-terminal-dot").count(), 1,
         "minimized terminal retains active session dot on composer button");
 
-      const fullWorkbenchBox = await page.locator(".workbench").boundingBox();
+      // On macOS the workbench extends behind the transparent titlebar, but terminal controls stay below it.
+      const fullWorkbenchBox = await page.locator(".workbench").evaluate(el => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        const inset = parseFloat(getComputedStyle(el).paddingTop);
+        return { x, y: y + inset, width, height: height - inset };
+      });
 
       // Restore via composer terminal button -> still same single PTY session.
       await page.locator('[data-testid="composer-terminal-toggle"]').click();
@@ -839,10 +850,11 @@ for (const platform of ["macos", "windows"]) {
         1,
       );
 
-      // Maximizing should leave no inset around the terminal.
+      // Maximizing should fill the workbench content area.
       await page.locator('[data-terminal-action="maximize"]').click();
       assert.equal(await dock.getAttribute("data-terminal-mode"), "maximized");
       assert.equal(await dividerStyle(), "none", "no divider in maximized mode");
+      assert.ok(await sidebarAboveTerminal(), "the maximized terminal must not cover the sidebar edge");
       const maxCardBox = await card.boundingBox();
       assert.ok(Math.abs(maxCardBox.x - fullWorkbenchBox.x) <= 1, `max x (${maxCardBox.x}) matches workbench x (${fullWorkbenchBox.x})`);
       assert.ok(Math.abs(maxCardBox.y - fullWorkbenchBox.y) <= 1, `max y (${maxCardBox.y}) matches workbench y (${fullWorkbenchBox.y})`);

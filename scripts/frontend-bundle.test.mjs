@@ -23,7 +23,7 @@ before(async () => {
     } }],
   });
   server = await preview({ logLevel: "error", build: { outDir: directory },
-    preview: { host: "127.0.0.1", port: 0, strictPort: false } });
+    preview: { host: "127.0.0.1", port: 0, strictPort: false, open: false } });
   origin = `http://127.0.0.1:${server.httpServer.address().port}`;
   browser = await connectOrLaunchBrowser();
 });
@@ -65,11 +65,22 @@ test("production entry keeps the graph and Markdown engines out of the initial J
     const deferred = /\/src\/(?:hooks\/useGraphElements|lib\/graphLayout|services\/(?:transcriptParser|ambientHook)|utils\/imageCompress|components\/terminal\/WorkspaceTerminalHost)\.tsx?$/;
     for (const id of modules) assert.doesNotMatch(id, deferred, `${name} should defer ${id} until the feature is used`);
   }
+  for (const name of startup) assert.doesNotMatch(name, /\/i18n-en-/);
+  for (const name of staticClosure(workbench)) {
+    const modules = chunks.get(name).modules.map(id => id.replaceAll("\\", "/"));
+    assert.ok(!modules.some(id => !/\.css(?:\?|$)/.test(id) && /\/node_modules\/(?:@xyflow|katex)\//.test(id)), name);
+  }
+  for (const dialog of chunks.values()) {
+    if (!/Modal-[\w-]+\.js$/.test(dialog.fileName)) continue;
+    for (const dependency of dialog.imports) assert.ok(startup.has(dependency),
+      `${dialog.fileName} cannot retry a cached failure of static dependency ${dependency}`);
+  }
   for (const item of chunks.values()) assert.ok(item.size < 500_000,
     `${item.fileName} is ${(item.size / 1000).toFixed(1)} kB, exceeding the default Vite warning limit`);
 });
 
-async function setupPage({ planType = "graph", running = false, twoRuns = false, twoProjects = false } = {}) {
+async function setupPage({ planType = "graph", running = false, twoRuns = false, twoProjects = false,
+  language = "en", extraRuns = 0, math = false } = {}) {
   const repository = "/mock/lazy-project";
   const config = { repository, model: "test/model", maxParallel: 2, maxFeedback: 3, autoApprove: false };
   const graph = { originalGoal: "Load a conversation", nodes: [{ id: "task", task: "Task" }], edges: [] };
@@ -78,17 +89,23 @@ async function setupPage({ planType = "graph", running = false, twoRuns = false,
   const snapshots = { [snapshot.runId]: snapshot, ...(twoRuns ? {
     "other-run": { ...snapshot, runId: "other-run", graph: { ...graph, originalGoal: "Other conversation" } },
   } : {}) };
+  for (let i = 1; i <= extraRuns; i++) snapshots[`extra-${i}`] = { ...snapshot, runId: `extra-${i}`, title: `Conversation ${i}` };
+  if (math) {
+    const output = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Answer: $x^2$" }] } }) + "\n";
+    snapshots["other-run"].executions = [{ id: "math", node: "task", status: "completed", output, outputBytes: Buffer.byteLength(output),
+      revision: 1, attempt: 1, startedAt: 1, completedAt: 2, sessionId: "s", worktree: "/mock", before: "", after: "" }];
+  }
   const empty = { ...snapshot, runId: "", config: null, phase: "draft", approved: false,
     graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {} };
   const repositoryInfo = { path: repository, name: "Project", branch: "main", head: "", clean: true };
   const context = await browser.newContext({ viewport: { width: 1280, height: 768 }, reducedMotion: "no-preference" });
   const projects = [{ id: repository, path: repository, name: "Project", lastOpened: 1 }];
   if (twoProjects) projects.push({ id: "/mock/other", path: "/mock/other", name: "Other", lastOpened: 0 });
-  await context.addInitScript(({ projects, config }) => {
-    localStorage.setItem("pi_n_language_v1", "en");
+  await context.addInitScript(({ projects, config, language }) => {
+    localStorage.setItem("pi_n_language_v1", language);
     localStorage.setItem("pi_n_projects", JSON.stringify(projects));
     localStorage.setItem("pi_n_config", JSON.stringify(config));
-  }, { projects, config });
+  }, { projects, config, language });
   await context.route("**/api/*", async route => {
     const command = new URL(route.request().url()).pathname.slice(5);
     const body = route.request().postDataJSON();
@@ -116,6 +133,214 @@ async function setupPage({ planType = "graph", running = false, twoRuns = false,
   page.on("pageerror", error => errors.push(String(error)));
   return { context, page, errors };
 }
+
+test("Chinese Direct conversations download neither English nor graph code, and typeset math on demand", { timeout: 20_000 }, async () => {
+  const { context, page, errors } = await setupPage({ language: "zh-CN", planType: "serial", twoRuns: true, math: true });
+  const requests = [];
+  page.on("request", request => requests.push(new URL(request.url()).pathname));
+  try {
+    await page.goto(origin, { waitUntil: "networkidle" });
+    await page.locator('[data-run-id="lazy-run"]').click();
+    await page.locator(".pane-bottom-chat textarea").waitFor();
+    assert.ok(!requests.some(path => /\/(?:i18n-en|GraphCanvas|katex)-/.test(path)));
+    await page.locator('[data-run-id="other-run"]').click();
+    await page.locator(".katex").first().waitFor({ timeout: 5000 });
+    assert.ok(requests.some(path => path.includes("/katex-")));
+    assert.ok(!requests.some(path => /\/(?:i18n-en|GraphCanvas)-/.test(path)));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("failed KaTeX download recovers in place after reconnect, without reloading the page", { timeout: 20_000 }, async () => {
+  const { context, page, errors } = await setupPage({ planType: "serial", twoRuns: true, math: true });
+  let offline = true;
+  await page.route("**/assets/katex-*.js", route => offline ? route.fulfill({ status: 503, body: "offline" }) : route.continue());
+  try {
+    await page.goto(origin, { waitUntil: "networkidle" });
+    const failed = page.waitForEvent("console", message => message.text().includes("Could not typeset math"));
+    await page.locator('[data-run-id="other-run"]').click();
+    await failed;
+    assert.equal(await page.locator(".math-pending").first().textContent(), "x^2");
+    offline = false;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.locator(".katex").first().waitFor({ timeout: 5000 });
+    assert.equal(await page.locator(".math-pending").count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("Escape cancels a slow language confirmation without stranding Settings", { timeout: 20_000 }, async () => {
+  const { context, page, errors } = await setupPage();
+  const gate = Promise.withResolvers();
+  await page.route("**/assets/ConfirmModal-*.js", async route => {
+    await gate.promise;
+    await route.continue().catch(() => {});
+  });
+  try {
+    await page.goto(origin, { waitUntil: "networkidle" });
+    await page.locator(".sidebar-bottom-btn").click();
+    const language = page.getByRole("combobox", { name: "Interface language", exact: true });
+    await language.click();
+    await language.press("ArrowUp");
+    await language.press("Enter");
+    await page.locator(".settings-modal[inert]").waitFor({ timeout: 5000 });
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.querySelector(".settings-modal")?.inert === false, null, { timeout: 3000 });
+    assert.equal(await language.evaluate(el => el === document.activeElement), true);
+    gate.resolve();
+    await page.waitForLoadState("networkidle");
+    assert.equal(await page.getByRole("alertdialog").count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { gate.resolve(); await context.close(); }
+});
+
+test("Settings opens without its nested confirmation and retries that dialog independently", { timeout: 20_000 }, async () => {
+  const { context, page, errors } = await setupPage();
+  let offline = true;
+  await page.route("**/assets/ConfirmModal-*.js", route => offline ? route.fulfill({ status: 503, body: "offline" }) : route.continue());
+  try {
+    await page.goto(origin, { waitUntil: "networkidle" });
+    await page.locator(".sidebar-bottom-btn").click();
+    const settings = page.locator(".settings-modal");
+    await settings.waitFor({ timeout: 5000 });
+    const language = page.getByRole("combobox", { name: "Interface language", exact: true });
+    await language.click();
+    await language.press("ArrowUp");
+    await language.press("Enter");
+    const retry = page.getByRole("alertdialog").getByRole("button", { name: "Retry" });
+    await retry.waitFor({ timeout: 5000 });
+    offline = false;
+    await retry.click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Cancel", exact: true }).click({ timeout: 5000 });
+    assert.equal(await settings.count(), 1);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+for (const [name, selector] of [["SettingsModal", ".settings-modal"], ["SearchModal", ".workspace-search-modal"]]) {
+  test(`a failed ${name} can retry without losing the draft or unmounting the app`, { timeout: 20_000 }, async () => {
+    const { context, page, errors } = await setupPage();
+    let failed = true;
+    await page.route(`**/assets/${name}-*.js`, route => failed ? route.fulfill({ status: 503, body: "offline" }) : route.continue());
+    try {
+      await page.goto(origin, { waitUntil: "networkidle" });
+      await page.route("**/*.css", route => route.fulfill({ status: 503, body: "offline" }));
+      const input = page.locator(".landing-screen textarea");
+      await input.fill("Keep this draft");
+      if (name === "SearchModal") await page.keyboard.press("Control+g");
+      else await page.locator(".sidebar-bottom-btn").click();
+      const warning = page.getByRole("alertdialog", { name: /Could not load the dialog/ });
+      await warning.waitFor({ timeout: 5000 });
+      assert.equal(await input.inputValue(), "Keep this draft");
+      failed = false;
+      await warning.getByRole("button", { name: "Retry" }).click();
+      await page.locator(selector).waitFor({ timeout: 5000 });
+      await page.keyboard.press("Escape");
+      await page.locator(selector).waitFor({ state: "detached" });
+      if (name === "SearchModal") assert.equal(await input.evaluate(el => el === document.activeElement), true,
+        "the retried dialog restores focus to the original keyboard opener");
+      assert.equal(await input.inputValue(), "Keep this draft");
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
+
+test("a failed graph download can retry independently of the conversation", { timeout: 20_000 }, async () => {
+  const { context, page, errors } = await setupPage();
+  let offline = true;
+  await page.route("**/assets/GraphCanvas-*.js", route => offline ? route.fulfill({ status: 503, body: "offline" }) : route.continue());
+  try {
+    await page.goto(origin, { waitUntil: "networkidle" });
+    await page.locator('[data-run-id="lazy-run"]').click();
+    const draft = page.locator(".pane-bottom-chat textarea");
+    await draft.fill("Keep this follow-up");
+    const retry = page.locator(".graph-canvas").getByRole("button", { name: "Retry" });
+    await retry.waitFor({ timeout: 5000 });
+    offline = false;
+    await retry.click();
+    await page.locator('.graph-canvas .react-flow__node[data-id="task"]').waitFor({ timeout: 5000 });
+    assert.equal(await draft.inputValue(), "Keep this follow-up");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("folding a large conversation group preserves keyboard focus on the heading", { timeout: 15_000 }, async () => {
+  const { context, page, errors } = await setupPage({ extraRuns: 110 });
+  try {
+    await page.addInitScript(() => localStorage.setItem("pi-n-format-1:/mock:pi_n_pinned_runs", JSON.stringify({ "lazy-run": "blue" })));
+    await page.goto(origin, { waitUntil: "networkidle" });
+    const heading = page.getByRole("button", { name: "Earlier", exact: true });
+    await heading.focus();
+    for (const expanded of [false, true]) {
+      await page.keyboard.press("Enter");
+      assert.equal(await heading.getAttribute("aria-expanded"), String(expanded));
+      assert.equal(await heading.evaluate(el => el === document.activeElement), true);
+    }
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.runIndex), "1");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("a thousand sidebar cards stay windowed across scrolling and drag reorder", { timeout: 25_000 }, async () => {
+  const { context, page, errors } = await setupPage({ extraRuns: 999 });
+  try {
+    await page.goto(origin, { waitUntil: "networkidle" });
+    const list = page.locator(".runs-list");
+    const rows = list.locator(".run-item");
+    const row = index => list.locator(`[data-run-index="${index}"]`);
+    await row(0).waitFor();
+    assert.ok(await rows.count() < 60);
+    const pitch = await list.evaluate(el => el.scrollHeight / 1000);
+    assert.equal(pitch, 39);
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await row(995).waitFor({ timeout: 4000 });
+    assert.ok(await rows.count() < 60);
+    await list.evaluate((el, top) => { el.scrollTop = top; }, 500 * pitch);
+    await row(505).waitFor({ timeout: 4000 });
+    const id = await row(505).getAttribute("data-run-id");
+    const box = await row(505).boundingBox();
+    await page.mouse.move(box.x + 20, box.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 20, box.y + 12 + 2 * pitch, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForFunction(id => document.querySelector('[data-run-index="507"]')?.dataset.runId === id, id, { timeout: 4000 });
+    assert.ok(await rows.count() < 60);
+    // Replace all adjacent DOM rows while dragging. The source has to remain
+    // mounted and settle at the logical index rather than the mounted index.
+    const target = await row(507).boundingBox();
+    await page.mouse.move(target.x + 20, target.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(target.x + 20, target.y + 20);
+    await list.evaluate((el, delta) => { el.scrollTop += delta; }, 100 * pitch);
+    await row(607).waitFor({ timeout: 4000 });
+    assert.equal(await row(507).getAttribute("data-run-id"), id);
+    await page.mouse.up();
+    await page.waitForFunction(id => document.querySelector('[data-run-index="607"]')?.dataset.runId === id, id, { timeout: 4000 });
+    await row(607).focus();
+    await list.evaluate(el => { el.scrollTop = 0; });
+    await row(5).waitFor({ timeout: 4000 });
+    assert.equal(await row(607).evaluate(el => el === document.activeElement), true);
+    const focused = () => page.evaluate(() => document.activeElement.dataset.runIndex);
+    await page.keyboard.press("Tab");
+    assert.equal(await focused(), "608", "tab follows the logical row, not the last mounted row");
+    await row(600).waitFor({ timeout: 4000 });
+    await list.evaluate(el => { el.scrollTop = 0; });
+    await row(5).waitFor({ timeout: 4000 });
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await focused(), "607");
+    await page.locator(".sidebar-bottom-btn").focus();
+    await list.evaluate(el => { el.scrollTop = 0; });
+    await row(5).waitFor({ timeout: 4000 });
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await focused(), "999", "reverse tab enters the last logical row");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.locator(".sidebar-bottom-btn").evaluate(el => el === document.activeElement), true);
+    assert.ok(await rows.count() < 60);
+    assert.equal(await page.locator(".workbench").count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
 
 async function assertTerminalStyles(dock) {
   const input = dock.locator(".xterm-helper-textarea");
@@ -323,7 +548,7 @@ test("a slow workbench keeps the landing composer and hands off only after loadi
     const composer = page.locator(".landing-screen textarea");
     await composer.fill("Keep this landing draft");
     assert.equal(requested, false, "the landing page does not fetch the workbench");
-    assert.ok(!seen.some(url => /\/assets\/(?:xyflow|katex|marked)-.*\.js$/.test(url)),
+    assert.ok(!seen.some(url => /\/assets\/(?:GraphCanvas|katex|marked)-.*\.js$/.test(url)),
       "the graph and Markdown engines are not requested on the landing page");
     await page.locator('[data-run-id="lazy-run"]').click();
     const loading = page.locator(".floating-error-banner-container")

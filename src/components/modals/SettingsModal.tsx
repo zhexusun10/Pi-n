@@ -68,7 +68,7 @@ import {
 } from "../../services/completionNotifications";
 import { isTauriDesktop } from "../../services/apiBase";
 import { copyTextToClipboard } from "../../services/externalLink";
-import { ConfirmModal } from "./ConfirmModal";
+import { LazyConfirmModal } from "./lazyDialogs";
 import { dialogVeilMotion, largeDialogMotion } from "./dialogMotion";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 
@@ -1583,7 +1583,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       </motion.section>
       <AnimatePresence>
         {pendingLanguage !== null && (
-          <ConfirmModal
+          <LazyConfirmModal
             key="language-confirmation"
             config={{
               title: t("切换语言并重启前端？"),

@@ -301,26 +301,28 @@ fn retrying_without_images_is_idempotent_for_an_empty_image_list() {
             images: None,
         })
         .unwrap();
-    let retried = control_with_request_id(
-        "steer_planner".into(),
-        None,
-        Some("inspect".into()),
-        Some(run_id.clone()),
-        None,
-        Some(Vec::new()),
-        Some(id.clone()),
-        &service,
-    )
-    .unwrap();
-    assert_eq!(
-        retried
-            .events
-            .iter()
-            .filter(|event| matches!(&event.kind,
-                EventKind::PlannerSteerSubmitted { request_id, .. } if request_id == &id))
-            .count(),
-        1
-    );
+    for action in ["steer_planner", "interrupt_steer_planner"] {
+        let retried = control_with_request_id(
+            action.into(),
+            None,
+            Some("inspect".into()),
+            Some(run_id.clone()),
+            None,
+            Some(Vec::new()),
+            Some(id.clone()),
+            &service,
+        )
+        .unwrap();
+        assert_eq!(
+            retried
+                .events
+                .iter()
+                .filter(|event| matches!(&event.kind,
+                    EventKind::PlannerSteerSubmitted { request_id, .. } if request_id == &id))
+                .count(),
+            1
+        );
+    }
 }
 
 #[test]

@@ -114,7 +114,10 @@ fn sidebar_cache_ages_unchanged_runs_and_preserves_live_planner_revisions() {
     {
         let catalog = catalog.lock().unwrap();
         assert!(catalog.runs["idle-0"].state.is_none());
-        assert!(catalog.runs["revision"].state.is_some());
+        let projected = catalog.runs["revision"].state.as_ref().unwrap();
+        assert_eq!(projected.events.capacity(), 0, "no history allocation for the sidebar");
+        assert!(projected.planning_turns.is_empty());
+        assert!(projected.run_metrics.is_none());
         assert_eq!(catalog.runs.values().filter(|e| e.state.is_some()).count(), RECENT_STATES + 1);
         let mut heavy = catalog.runs["revision"].clone();
         heavy.replay_bytes = MAX_REPLAY_BYTES + 1;
@@ -327,6 +330,40 @@ fn sidebar_status_matches_reducer_including_standalone_mergers_and_dirty_nodes()
     assert!(state.paused);
     assert_eq!(state.nodes["worker"].status, "dirty");
     assert!(!fixture.summaries()[0].has_active_executions);
+}
+
+#[test]
+fn sidebar_image_only_followup_does_not_replace_a_running_turn() {
+    let fixture = Fixture::new();
+    let mut state = fixture.create("images", "/repo", "Images");
+    let config = state.config.clone().unwrap();
+    let graph = serde_json::from_value(serde_json::json!({
+        "originalGoal":"Images", "nodes":[{"id":"task", "task":"Work"}], "edges":[]
+    })).unwrap();
+    for kind in [
+        EventKind::DraftEdited { graph, config, invalidated: None },
+        EventKind::Approved { base: "base".into() },
+        EventKind::Started {
+            execution: execution("live", "task"), message_sequences: Some(vec![]), fresh_restart: false,
+        },
+    ] {
+        fixture.store.append(&mut state, kind).unwrap();
+    }
+    fixture.check(&state);
+    for len in [128, 8192] {
+        fixture.store.append(&mut state, EventKind::Invalidated {
+            nodes: vec!["task".into()], target: "task".into(), literal_slash: false,
+            instruction: String::new(), human: true, request_id: None,
+            images: Some(vec![serde_json::from_value(serde_json::json!({
+                "mimeType":"image/png", "data":"A".repeat(len)
+            })).unwrap()]),
+            workspace: None, shared_workspace: false, source_direct: true,
+        }).unwrap();
+        assert_eq!(state.phase, "running");
+        fixture.check(&state);
+    }
+    forget_catalog(&fixture.path);
+    fixture.check(&state);
 }
 
 #[test]

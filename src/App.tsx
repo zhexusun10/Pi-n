@@ -14,7 +14,7 @@ import { applyAccentColor, useAccentColor, useCustomAccentHex, useCustomAccentSe
 import { DesktopTitlebar, useDesktopTitlebar } from "./components/layout/DesktopTitlebar";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ConversationBranches } from "./components/ReplyActions";
-import { LandingView } from "./components/views/LandingView";
+import { SessionLandingView } from "./components/views/LandingView";
 import { FloatingPathsBackground } from "./components/ui/floating-paths";
 import { TerminalDockBoundary } from "./components/terminal/TerminalDockBoundary";
 import { WorkspaceTerminalContext } from "./hooks/useWorkspaceTerminals";
@@ -363,7 +363,7 @@ export default function App() {
             {/* Shared inputs must stay opaque; only local content/decorations fade. */}
             <div className="main-view-stage">
               {showLandingView || !Workbench ? (
-                <LandingView
+                <SessionLandingView
                   key="landing-view"
                   goal={session.landingGoal}
                   setGoal={session.handleLandingGoalChange}

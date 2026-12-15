@@ -57,7 +57,7 @@ impl Store {
         // section. Don't stage an entire batch of potentially large payloads.
         let mut prepared = match kinds.as_slice() {
             [EventKind::ConversationBranched { .. }] => None, // ordinal assigned in transaction
-            [kind] => Some(serde_json::to_string(kind).map_err(|e| e.to_string())?),
+            [kind] => Some(images::encode(kind)?),
             _ => None,
         };
         let mut insert = self.connection.prepare_cached(
@@ -106,10 +106,11 @@ impl Store {
                     });
                     continue;
                 }
-                let payload = match prepared.take() {
-                    Some(payload) => payload,
-                    None => serde_json::to_string(&kind).map_err(|e| e.to_string())?,
+                let (payload, blobs) = match prepared.take() {
+                    Some(encoded) => encoded,
+                    None => images::encode(&kind)?,
                 };
+                blobs.persist(&tx, &state.run_id).map_err(|e| e.to_string())?;
                 let (direct, nested) = created_planning_ids(&kind);
                 insert.execute(
                     params![state.run_id, timestamp, payload, direct, nested, event_kind_name(&kind), event_execution_id(&kind)],

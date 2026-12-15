@@ -1,4 +1,4 @@
-import { en } from "./en.ts";
+import { sidebarLabels } from "./sidebarLabels";
 
 type Locale = "zh-CN" | "en";
 export type LanguagePreference = "auto" | Locale;
@@ -28,6 +28,15 @@ export const languagePreference = readLanguagePreference();
 export const locale: Locale = resolveLocale(languagePreference,
   typeof navigator === "undefined" ? undefined : navigator.languages,
   typeof navigator === "undefined" ? undefined : navigator.language);
+
+// Module-level labels must see the final dictionary on their first evaluation.
+// Browser language changes reload the page; non-browser callers can translate
+// into either locale regardless of the machine's language.
+const en: Record<string, string> = locale === "zh-CN" && typeof document !== "undefined" ? {} :
+  await import("./en.ts").then(module => ({ ...module.en, ...sidebarLabels }), error => {
+    console.error("Could not load English translations; using source labels", error);
+    return {};
+  });
 
 /** Called only after confirmation. Persist first; storage failure must not reload. */
 export function restartFrontendWithLanguage(

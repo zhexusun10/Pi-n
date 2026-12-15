@@ -384,8 +384,43 @@ async function withRenderProbe(check) {
   } finally { await context.close(); }
 }
 
-test("the first live graph preview still enters when it arrives before workbench mount", { timeout: 30_000 }, () =>
+test("landing edits stay local, batch writes and flush the latest text on pagehide", () =>
+  withRenderProbe(async ({ page, counts }) => {
+    const before = await counts();
+    const result = await page.locator(".landing-screen textarea").evaluate(input => {
+      const key = "pi_n_landing_goal_drafts:/perf";
+      const write = Storage.prototype.setItem;
+      let writes = 0;
+      Storage.prototype.setItem = function (name, value) {
+        if (name === key) writes++;
+        write.call(this, name, value);
+      };
+      try {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+        for (const char of "hello-world-123") {
+          setter.call(input, input.value + char);
+          input.dispatchEvent(new InputEvent("input", { bubbles: true, data: char }));
+        }
+        return { writes, value: localStorage.getItem(key) };
+      } finally { Storage.prototype.setItem = write; }
+    });
+    assert.deepEqual(result, { writes: 1, value: "h" });
+    assert.deepEqual(await counts(), before);
+    // pagehide itself resets the shell's terminal sessions.
+    assert.equal(await page.evaluate(() => {
+      window.dispatchEvent(new Event("pagehide"));
+      return localStorage.getItem("pi_n_landing_goal_drafts:/perf");
+    }), "hello-world-123");
+  }));
+
+for (const delayed of [false, true]) test(`the first live graph preview still enters when it arrives before workbench mount (${delayed ? "slow" : "warm"} canvas)`, { timeout: 30_000 }, () =>
   withRenderProbe(async ({ page }) => {
+    if (delayed) await page.route("**/src/components/graph/GraphCanvas.tsx*", async route => {
+      // Hold the canvas longer than the entrance lifetime after the pane mounts.
+      await page.locator(".graph-canvas").waitFor();
+      await page.waitForTimeout(1500);
+      await route.continue();
+    });
     await page.evaluate(async () => {
       const { runtimeService } = await import("/src/services/runtime.ts");
       runtimeService.planGoalStream = (goal, _config, emit) => {

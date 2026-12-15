@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ComposerDrafts } from "../src/services/composerDrafts";
 import {
+  LandingGoal,
   loadLandingDraft,
   openLandingDraft,
   saveLandingDraft,
@@ -31,6 +32,133 @@ test("landingDraftKey handles paths, aliases and unbound repos", () => {
   assert.equal(landingDraftKey("\\\\?\\C:\\Projects\\Alpha"), "c:/projects/alpha");
 });
 
+test("migration preserves other projects and newer writes after a partial upgrade", () => {
+  const store = new MemoryStorage();
+  store.setItem(LANDING_GOAL_STORAGE_KEY, JSON.stringify({ "/a": "old", "/b": "keep", __unbound__: "unbound" }));
+  store.setItem(`${LANDING_GOAL_STORAGE_KEY}:/a`, "new");
+  assert.equal(loadLandingDraft("/a", store), "new");
+  const write = store.setItem.bind(store);
+  store.setItem = () => { throw new Error("quota"); };
+  saveLandingDraft("/c", "blocked", store);
+  assert.equal(loadLandingDraft("/b", store), "keep");
+  store.setItem = write;
+  saveLandingDraft("/c", "updated", store);
+  assert.equal(store.getItem(LANDING_GOAL_STORAGE_KEY), null);
+  assert.equal(loadLandingDraft("/a", store), "new");
+  assert.equal(loadLandingDraft("/b", store), "keep");
+  assert.equal(loadLandingDraft("/c", store), "updated");
+  assert.equal(loadLandingDraft("", store), "unbound");
+});
+
+test("quota-limited migration still allows shortening, clearing, claiming and restoring drafts", () => {
+  const a = "a".repeat(1800), b = "b".repeat(1600);
+  const legacy = JSON.stringify({ "/a": a, "/b": b });
+  for (const limit of [LANDING_GOAL_STORAGE_KEY.length + legacy.length, 5000, 5500]) {
+    const store = new MemoryStorage();
+    const write = store.setItem.bind(store);
+    store.setItem = (key, value) => {
+      let size = key.length + value.length;
+      for (let i = 0; i < store.length; i++) {
+        const other = store.key(i)!;
+        if (other !== key) size += other.length + store.getItem(other)!.length;
+      }
+      if (size > limit) throw new DOMException("full", "QuotaExceededError");
+      write(key, value);
+    };
+    // The original fits but a second copy does not. At 5500 only /a can migrate.
+    const seed = () => {
+      store.clear();
+      store.setItem(LANDING_GOAL_STORAGE_KEY, legacy);
+    };
+    seed();
+    saveLandingDraft("/a", "short", store, a);
+    assert.equal(loadLandingDraft("/a", store), "short");
+    assert.equal(loadLandingDraft("/b", store), b);
+    seed();
+    clearLandingDraft("/b", store);
+    assert.equal(loadLandingDraft("/b", store), "");
+    assert.equal(loadLandingDraft("/a", store), a);
+    seed();
+    const restore = takeLandingDraft("/a", a, store);
+    assert.equal(loadLandingDraft("/a", store), "");
+    restore();
+    assert.equal(loadLandingDraft("/a", store), a);
+    assert.equal(loadLandingDraft("/b", store), b);
+    store.clear();
+    const inherited = a.slice(0, -32);
+    store.setItem(LANDING_GOAL_STORAGE_KEY, JSON.stringify({ __unbound__: inherited, "/b": b }));
+    saveLandingDraft("/a", "edited", store, inherited);
+    assert.equal(loadLandingDraft("/a", store), "edited");
+    assert.equal(loadLandingDraft("", store), "");
+  }
+});
+
+test("rollback fits a standalone multiline draft beside unmigrated projects at quota", () => {
+  const store = new MemoryStorage();
+  const legacy = JSON.stringify({ "/b": "B".repeat(450) });
+  const text = "\n".repeat(100) + "end";
+  const key = `${LANDING_GOAL_STORAGE_KEY}:/a`;
+  store.setItem(LANDING_GOAL_STORAGE_KEY, legacy);
+  store.setItem(key, text);
+  const write = store.setItem.bind(store);
+  store.setItem = (name, value) => {
+    // The raw draft fits the space it freed, but JSON-escaping it would not.
+    if (name !== key || value.length > text.length) throw new DOMException("full", "QuotaExceededError");
+    write(name, value);
+  };
+  const restore = takeLandingDraft("/a", text, store);
+  assert.equal(loadLandingDraft("/a", store), "");
+  restore();
+  assert.equal(loadLandingDraft("/a", store), text);
+  assert.equal(store.getItem(LANDING_GOAL_STORAGE_KEY), legacy);
+});
+
+test("clearing at quota removes the last saved draft, not another window's text", t => {
+  const store = new MemoryStorage();
+  const key = `${LANDING_GOAL_STORAGE_KEY}:/a`;
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: store });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+  const seed = store.setItem.bind(store);
+  store.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };
+  for (const mode of ["pending", "flushed", "desktop", "replaced"]) {
+    seed(key, "old");
+    const goal = new LandingGoal("/a");
+    goal.edit("/a", "old and too long", mode === "desktop");
+    if (mode === "flushed") goal.flush();
+    if (mode === "replaced") seed(key, "newer");
+    goal.edit("/a", "", mode === "desktop");
+    goal.flush();
+    assert.equal(loadLandingDraft("/a"), mode === "replaced" ? "newer" : "", mode);
+  }
+});
+
+test("browser batches do not overwrite newer edits and desktop changes always write through", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const store = new MemoryStorage();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: store });
+  try {
+    const goal = new LandingGoal("/a");
+    goal.edit("/a", "one", false);
+    goal.edit("/a", "two", false);
+    assert.equal(loadLandingDraft("/a"), "one");
+    saveLandingDraft("/a", "newer");
+    goal.flush();
+    assert.equal(loadLandingDraft("/a"), "newer");
+    goal.edit("/a", "resumed", false);
+    goal.flush();
+    assert.equal(loadLandingDraft("/a"), "resumed");
+    goal.edit("/a", "native", true);
+    assert.equal(loadLandingDraft("/a"), "native");
+  } finally {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
 test("save and load drafts per repository", () => {
   const store = new MemoryStorage();
   const repoA = "C:\\Projects\\Alpha";
@@ -57,9 +185,8 @@ test("unbound draft is inherited when repository has no draft yet", () => {
 
   // Once saved for the repository, unbound draft is consumed
   saveLandingDraft(repo, "Draft typed before opening a project", store);
-  const raw = JSON.parse(store.getItem(LANDING_GOAL_STORAGE_KEY)!);
-  assert.equal(raw["__unbound__"], undefined);
-  assert.equal(raw["c:/projects/alpha"], "Draft typed before opening a project");
+  assert.equal(store.getItem(`${LANDING_GOAL_STORAGE_KEY}:__unbound__`), null);
+  assert.equal(store.getItem(`${LANDING_GOAL_STORAGE_KEY}:c:/projects/alpha`), "Draft typed before opening a project");
 });
 
 test("opening a project keeps unbound text and files together and never mixes them into an existing draft", () => {

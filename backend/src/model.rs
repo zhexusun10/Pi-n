@@ -17,6 +17,7 @@ pub use metrics::{
     append_live_output, parse_context_from_tail, parse_execution_metrics, ExecutionMetrics,
     CacheWarming, PlanningRoleMetrics, RunMetrics, SessionContext, TokenUsage,
 };
+pub(crate) use reducer::project_event;
 pub use reducer::{apply, apply_without_metrics};
 
 #[cfg(feature = "acceptance")]
@@ -1638,15 +1639,10 @@ impl Snapshot {
     /// Checkpoints skip derived state, so events are the source of truth.
     pub(crate) fn rebuild_planning_turns(&mut self) {
         self.planning_turns.clear();
-        let summaries: Vec<PlanningSummary> = self
-            .events
-            .iter()
-            .filter_map(|event| event.planning_summary().cloned())
-            .collect();
-        for planning in &summaries {
-            self.record_planning_turn(planning);
-        }
-        if let Some(planning) = &self.planning {
+        // The last event for each turn wins. Clone only those summaries, not
+        // every intermediate progress update. The displayed turn is a fallback.
+        let newest_first = self.events.iter().rev().filter_map(Event::planning_summary);
+        for planning in newest_first.chain(&self.planning) {
             if !planning.planning_id.is_empty() {
                 self.planning_turns
                     .entry(planning.planning_id.clone())

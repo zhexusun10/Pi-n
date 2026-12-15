@@ -4,7 +4,7 @@ import { AnimatePresence } from "motion/react";
 import type { Config } from "../types";
 import type { ProviderCatalog } from "../services/providerAuth";
 import { availableCatalogModels, modelRoles, normalizeModelThinkingLevels, roleModelConfig, thinkingLevelLabel, updateRoleModelConfig } from "../modelConfig";
-import { ScopedModelsModal } from "./modals/ScopedModelsModal";
+import { LazyScopedModelsModal } from "./modals/lazyDialogs";
 import { SettingsSelect } from "./ui/SettingsSelect";
 
 export function roleModelFields(config: Config, catalog?: ProviderCatalog) {
@@ -60,7 +60,7 @@ export function RoleModelSettings({ config, setConfig, catalog, envOverrides = {
   return (
     <div className="role-model-settings">
       <AnimatePresence>
-        {scopedModelsOpen && <ScopedModelsModal key="scoped-models-modal" onClose={() => setScopedModelsOpen(false)} />}
+        {scopedModelsOpen && <LazyScopedModelsModal key="scoped-models-modal" onClose={() => setScopedModelsOpen(false)} />}
       </AnimatePresence>
       {!catalog && <p className="role-model-note" role="status">{busy ? t("正在加载可用模型…") : t("模型列表暂不可用，请在上方刷新 Provider 状态。")}</p>}
       {catalog && available.length === 0 && <p className="role-model-note" role="status">{catalog.models.some(model => model.available)

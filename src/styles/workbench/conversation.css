@@ -192,8 +192,8 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
 .chat-bubble-user {
   max-width: 100%;
   /* Keep an integer 46px single-line box so the first user message's
-     centerline (18 + 23 = 41px) aligns with the sidebar logo
-     (28 + 13 = 41px) without subpixel border rounding drift across DPRs. */
+     centerline (16 + 23 = 39px) aligns with the sidebar logo (26 + 13 = 39px)
+     outside the macOS overlay layout, without subpixel rounding drift. */
   padding: calc((46px - var(--conversation-line-height)) / 2) 18px;
   background: var(--user-bubble-bg);
   border: 0;

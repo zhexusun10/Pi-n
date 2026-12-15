@@ -568,6 +568,100 @@ fn execution_steer_offsets_survive_chunk_boundaries_and_partial_tail_reads() {
         page["steerOffsets"].get(req_unread).is_none(),
         "unread steer must be absent from consumed offsets"
     );
+
+    // Editing can pin an earlier byte cursor. A cached full read must not
+    // supply evidence that is still outside the requested prefix.
+    let mut prefix = body.clone();
+    prefix["endOffset"] = serde_json::json!(steer2_offset + 1);
+    let cached = get_execution_output(&prefix, &service).unwrap();
+    transcript::invalidate_steer_offset_cache(Some("steer-offset-run"));
+    let cold = get_execution_output(&prefix, &service).unwrap();
+    assert_eq!(
+        cold["steerOffsets"],
+        serde_json::json!({req1: steer1_offset})
+    );
+    assert_eq!(cached["steerOffsets"], cold["steerOffsets"]);
+    let expanded = get_execution_output(&body, &service).unwrap();
+    assert_eq!(expanded["steerOffsets"], page["steerOffsets"]);
+}
+
+#[test]
+fn steer_offsets_follow_the_engine_serialization_of_long_and_image_messages() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut runtime = Runtime::open_lazy(temp.path()).unwrap();
+    let run = "steer-engine-order";
+    let exec = "exec";
+    runtime.state.run_id = run.into();
+    // OutputBuffer serializes a serde_json::Value after inserting piNReceivedAt.
+    // The request ID can come after the entire message, not at the line start.
+    let frame = |id: &str, role: &str, content: serde_json::Value| {
+        let event = serde_json::json!({
+            "piNRequestId": id, "type": "message_start", "piNReceivedAt": 123,
+            "message": {"role": role, "content": content}
+        });
+        format!("{event}\n")
+    };
+    let first = frame("long", "user", serde_json::json!("中文".repeat(1200)));
+    let image = frame(
+        "image",
+        "user",
+        serde_json::json!([
+            {"type":"image", "mimeType":"image/png", "data":"A".repeat(140_000)}
+        ]),
+    );
+    let unrelated = frame("other", "assistant", serde_json::json!("x".repeat(80_000)));
+    let text = format!("{first}{image}{unrelated}");
+    let end = text.len();
+    runtime
+        .emit(EventKind::Output {
+            execution_id: exec.into(),
+            text,
+        })
+        .unwrap();
+    let offsets = runtime
+        .store
+        .execution_steer_offsets(run, exec, end)
+        .unwrap();
+    assert_eq!(offsets.get("long"), Some(&0));
+    assert_eq!(offsets.get("image"), Some(&first.len()));
+    assert!(!offsets.contains_key("other"));
+    let cursor = first.len() + image.len() - 5;
+    let delta = runtime
+        .store
+        .execution_steer_offsets_from(run, exec, cursor, end)
+        .unwrap();
+    assert_eq!(delta.get("image"), Some(&first.len()));
+}
+
+#[test]
+fn steer_offsets_recognize_every_split_of_the_request_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut runtime = Runtime::open_lazy(temp.path()).unwrap();
+    let run = "steer-key-splits";
+    runtime.state.run_id = run.into();
+    let mut text = String::new();
+    let mut expected = std::collections::BTreeMap::new();
+    for cut in 1.."\"piNRequestId\"".len() {
+        // Place the first `cut` bytes of the key at the end of a 32 KiB block.
+        let start = cut * 32_768 - cut - 1;
+        text.push_str(&" ".repeat(start - text.len() - 1));
+        text.push('\n');
+        expected.insert(cut.to_string(), start);
+        text.push_str(&format!(
+            "{{\"piNRequestId\":\"{cut}\",\"type\":\"message_end\",\"message\":{{\"role\":\"user\"}}}}\n"
+        ));
+    }
+    let end = text.len();
+    runtime
+        .emit(EventKind::Output {
+            execution_id: "exec".into(),
+            text,
+        })
+        .unwrap();
+    assert_eq!(
+        runtime.store.execution_steer_offsets(run, "exec", end).unwrap(),
+        expected
+    );
 }
 
 #[test]
@@ -636,7 +730,7 @@ fn steer_offsets_handle_multibyte_utf8_split_oversized_images_and_quoted_tool_pa
     let split_line = format!(
         "{{\"piNRequestId\":\"{req_split}\",\"type\":\"message_start\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}\n"
     );
-    // An oversized (> 128KB) base64 image steer line must still be indexed without parsing 128KB JSON.
+    // An oversized image steer line must be indexed without buffering its base64 payload.
     let image_offset = split_offset + split_line.len();
     let image_line = format!(
         "{{\"piNRequestId\":\"{req_image}\",\"type\":\"message_start\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"see pic\"}},{{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"{}\"}}]}}}}\n",
@@ -663,34 +757,32 @@ fn steer_offsets_handle_multibyte_utf8_split_oversized_images_and_quoted_tool_pa
         planning: AtomicBool::new(false),
         extension: PathBuf::new(),
     });
-    let page = get_execution_output(
-        &serde_json::json!({"runId":"steer-utf8-img-run","executionId":"exec-1","tail":true,"limit":16_384}),
-        &service,
-    )
-    .unwrap();
+    let body = serde_json::json!({
+        "runId":"steer-utf8-img-run", "executionId":"exec-1", "tail":true, "limit":16_384
+    });
+    let page = get_execution_output(&body, &service).unwrap();
     assert_eq!(page["steerOffsetsAuthoritative"], serde_json::json!(true));
-    assert_eq!(page["steerOffsets"][req_split], serde_json::json!(split_offset));
-    assert_eq!(page["steerOffsets"][req_image], serde_json::json!(image_offset));
-    assert!(page["steerOffsets"].get(req_fake).is_none());
+    assert_eq!(
+        page["steerOffsets"],
+        serde_json::json!({req_split: split_offset, req_image: image_offset})
+    );
 
-    // Repeated prefix and full reads reuse the incremental steer offset cache
-    // accurately, and explicit invalidation clears it cleanly.
-    let prefix_end = image_offset;
-    let cached_prefix = get_execution_output(
-        &serde_json::json!({"runId":"steer-utf8-img-run","executionId":"exec-1","tail":true,"endOffset":prefix_end,"limit":16_384}),
-        &service,
-    )
-    .unwrap();
-    assert_eq!(cached_prefix["steerOffsets"][req_split], serde_json::json!(split_offset));
-    assert!(cached_prefix["steerOffsets"].get(req_image).is_none());
-    transcript::invalidate_steer_offset_cache(Some("steer-utf8-img-run"));
-    let rehydrated = get_execution_output(
-        &serde_json::json!({"runId":"steer-utf8-img-run","executionId":"exec-1","tail":true,"limit":16_384}),
-        &service,
-    )
-    .unwrap();
-    assert_eq!(rehydrated["steerOffsets"][req_split], serde_json::json!(split_offset));
-    assert_eq!(rehydrated["steerOffsets"][req_image], serde_json::json!(image_offset));
+    // Stop just before the image, then inside it. Neither prefix proves delivery.
+    // On expansion, recover the ID even when its marker is over 64 KiB back.
+    for end in [image_offset, image_offset + 110_000] {
+        let mut prefix = body.clone();
+        prefix["endOffset"] = serde_json::json!(end);
+        let cached = get_execution_output(&prefix, &service).unwrap();
+        assert_eq!(
+            cached["steerOffsets"],
+            serde_json::json!({req_split: split_offset})
+        );
+        transcript::invalidate_steer_offset_cache(Some("steer-utf8-img-run"));
+        let cold = get_execution_output(&prefix, &service).unwrap();
+        assert_eq!(cold["steerOffsets"], cached["steerOffsets"]);
+        let expanded = get_execution_output(&body, &service).unwrap();
+        assert_eq!(expanded["steerOffsets"], page["steerOffsets"]);
+    }
 }
 
 #[test]

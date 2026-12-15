@@ -1,4 +1,4 @@
-import { en } from '../../i18n/en';
+import { sidebarLabels } from '../../i18n/sidebarLabels';
 import type { PinDotColor } from '../../types';
 
 interface GroupOptions {
@@ -16,7 +16,7 @@ interface GroupOptions {
 }
 
 // A language change must not turn a custom section into a duplicate heading.
-const reservedSectionNames = new Set(['置顶', '今天', '昨天', '更早'].flatMap(label => [label, en[label].toLowerCase()]));
+const reservedSectionNames = new Set(Object.entries(sidebarLabels).flatMap(([label, english]) => [label, english.toLowerCase()]));
 export const isReservedSectionName = (name: string) => reservedSectionNames.has(name.trim().toLowerCase());
 export const sectionKey = (name: string) => `section:${name}`;
 
@@ -50,16 +50,18 @@ export function groupSidebarRuns({ runs, archivedRunIds, showArchivedRuns, hookR
   const collapsed = new Set(collapsedGroups);
   const groups: { key: string; label: string; isSection: boolean; collapsed: boolean; ids: string[]; start: number }[] = [];
   let start = 0;
+  let total = 0;
   function add(label: string, ids: string[], isSection = false) {
     if (!ids.length && !isSection) return;
     const key = isSection ? sectionKey(label) : showArchivedRuns ? `archive:${label}` : label;
     const folded = collapsed.has(key);
     // Drag offsets and multi-select refer only to cards currently on screen.
     groups.push({ key, label, isSection, collapsed: folded, ids: folded ? [] : ids, start });
+    total += ids.length;
     if (!folded) start += ids.length;
   }
   add('置顶', buckets['置顶']);
   if (!showArchivedRuns) for (const name of sectionNames) add(name, sections.get(name)!, true);
   for (const label of ['Ambient', '今天', '昨天', '更早']) add(label, buckets[label]);
-  return { groups, sectionNames };
+  return { groups, sectionNames, total };
 }

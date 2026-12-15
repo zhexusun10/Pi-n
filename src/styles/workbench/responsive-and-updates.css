@@ -42,6 +42,8 @@
 
   .workbench.graph-mode .conversation-pane.split,
   .workbench.graph-collapsed .conversation-pane.full-width {
+    /* The view switcher, not the transcript, touches the titlebar. */
+    --conversation-titlebar-overlap: 0px;
     width: 100%;
     min-width: 0;
     max-width: 100%;
@@ -59,7 +61,7 @@
 
   .workbench.graph-mode .graph-pane-aperture {
     position: absolute;
-    inset: 48px 0 0;
+    inset: calc(var(--workbench-titlebar-inset, 0px) + 48px) 0 0;
     z-index: 2;
   }
 

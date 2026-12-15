@@ -26,6 +26,7 @@ interface UseSidebarCardDragOptions {
   cardSelector: string;
   reduceMotion: boolean;
   onDragStart?: () => void;
+  windowed?: { pitch: number; setDragging: (index: number | null) => void } | null;
   onCommit: (fromIndex: number, toIndex: number) => void;
 }
 
@@ -34,9 +35,12 @@ export function useSidebarCardDrag({
   viewSelector,
   cardSelector,
   reduceMotion,
+  windowed,
   onDragStart,
   onCommit,
 }: UseSidebarCardDragOptions) {
+  const repaint = useRef<(() => void) | null>(null);
+  React.useLayoutEffect(() => { repaint.current?.(); });
   const suppressClickRef = useRef(false);
   const suppressClickTimerRef = useRef<number | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
@@ -135,12 +139,21 @@ export function useSidebarCardDrag({
     let autoScrollRaf = 0;
     let prevBodyCursor = "";
 
+    // A windowed section has a uniform pitch. Work in logical indices even
+    // while auto-scroll replaces the mounted neighbors under the pointer.
+    const geometry = (index: number) => windowed
+      ? { top: index * windowed.pitch, height: windowed.pitch, pitch: windowed.pitch }
+      : cards[index];
+    const eachMounted = (visit: (el: HTMLButtonElement, index: number) => void) => {
+      if (windowed) {
+        list.querySelectorAll<HTMLButtonElement>(cardSelector).forEach(el => visit(el, Number(el.dataset.runIndex)));
+      } else cards.forEach(({ el }, i) => visit(el, i));
+    };
     const applyPositions = () => {
-      const dragged = cards[originIndex];
-      if (!dragged) return;
+      const dragged = geometry(originIndex);
       const rawDeltaY = (lastClientY - startClientY) + (list.scrollTop - startScrollTop);
-      const minCard = cards[bounds.minIndex];
-      const maxCard = cards[bounds.maxIndex];
+      const minCard = geometry(bounds.minIndex);
+      const maxCard = geometry(bounds.maxIndex);
       const minDeltaY = minCard.top - dragged.top;
       const maxDeltaY = (maxCard.top + maxCard.height - dragged.height) - dragged.top;
       const clampedDeltaY = Math.max(minDeltaY, Math.min(maxDeltaY, rawDeltaY));
@@ -149,7 +162,9 @@ export function useSidebarCardDrag({
       const dragTop = dragged.top + clampedDeltaY;
       const dragBottom = dragTop + dragged.height;
       let nextTarget = originIndex;
-      if (clampedDeltaY > 0) {
+      if (windowed) {
+        nextTarget += Math.round(clampedDeltaY / windowed.pitch);
+      } else if (clampedDeltaY > 0) {
         for (let i = originIndex + 1; i <= bounds.maxIndex; i++) {
           if (dragBottom > cards[i].top + cards[i].height / 2) nextTarget = i;
           else break;
@@ -162,17 +177,17 @@ export function useSidebarCardDrag({
       }
       targetIndex = nextTarget;
 
-      dragged.el.style.transform = `translate3d(0, ${clampedDeltaY}px, 0)`;
-      for (let i = 0; i < cards.length; i++) {
-        if (i === originIndex) continue;
+      originCard.style.transform = `translate3d(0, ${clampedDeltaY}px, 0)`;
+      eachMounted((el, i) => {
+        if (i === originIndex) return;
         let shift = 0;
         if (targetIndex > originIndex && i > originIndex && i <= targetIndex) {
           shift = -dragged.pitch;
         } else if (targetIndex < originIndex && i >= targetIndex && i < originIndex) {
           shift = dragged.pitch;
         }
-        cards[i].el.style.transform = shift === 0 ? "" : `translate3d(0, ${shift}px, 0)`;
-      }
+        el.style.transform = shift === 0 ? "" : `translate3d(0, ${shift}px, 0)`;
+      });
     };
 
     const stepAutoScroll = () => {
@@ -216,8 +231,9 @@ export function useSidebarCardDrag({
       if (listRef.current !== list || !list.contains(originCard) || originCard.disabled || originCard.closest("[inert]")) return false;
       const view = originCard.closest<HTMLElement>(viewSelector) ?? list;
       const elements = Array.from(view.querySelectorAll<HTMLButtonElement>(cardSelector));
-      if (elements[originIndex] !== originCard) return false;
-      if (bounds.maxIndex >= elements.length || bounds.minIndex < 0) return false;
+      if (windowed) {
+        if (Number(originCard.dataset.runIndex) !== originIndex) return false;
+      } else if (elements[originIndex] !== originCard || bounds.maxIndex >= elements.length || bounds.minIndex < 0) return false;
 
       settleAnimRef.current?.cancel();
       settleAnimRef.current = null;
@@ -227,7 +243,7 @@ export function useSidebarCardDrag({
         }
       }
 
-      const rawSnapshots = elements.map((el) => ({
+      const rawSnapshots = windowed ? [] : elements.map((el) => ({
         el,
         top: el.offsetParent === view ? el.offsetTop : el.offsetTop - view.offsetTop,
         height: el.offsetHeight,
@@ -251,7 +267,11 @@ export function useSidebarCardDrag({
       document.body.style.cursor = "grabbing";
       list.classList.add("is-dragging");
       list.dataset.dragging = "true";
-      cards[originIndex].el.classList.add("is-drag-source");
+      originCard.classList.add("is-drag-source");
+      if (windowed) {
+        windowed.setDragging(originIndex);
+        repaint.current = applyPositions;
+      }
       stableOnDragStart();
       return true;
     };
@@ -283,23 +303,23 @@ export function useSidebarCardDrag({
       void list.offsetHeight;
       list.style.transition = prevListTransition;
 
-      const dragged = cards[originIndex];
-      for (const item of cards) {
-        item.el.style.transform = "";
-        item.el.classList.remove("is-drag-source");
-      }
+      repaint.current = null;
+      windowed?.setDragging(null);
+      const dragged = geometry(originIndex);
+      eachMounted(el => { el.style.transform = ""; });
+      originCard.classList.remove("is-drag-source");
 
-      if (commit && dragged && targetIndex !== originIndex) {
-        const targetCard = cards[targetIndex];
+      if (commit && targetIndex !== originIndex) {
+        const targetCard = geometry(targetIndex);
         const targetTop = targetIndex < originIndex
           ? targetCard.top
           : targetCard.top + targetCard.height - dragged.height;
         const settleDeltaY = (dragged.top + lastClampedDeltaY) - targetTop;
-        pendingSettleRef.current = { el: dragged.el, deltaY: settleDeltaY };
+        pendingSettleRef.current = { el: originCard, deltaY: settleDeltaY };
         stableOnCommit(originIndex, targetIndex);
-      } else if (dragged && !reduceMotion && Math.abs(lastClampedDeltaY) > 1 && typeof dragged.el.animate === "function") {
+      } else if (!reduceMotion && Math.abs(lastClampedDeltaY) > 1 && typeof originCard.animate === "function") {
         settleAnimRef.current?.cancel();
-        const anim = dragged.el.animate(
+        const anim = originCard.animate(
           [
             { transform: `translate3d(0, ${lastClampedDeltaY}px, 0)`, zIndex: 10 },
             { transform: "translate3d(0, 0px, 0)", zIndex: 10 },
@@ -375,7 +395,7 @@ export function useSidebarCardDrag({
         if (!activate()) finish(false);
       }, TOUCH_HOLD_MS);
     }
-  }, [armClickSuppression, cardSelector, listRef, reduceMotion, stableOnCommit, stableOnDragStart, viewSelector]);
+  }, [armClickSuppression, cardSelector, listRef, reduceMotion, stableOnCommit, stableOnDragStart, viewSelector, windowed]);
 
   return {
     startDrag,

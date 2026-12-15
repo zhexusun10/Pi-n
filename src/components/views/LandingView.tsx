@@ -4,6 +4,7 @@ import { PromptBox, type PromptBoxSubmitOptions } from "../ui/chatgpt-prompt-inp
 import { MODE_OPTIONS } from "../ui/prompt-input/shared";
 import { PiBrandMark } from "../ui/PiBrandMark";
 import type { ComposerDrafts } from "../../services/composerDrafts";
+import type { LandingGoal } from "../../services/landingDraft";
 import { useCompileModeHidden } from "../../services/displayPreferences";
 import type { PlanMode } from "../../types";
 
@@ -19,6 +20,12 @@ interface LandingViewProps {
   repository?: string;
   draftStore?: ComposerDrafts;
   draftKey?: string;
+}
+
+export function SessionLandingView({ goal, ...props }: Omit<LandingViewProps, "goal"> & { goal: LandingGoal }) {
+  const text = React.useSyncExternalStore(goal.subscribe, goal.getSnapshot, goal.getSnapshot);
+  React.useLayoutEffect(() => goal.flush, [goal]);
+  return <LandingView {...props} goal={text} />;
 }
 
 const TITLE_EXIT_DURATION = 0.2;
@@ -117,7 +124,7 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
               </motion.p>
               <motion.p
                 className="landing-subtitle"
-                style={{ visibility: hideCompileMode ? "hidden" : undefined }}
+                aria-hidden={hideCompileMode || undefined}
                 initial={lineInitial}
                 animate={lineAnimate}
                 transition={{ duration: reduceMotion ? 0 : TITLE_ENTER_DURATION, delay: reduceMotion ? 0 : 0.18, ease: TITLE_ENTER_EASE }}

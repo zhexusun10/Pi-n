@@ -363,6 +363,13 @@ async function setupContext({
   return { context, page, requests, pageErrors };
 }
 
+const sectionGaps = page => page.locator(".sidebar").evaluate(sidebar => {
+  const rect = selector => sidebar.querySelector(selector).getBoundingClientRect();
+  return [rect(".brand-mark").top - sidebar.getBoundingClientRect().top,
+    rect(".projects-label").top - rect(".brand-mark").bottom,
+    rect(".runs-label").top - rect(".projects-list").bottom];
+});
+
 test("browser mode keeps relative /api URLs, SSE path, localStorage settings, and zero desktop status UI", async () => {
   const { context, page, requests, pageErrors } = await setupContext({ tauriMode: false });
   try {
@@ -374,6 +381,7 @@ test("browser mode keeps relative /api URLs, SSE path, localStorage settings, an
     assert.equal(await page.locator(".app-shell.is-tauri-macos").count(), 0);
     assert.equal(await page.locator(".app-shell.is-tauri-windows").count(), 0);
     assert.equal(await page.locator(".desktop-titlebar").count(), 0);
+    assert.deepEqual(await sectionGaps(page), [30, 13, 13]);
     assert.equal(
       await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--desktop-titlebar-inset").trim()),
       "0px",
@@ -598,6 +606,31 @@ test("Windows startup stops retrying persistent window IPC failures without unha
   }
 });
 
+for (const platform of ["Windows", "browser"]) {
+  test(`${platform} fades the conversation at the workbench edge without moving the first message`, async () => {
+    const { context, page } = await setupContext({
+      tauriMode: platform === "Windows",
+      platformOverride: { platform: "Win32", uaPlatform: "Windows", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+    });
+    try {
+      await page.goto(origin, { waitUntil: "domcontentloaded" });
+      await page.locator('[data-run-id="run-desktop-1"]').first().click();
+      const edge = await page.locator(".initial-query-scroll").evaluate(scroll => {
+        const fade = getComputedStyle(scroll.parentElement, "::after");
+        return {
+          top: scroll.getBoundingClientRect().top, padding: getComputedStyle(scroll).paddingTop,
+          fadeTop: fade.top, height: fade.height, blur: fade.backdropFilter,
+          gradient: fade.maskImage.includes("linear-gradient"), pointerEvents: fade.pointerEvents,
+        };
+      });
+      assert.deepEqual(edge, {
+        top: platform === "Windows" ? 32 : 0, padding: "16px", fadeTop: "0px", height: "20px",
+        blur: "blur(4px)", gradient: true, pointerEvents: "none",
+      });
+    } finally { await context.close(); }
+  });
+}
+
 test("Windows layout focus does not leave a full-workbench frame after Enter", async () => {
   const { context, page, pageErrors } = await setupContext({
     tauriMode: true,
@@ -807,20 +840,32 @@ test("macOS sidebar clears traffic lights and preserves typing focus and full wi
     await conversation.click();
     await page.locator(".conversation-pane").waitFor();
     const strip = await page.locator(".app-shell").evaluate(shell => {
-      const chrome = getComputedStyle(shell, "::before");
+      const chrome = getComputedStyle(shell.querySelector(".main"));
       const divider = getComputedStyle(shell.querySelector(".sidebar"), "::after");
-      return { height: chrome.height, continuous: chrome.backgroundColor === getComputedStyle(shell.querySelector(".conversation-pane")).backgroundColor,
+      return { continuous: chrome.backgroundColor === getComputedStyle(shell.querySelector(".conversation-pane")).backgroundColor,
         corners: [chrome.borderTopLeftRadius, divider.borderTopLeftRadius, divider.borderBottomLeftRadius] };
     });
-    assert.deepEqual(strip, { height: "26px", continuous: true, corners: ["11px", "11px", "11px"] });
+    assert.deepEqual(strip, { continuous: true, corners: ["11px", "11px", "11px"] });
     const edge = await page.locator(".initial-query-scroll").evaluate(scroll => {
       const fade = getComputedStyle(scroll.parentElement, "::after");
+      const bar = document.querySelector(".macos-titlebar-drag-region");
+      const barBottom = bar.getBoundingClientRect().bottom;
+      const line = document.createElement("div");
+      line.textContent = "Scrolling conversation";
+      line.style.height = "150vh";
+      scroll.prepend(line);
+      const restingGap = line.getBoundingClientRect().top - barBottom;
+      scroll.scrollTop = restingGap + 10;
+      const hits = document.elementsFromPoint(line.getBoundingClientRect().left + 5, barBottom - 5);
+      const underTitlebar = hits[0] === bar && hits.includes(line);
+      line.remove();
       return {
-        insidePadding: parseFloat(fade.height) > 0 && parseFloat(fade.height) < parseFloat(getComputedStyle(scroll).paddingTop),
+        restingGap, underTitlebar, top: scroll.getBoundingClientRect().top,
+        matchesTitlebar: parseFloat(fade.height) === barBottom,
         blur: fade.backdropFilter, gradient: fade.maskImage.includes("linear-gradient"), pointerEvents: fade.pointerEvents,
       };
     });
-    assert.deepEqual(edge, { insidePadding: true, blur: "blur(2px)", gradient: true, pointerEvents: "none" });
+    assert.deepEqual(edge, { restingGap: 18, underTitlebar: true, top: 0, matchesTitlebar: true, blur: "blur(4px)", gradient: true, pointerEvents: "none" });
     assert.deepEqual(pageErrors, []);
   } finally { await context.close(); }
 });
@@ -843,6 +888,7 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     await titlebar.waitFor({ state: "visible" });
     await mac.page.locator(".desktop-titlebar-drag-region.macos-titlebar-drag-region[data-tauri-drag-region]").waitFor({ state: "visible" });
     assert.equal(await mac.page.locator(".desktop-window-controls").count(), 0);
+    assert.deepEqual(await sectionGaps(mac.page), [46, 13, 13]);
 
     const macLayout = await mac.page.evaluate(() => {
       const bar = document.querySelector(".desktop-titlebar");
@@ -927,6 +973,7 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     // Entering macOS fullscreen collapses the titlebar and resets the inset to 0px.
     await mac.page.evaluate(() => window.__TEST_WINDOW__.setFullscreen(true));
     await titlebar.waitFor({ state: "hidden" });
+    assert.deepEqual(await sectionGaps(mac.page), [30, 20, 20]);
     const fullscreenLayout = await mac.page.evaluate(() => {
       const sidebar = document.querySelector(".sidebar");
       const grid = document.querySelector(".landing-page-grid");
@@ -1024,6 +1071,7 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     await win.page.locator(".app-shell.is-tauri-windows").waitFor({ state: "visible" });
     const winTitlebar = win.page.locator(".desktop-titlebar.is-windows");
     await winTitlebar.waitFor({ state: "visible" });
+    assert.deepEqual(await sectionGaps(win.page), [30, 13, 13]);
     await win.page.locator(".desktop-titlebar-drag-region[data-tauri-drag-region]").waitFor({ state: "visible" });
     assert.equal(await win.page.locator(".app-shell.is-tauri-macos").count(), 0);
     assert.equal(await win.page.locator(".sidebar-resizer").getAttribute("aria-keyshortcuts"), null);

@@ -124,7 +124,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
       assert.equal(workspace.scrollable, true, "additional workspaces remain scrollable");
       if (height === 800) {
         assert.equal(workspace.visible, 4, "four workspaces fit at desktop height");
-        assert.equal(workspace.height, 212, "four 50px cards with three 4px gaps");
+        assert.equal(workspace.height, 189, "four 45px cards with three 3px gaps");
         const exactFit = await page.locator(".projects-list").evaluate(list => {
           const extra = [...list.querySelectorAll(".project-workspace-item")].slice(4);
           extra.forEach(card => { card.style.display = "none"; });
@@ -165,7 +165,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     const card = page.locator(".project-workspace-item").first();
     const title = card.locator(".proj-name-row strong");
     assert.equal(await card.evaluate(el => el.querySelector(".proj-path-text").getBoundingClientRect().top
-      - el.querySelector(".proj-name-row").getBoundingClientRect().bottom), 1, "workspace title and path have a small gap");
+      - el.querySelector(".proj-name-row").getBoundingClientRect().bottom), 0, "workspace title and path have no extra gap");
     await title.evaluate(element => {
       element.textContent = "RSI-Agent";
       // Exercise a taller font as well as the platform's default font metrics.

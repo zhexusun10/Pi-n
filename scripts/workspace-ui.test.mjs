@@ -108,7 +108,15 @@ test("new workspace refreshes Git locally on add, re-open, and manual refresh", 
     const branchChip = name => card.locator(".proj-branch-name").getByText(name, { exact: true });
     const nextBetaStatus = () => page.waitForResponse(response => response.url().endsWith("/api/repository_status") &&
       response.request().postDataJSON().repository === beta.path && response.request().postDataJSON().includeBranch, { timeout: 5_000 });
+    const textOffsets = workspace => workspace.evaluate(el => {
+      const card = el.getBoundingClientRect();
+      return [...el.querySelectorAll(".proj-name-row strong, .proj-path-text")].map(label => {
+        const rect = label.getBoundingClientRect();
+        return [rect.left - card.left, rect.top - card.top];
+      });
+    });
     await branchChip("main").waitFor();
+    const alphaOffsets = await textOffsets(card);
     await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
     // Give user-triggered zero-delay timers a tick without reaching the two-second poll.
     const readAfter = async action => {
@@ -125,9 +133,13 @@ test("new workspace refreshes Git locally on add, re-open, and manual refresh", 
     await card.getByText("Beta", { exact: true }).waitFor();
     assert.equal(await card.locator(".proj-branch").count(), 0, "plain folders do not inherit another workspace’s branch");
 
+    const inactiveAlpha = page.locator(".project-workspace-item", { hasText: "Alpha" });
+    assert.deepEqual(await textOffsets(inactiveAlpha), alphaOffsets, "removing the branch must not move the workspace name or path");
+    const betaOffsets = await textOffsets(card);
     betaBranch = "initialized";
     await Promise.all([nextBetaStatus(), page.clock.runFor(2_000)]);
     await branchChip("initialized").waitFor({ timeout: 5_000 });
+    assert.deepEqual(await textOffsets(card), betaOffsets, "loading the branch must not move the workspace name or path");
     betaBranch = "reopened";
     await readAfter(openBeta);
     await branchChip("reopened").waitFor({ timeout: 5_000 });

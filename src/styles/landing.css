@@ -6,6 +6,8 @@
   flex-direction: column;
   background: transparent;
   position: relative;
+  /* Keep the terminal's layers below the shared sidebar divider and resize handle. */
+  z-index: 0;
   overflow: hidden;
 }
 
@@ -14,7 +16,6 @@
 @media (max-width: 720px) {
   .app-shell:not(.landing-active) .main {
     grid-column: 1 / -1;
-    z-index: 0;
   }
 }
 
@@ -268,7 +269,6 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 2px;
 }
 
 @container landing-title (max-height: 180px) {
@@ -278,7 +278,7 @@
 
   .landing-screen .landing-subtitle {
     font-size: 12px;
-    margin-top: 6px;
+    margin-top: 8px;
   }
 }
 
@@ -289,7 +289,7 @@
 
   .landing-screen .landing-subtitle {
     font-size: 12px;
-    margin-top: 6px;
+    margin-top: 8px;
   }
 }
 
@@ -322,6 +322,7 @@
 
 /* 第二行以斜角大写字母 W 开头，微调 2px 使其视觉重心主干与第一行 B 及副标 D 处于同一光学垂直线上 */
 .landing-title:nth-child(2) {
+  margin-top: 2px;
   margin-left: 2px;
 }
 
@@ -337,7 +338,7 @@
 .landing-subtitle {
   font-size: clamp(15px, 1.85cqw, 19.5px);
   line-height: 1.4;
-  margin-top: 10px;
+  margin-top: 12px;
   margin-left: 2.5px;
   font-style: normal;
   font-weight: 500;
@@ -350,6 +351,14 @@
   user-select: none;
   cursor: default;
   pointer-events: none;
+}
+
+/* Keep the subtitle's width for horizontal alignment, but center only the visible lines. */
+.landing-subtitle[aria-hidden="true"] {
+  visibility: hidden;
+  height: 0;
+  margin-top: 0;
+  overflow: hidden;
 }
 
 .landing-subtitle-key {

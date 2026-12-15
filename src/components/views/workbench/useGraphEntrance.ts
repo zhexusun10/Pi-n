@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Graph } from "../../../types";
 import { graphEdgeId } from "../../../lib/graphNodeIdentity";
 
+const ENTRANCE_MS = 1200;
 interface EntranceBatch { nodes: string[]; edges: string[]; expires: number }
 
 /** The workbench is keyed by conversation, including across pending → durable
@@ -12,6 +13,13 @@ export function useGraphEntrance(graph: Graph, previewing: boolean, freshTurn: b
   // initial preview starts empty; restored graphs and revisions have a base.
   const previous = useRef<Graph | null>(previewing && freshTurn ? null : graph);
   const [batches, setBatches] = useState<EntranceBatch[]>([]);
+  // Module loading and React Flow's initial measurement don't count against
+  // the first entrance. Reopening the pane must not replay old batches.
+  const [firstPaint, setFirstPaint] = useState<number | null>(null);
+  const onCanvasReady = useCallback(() => {
+    const now = performance.now();
+    setFirstPaint(previous => previous ?? now);
+  }, []);
   useLayoutEffect(() => {
     const before = previous.current;
     previous.current = graph;
@@ -21,7 +29,7 @@ export function useGraphEntrance(graph: Graph, previewing: boolean, freshTurn: b
     const nodes = graph.nodes.map(node => node.id).filter(id => !knownNodes.has(id));
     const edges = graph.edges.map(graphEdgeId).filter(id => !knownEdges.has(id));
     if (!nodes.length && !edges.length) return;
-    const batch = { nodes, edges, expires: performance.now() + 1200 };
+    const batch = { nodes, edges, expires: performance.now() + ENTRANCE_MS };
     setBatches(active => [...active, batch]);
   }, [graph, previewing]);
 
@@ -29,15 +37,17 @@ export function useGraphEntrance(graph: Graph, previewing: boolean, freshTurn: b
   // an older timeout cannot cancel a newer entrance for the same node.
   const first = batches[0];
   useEffect(() => {
-    if (!first) return;
+    if (!first || firstPaint === null) return;
+    const deadline = Math.max(first.expires, firstPaint + ENTRANCE_MS);
     const timer = setTimeout(() => {
-      const through = Math.max(first.expires, performance.now());
+      const through = Math.max(deadline, performance.now());
       setBatches(active => active.filter(batch => batch.expires > through));
-    }, Math.max(0, first.expires - performance.now()));
+    }, Math.max(0, deadline - performance.now()));
     return () => clearTimeout(timer);
-  }, [first]);
+  }, [first, firstPaint]);
   return useMemo(() => ({
+    onCanvasReady,
     recentlyAddedNodeNames: new Set(batches.flatMap(batch => batch.nodes)),
     recentlyAddedEdgeIds: new Set(batches.flatMap(batch => batch.edges)),
-  }), [batches]);
+  }), [batches, onCanvasReady]);
 }

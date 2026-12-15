@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { StreamingMarkdownCache } from "../services/streamingMarkdown";
+import { StreamingMarkdownCache, whenMathReady } from "../services/streamingMarkdown";
 import { observeElementResize } from "../services/sharedResizeObserver";
 import { copyTextToClipboard } from "../services/externalLink";
 import { segmentMarkdownImageStacks } from "../services/markdownImageStack";
@@ -223,14 +223,15 @@ MarkdownHtmlBlocks.displayName = "MarkdownHtmlBlocks";
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
   ({ content, className = "", isStreaming = false, streamingCursor = false }) => {
     const root = useRef<HTMLDivElement>(null);
-    const cache = useRef<StreamingMarkdownCache | null>(null);
+    // Discard cached placeholder HTML once, without replacing settled DOM blocks.
+    const [mathReady, setMathReady] = useState(false);
+    const cache = useMemo(() => new StreamingMarkdownCache(), [mathReady]);
     const copyTimers = useRef(new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>());
     const copyLabel = t("复制到剪贴板");
     const decoratedBlocksRef = useRef<{ label: string; map: Map<string, string> }>({
       label: "",
       map: new Map(),
     });
-    if (!cache.current) cache.current = new StreamingMarkdownCache();
     useEffect(() => () => {
       for (const timer of copyTimers.current.values()) clearTimeout(timer);
       copyTimers.current.clear();
@@ -239,7 +240,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
     const renderedResult = useMemo(() => {
       const cursorHtml = '<span class="thinking-streaming-cursor"></span>';
       try {
-        const { html: rendered, blocks } = cache.current!.renderBlocks(content, isStreaming);
+        const { html: rendered, blocks } = cache.renderBlocks(content, isStreaming);
         if (blocks !== null) {
           const withCursor = isStreaming && streamingCursor
             ? injectCursorIntoBlocks(blocks, cursorHtml)
@@ -271,8 +272,13 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
           : fallback;
         return { html, blocks: [html] };
       }
-    }, [content, isStreaming, streamingCursor, copyLabel]);
+    }, [cache, content, isStreaming, streamingCursor, copyLabel]);
     const sanitizedHtml = renderedResult.html;
+    const pendingMath = sanitizedHtml.includes('class="math-pending"');
+    useEffect(() => {
+      if (!pendingMath) return;
+      return whenMathReady(() => setMathReady(true));
+    }, [pendingMath]);
 
     const segments = useMemo(
       () => segmentMarkdownImageStacks(renderedResult.blocks, sanitizedHtml),

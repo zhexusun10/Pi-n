@@ -249,9 +249,9 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     assert.equal(await actions.count(), 3);
     await compile.click();
-    const slogan = page.locator(".landing-title-copy");
     await assertSloganAligned(page, ".landing-composer .prompt-box-mode-selector");
-    const sloganBounds = await slogan.boundingBox();
+    const firstLine = page.locator(".landing-title").first();
+    const titleX = (await firstLine.boundingBox()).x;
     await openSettings(page);
     assert.equal(await hide.isChecked(), false);
     await overview.check();
@@ -264,8 +264,14 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     assert.equal(hideCompileMode, true);
     assert.equal(await modes.count(), 0);
-    assert.deepEqual(await slogan.boundingBox(), sloganBounds);
     assert.equal(await page.locator(".landing-subtitle").isVisible(), false);
+    assert.equal((await firstLine.boundingBox()).x, titleX, "hiding Compile keeps the title horizontally in place");
+    const titleOffset = await page.locator(".landing-title-space").evaluate(space => {
+      const { top, bottom } = space.getBoundingClientRect();
+      const [first, second] = space.querySelectorAll(".landing-title");
+      return (first.getBoundingClientRect().top + second.getBoundingClientRect().bottom - top - bottom) / 2;
+    });
+    assert.ok(Math.abs(titleOffset) < 0.5, `visible title is vertically centered, offset: ${titleOffset}px`);
     assert.equal(await actions.count(), 1);
     assert.equal(await actions.first().getAttribute("data-testid"), "composer-terminal-toggle");
     await page.emulateMedia({ reducedMotion: "no-preference" });

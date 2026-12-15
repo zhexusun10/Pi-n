@@ -21,8 +21,8 @@ before(async () => {
 });
 after(async () => { await browser?.close(); server?.httpServer?.closeAllConnections?.(); await server?.close(); });
 
-async function openApp(handler, language = "en", reducedMotion = "reduce") {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, locale: language === "en" ? "en-US" : "zh-CN", reducedMotion });
+async function openApp(handler, language = "en", reducedMotion = "reduce", testBrowser = browser) {
+  const context = await testBrowser.newContext({ viewport: { width: 1280, height: 720 }, locale: language === "en" ? "en-US" : "zh-CN", reducedMotion });
   await context.addInitScript(({ repository, config, language }) => {
     localStorage.setItem("pi_n_language_v1", language);
     localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "Sidebar", lastOpened: 1 }]));
@@ -766,7 +766,7 @@ test("sidebar titles truncate on one line while composer CJK prose wraps cleanly
   });
   try {
     const pitch = await page.locator(".runs-list .run-item").evaluateAll(([first, second]) => second.offsetTop - first.offsetTop);
-    assert.equal(pitch, 41, "conversation rows including the gap occupy 41px");
+    assert.equal(pitch, 39, "36px conversation cards have a 3px gap");
     for (const title of [prose, url]) {
       const label = page.getByRole("button", { name: title, exact: true }).locator(".run-title-text");
       const layout = await label.evaluate(element => {
@@ -815,14 +815,14 @@ test("sidebar titles truncate on one line while composer CJK prose wraps cleanly
   } finally { await context.close(); }
 });
 
-test("sidebar and workbench scrollbars reveal only over the right track", async () => {
-  const { context, page, errors } = await openApp(async () => false);
+test("sidebar scrollbars reveal before the resize handle while workbench hover stays on the track", async t => {
+  const withScrollbars = await connectOrLaunchBrowser({ shared: false, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  t.after(() => withScrollbars.close());
+  const { context, page, errors } = await openApp(async () => false, "en", "reduce", withScrollbars);
   try {
     await page.locator('.run-item[data-run-id="a"]').click();
     await page.locator(".initial-query-scroll.conversation-ready").waitFor();
-    // Reserve the track even in Chromium's default headless --hide-scrollbars mode.
     await page.addStyleTag({ content: `
-      .projects-list, .runs-list { scrollbar-gutter: stable; }
       .projects-list-view, .runs-list-view, .chat-messages-stream { min-height: 2000px; }
     ` });
     for (const selector of [".projects-list", ".runs-list", ".initial-query-scroll"]) {
@@ -839,13 +839,38 @@ test("sidebar and workbench scrollbars reveal only over the right track", async 
       const hidden = "rgba(0, 0, 0, 0)";
       await page.mouse.move(left + gutter / 2, y);
       assert.equal(await paint(), hidden, `${selector} left edge`);
-      await page.mouse.move(right - gutter - 2, y);
+      await page.mouse.move(right - 30, y);
       assert.equal(await paint(), hidden, `${selector} content`);
+      // Check the actual track, not just the scroller's inherited CSS variable.
+      const track = async () => {
+        const box = await scroller.boundingBox();
+        return page.screenshot({ clip: { x: right - gutter, y: box.y, width: gutter, height: box.height } });
+      };
+      const beforeHover = selector === ".initial-query-scroll" ? null : await track();
+      await page.mouse.move(right - 20, y);
+      if (selector === ".initial-query-scroll") {
+        assert.equal(await paint(), hidden, "workbench hover stays on the track");
+      } else {
+        assert.notEqual(await paint(), hidden, `${selector} reveals over the right edge of a card`);
+        assert.ok(!beforeHover.equals(await track()), `${selector} paints the thumb before any click`);
+        const handle = await page.locator(".sidebar-resizer").boundingBox();
+        assert.ok(handle.x >= right + 2, `${selector} leaves space between the track and resizer`);
+      }
       await page.mouse.move(right - gutter / 2, y);
       assert.notEqual(await paint(), hidden, `${selector} empty track`);
       assert.equal(await scroller.evaluate(el => el.clientWidth), width, `${selector} keeps its width`);
-      await page.mouse.move(right - gutter - 2, y);
-      assert.equal(await paint(), hidden, `${selector} leaves track`);
+      await page.mouse.move(right - 30, y);
+      assert.equal(await paint(), hidden, `${selector} leaves the reveal area`);
+      if (beforeHover) {
+        assert.ok(beforeHover.equals(await track()), `${selector} hides when returning to the cards`);
+        await page.mouse.move(right - gutter / 2, (await scroller.boundingBox()).y + 12);
+        assert.ok(!beforeHover.equals(await track()), `${selector} reveals again over the thumb`);
+        // Simulate WebKit retaining the last inherited color when leaving the native thumb.
+        await scroller.evaluate(el => el.style.setProperty("--edge-scrollbar-color", "var(--scrollbar-thumb)"));
+        await page.mouse.move(right + 4, y);
+        assert.ok(beforeHover.equals(await track()), `${selector} hides at the resize handle even with a stale color`);
+        await scroller.evaluate(el => el.style.removeProperty("--edge-scrollbar-color"));
+      }
     }
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
@@ -1691,9 +1716,12 @@ test("a rejected first message preserves home drafts edited in another window", 
     return true;
   });
   const key = "pi_n_landing_goal_drafts";
-  const drafts = () => page.evaluate(key => JSON.parse(localStorage.getItem(key) || "{}"), key);
+  const drafts = () => page.evaluate(({ key, repository }) => ({
+    [repository]: localStorage.getItem(`${key}:${repository}`), __unbound__: localStorage.getItem(`${key}:__unbound__`),
+  }), { key, repository });
   const editElsewhere = text => page.evaluate(({ key, repository, text }) => {
-    localStorage.setItem(key, JSON.stringify({ [repository]: text, __unbound__: "Another project" }));
+    localStorage.setItem(`${key}:${repository}`, text);
+    localStorage.setItem(`${key}:__unbound__`, "Another project");
   }, { key, repository, text });
   try {
     const composer = page.locator(".landing-screen textarea");

@@ -639,6 +639,15 @@ test("assistant stream deltas never grow a user steer row", () => {
   assert.notEqual(afterThinking.at(-1)?.id, thinking.id);
 });
 
+test("streaming Markdown repair checks only the last two lines for setext markers", () => {
+  const line = "中文长行".repeat(8000);
+  assert.equal(repairStreamingMarkdown(line), line);
+  assert.equal(repairStreamingMarkdown(`${line}\r\n   ==\t`), line);
+  for (const suffix of ["\n    -", "\n \t\n---", "\n---\n", "\n-=-", "\n- next"]) {
+    assert.equal(repairStreamingMarkdown(line + suffix), line + suffix);
+  }
+});
+
 test("streaming Markdown repair prevents transient setext headings and partial closing-fence lines", () => {
   const cache = new StreamingMarkdownCache();
   for (const fragment of ["Summary:\n-", "Summary:\n- ", "Summary:\n--", "Summary:\n="]) {

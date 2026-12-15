@@ -65,7 +65,7 @@
    justify-content: flex-end pins the bottom edge during expand animations. */
 .workspace-terminal-dock.is-maximized {
   position: absolute;
-  inset: 0;
+  inset: var(--workbench-titlebar-inset, 0px) 0 0;
   width: auto;
   height: auto;
   margin: 0;

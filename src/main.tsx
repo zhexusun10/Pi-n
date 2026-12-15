@@ -13,6 +13,10 @@ import "./tokens.css";
 import "./styles.css";
 import "./styles-workbench.css";
 import "./styles-planning.css";
+// A failed Vite CSS preload stays marked as seen even after a JS retry.
+// Keep optional dialogs styled on every attempt, as for the terminal dock.
+import "./components/ExtensionSettings.css";
+import "./components/modals/search-modal.css";
 
 document.documentElement.lang = locale;
 applyAccentColor(currentAccentColor(), currentCustomAccentHex(), currentCustomAccentSecondaryHex());

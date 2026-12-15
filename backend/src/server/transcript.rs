@@ -2,6 +2,7 @@
 //! parsing derived counters, or serializing the page.
 use super::*;
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 use std::path::Path;
 
 pub(super) struct ExecutionOutputRead {
@@ -90,7 +91,8 @@ const MAX_STEER_CACHE_ENTRIES: usize = 256;
 
 struct SteerOffsetCacheEntry {
     scanned_end: usize,
-    offsets: BTreeMap<String, usize>,
+    // A historical prefix must contain the whole tagged record, not just its first byte.
+    ranges: BTreeMap<String, Range<usize>>,
 }
 
 struct SteerOffsetCache {
@@ -143,36 +145,33 @@ fn cached_steer_offsets(
         run_id.to_string(),
         execution_id.to_string(),
     );
-    let (cached_end, mut cached_offsets) = {
+    let (cached_end, mut ranges) = {
         let guard = steer_offset_cache().lock().map_err(|e| e.to_string())?;
         if let Some(entry) = guard.entries.get(&key) {
             if entry.scanned_end >= end {
-                let filtered = entry
-                    .offsets
+                return Ok(entry
+                    .ranges
                     .iter()
-                    .filter(|(_, &offset)| offset < end)
-                    .map(|(req, &offset)| (req.clone(), offset))
-                    .collect();
-                return Ok(filtered);
+                    .filter(|(_, range)| range.end <= end)
+                    .map(|(req, range)| (req.clone(), range.start))
+                    .collect());
             }
-            (entry.scanned_end, entry.offsets.clone())
+            (entry.scanned_end, entry.ranges.clone())
         } else {
             (0, BTreeMap::new())
         }
     };
 
-    let delta = store.execution_steer_offsets_from(run_id, execution_id, cached_end, end)?;
-    for (req, offset) in delta {
-        cached_offsets.entry(req).or_insert(offset);
+    let delta = store.execution_steer_ranges_from(run_id, execution_id, cached_end, end)?;
+    for (req, range) in delta {
+        ranges.entry(req).or_insert(range);
     }
 
     if let Ok(mut guard) = steer_offset_cache().lock() {
         if let Some(entry) = guard.entries.get_mut(&key) {
             if end > entry.scanned_end {
                 entry.scanned_end = end;
-                for (req, &offset) in &cached_offsets {
-                    entry.offsets.entry(req.clone()).or_insert(offset);
-                }
+                entry.ranges = ranges.clone();
             }
         } else {
             while guard.entries.len() >= MAX_STEER_CACHE_ENTRIES {
@@ -187,15 +186,15 @@ fn cached_steer_offsets(
                 key,
                 SteerOffsetCacheEntry {
                     scanned_end: end,
-                    offsets: cached_offsets.clone(),
+                    ranges: ranges.clone(),
                 },
             );
         }
     }
 
-    Ok(cached_offsets
+    Ok(ranges
         .into_iter()
-        .filter(|(_, offset)| *offset < end)
+        .map(|(req, range)| (req, range.start))
         .collect())
 }
 

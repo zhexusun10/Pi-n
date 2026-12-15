@@ -3,8 +3,14 @@ use crate::model::{accumulate_live_metrics, append_preview, EventKind, Execution
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
+use std::io::{self, BufReader, Cursor, Read};
+use std::ops::Range;
 
+// Bulk inserts keep their read-friendly 32 KiB blocks. Only grow small
+// tails: a 4 KiB WITHOUT ROWID page holds ~1002 local payload bytes, including
+// both UUIDs, offsets and record headers. Larger UPDATEs rewrite overflow pages.
 const CHUNK_BYTES: usize = 32 * 1024;
+const MUTABLE_TAIL_BYTES: usize = 896;
 const LOG_TAIL: &str = "SELECT offset,bytes FROM execution_logs
     WHERE execution_id=?1 AND run_id=?2 ORDER BY offset DESC LIMIT 1";
 
@@ -43,9 +49,8 @@ fn insert_chunks(
     Ok(())
 }
 
-/// Fill the last partial block across writer batches too. Flushing live output
-/// must not turn every small stdout packet into a permanent row and index entry.
-/// Only the suffix grows; all previously committed UTF-8 byte offsets stay valid.
+/// Pack tiny packets across commits without reopening a large tool result or
+/// a legacy 32 KiB tail. Committed UTF-8 offsets stay valid across both layouts.
 pub(super) fn append_chunks(
     db: &Connection,
     run: &str,
@@ -56,6 +61,9 @@ pub(super) fn append_chunks(
     if text.is_empty() {
         return Ok(());
     }
+    if start == 0 {
+        return insert_chunks(db, run, id, start, text);
+    }
     let last = {
         let mut stmt = db.prepare_cached(LOG_TAIL).map_err(|e| e.to_string())?;
         stmt.query_row(params![id, run], |row| {
@@ -65,8 +73,8 @@ pub(super) fn append_chunks(
         .map_err(|e| e.to_string())?
     };
     if let Some((offset, bytes)) = last {
-        if bytes < CHUNK_BYTES && offset.checked_add(bytes) == Some(start) {
-            let end = floor_boundary(text, CHUNK_BYTES - bytes);
+        if bytes < MUTABLE_TAIL_BYTES && offset.checked_add(bytes) == Some(start) {
+            let end = floor_boundary(text, MUTABLE_TAIL_BYTES - bytes);
             if end > 0 {
                 let mut update = db
                     .prepare_cached(
@@ -407,8 +415,8 @@ impl Store {
     }
 
     /// Return the exact UTF-8 byte offset of each `piNRequestId`-tagged
-    /// user turn in `0..end_offset`. Only chunks mentioning the marker (or a
-    /// possible split boundary) are inspected, so multi-megabyte logs stay fast.
+    /// user turn in `0..end_offset`. Only records with a candidate marker
+    /// (possibly split across chunks) need to be parsed.
     pub fn execution_steer_offsets(
         &self,
         run: &str,
@@ -418,8 +426,7 @@ impl Store {
         self.execution_steer_offsets_from(run, id, 0, end_offset)
     }
 
-    /// Incremental variant that only scans chunks overlapping `from_offset..end_offset`
-    /// (plus the single boundary chunk preceding `from_offset` to stay split-proof).
+    /// Resume at the start of any record that was incomplete on the previous read.
     pub fn execution_steer_offsets_from(
         &self,
         run: &str,
@@ -427,245 +434,197 @@ impl Store {
         from_offset: usize,
         end_offset: usize,
     ) -> Result<BTreeMap<String, usize>, String> {
-        let mut offsets = BTreeMap::new();
-        if end_offset == 0 || from_offset >= end_offset {
-            return Ok(offsets);
+        Ok(self
+            .execution_steer_ranges_from(run, id, from_offset, end_offset)?
+            .into_iter()
+            .map(|(request, range)| (request, range.start))
+            .collect())
+    }
+
+    pub(crate) fn execution_steer_ranges_from(
+        &self,
+        run: &str,
+        id: &str,
+        from_offset: usize,
+        end_offset: usize,
+    ) -> Result<BTreeMap<String, Range<usize>>, String> {
+        let mut ranges = BTreeMap::new();
+        if from_offset >= end_offset {
+            return Ok(ranges);
         }
-        // Look back up to MAX_LINE_BYTES (64 KiB) behind `from_offset` so a
-        // steer JSONL line that started in an earlier 32 KiB chunk and was
-        // still incomplete at `from_offset` is always re-discovered once its
-        // terminating newline arrives.
-        let lookback_anchor = from_offset.saturating_sub(64 * 1024 + 1);
-        let scan_start: usize = if from_offset == 0 {
-            0
-        } else {
-            self.connection
-                .query_row(
-                    "SELECT offset FROM execution_logs WHERE execution_id=?1 AND run_id=?2 AND offset<=?3 ORDER BY offset DESC LIMIT 1",
-                    params![id, run, lookback_anchor as i64],
-                    |row| row.get::<_, usize>(0),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?
-                .unwrap_or(0)
-        };
-        // Split-proof half-token filter: `"piNRequestId"` is `"piN"` (0..3)
-        // + `"RequestId"` (3..12), so ANY 32KB chunk boundary leaves either `"RequestId"`
-        // intact in the right chunk or `"piN"` intact near the left chunk's tail.
+        let (scan_start, resume) = self.log_line_start(run, id, from_offset)?;
+        // Even when the key straddles two blocks, either RequestId is intact
+        // on the right or piN is intact near the end of the left block.
         let mut stmt = self.connection.prepare(
             "SELECT offset, text FROM execution_logs WHERE execution_id=?1 AND run_id=?2 AND offset>=?3 AND offset<?4 \
              AND (instr(text, 'RequestId')>0 OR instr(substr(text, -16), 'piN')>0) \
              ORDER BY offset",
         ).map_err(|e| e.to_string())?;
-        let candidates: Vec<(usize, String)> = stmt
-            .query_map(params![id, run, scan_start as i64, end_offset as i64], |row| {
-                Ok((row.get::<_, usize>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
+        let mut candidates = stmt
+            .query(params![id, run, scan_start, end_offset])
             .map_err(|e| e.to_string())?;
-        if candidates.is_empty() {
-            return Ok(offsets);
-        }
-        let mut seen_line_starts = std::collections::HashSet::new();
-        for (chunk_offset, chunk_text) in candidates {
-            let valid_len = floor_boundary(&chunk_text, end_offset.saturating_sub(chunk_offset));
-            let slice = &chunk_text[..valid_len];
-            let mut search_from = 0;
-            let mut match_positions = Vec::new();
-            while let Some(pos) = slice[search_from..].find("RequestId") {
-                match_positions.push(search_from + pos);
-                search_from += pos + "RequestId".len();
-            }
-            let tail_start = floor_boundary(slice, slice.len().saturating_sub(16));
-            if slice.len() == chunk_text.len()
-                && chunk_offset + chunk_text.len() < end_offset
-                && slice[tail_start..].contains("piN")
-            {
-                match_positions.push(slice.len());
-            }
-            for rel_pos in match_positions {
-                let Some((line_start, line_text, truncated)) = self.extract_steer_line(
-                    run,
-                    id,
-                    chunk_offset,
-                    &chunk_text,
-                    rel_pos,
-                    end_offset,
-                )?
-                else {
+        let mut scanned = resume;
+        while let Some(row) = candidates.next().map_err(|e| e.to_string())? {
+            let block: usize = row.get(0).map_err(|e| e.to_string())?;
+            let text = row
+                .get_ref(1)
+                .map_err(|e| e.to_string())?
+                .as_str()
+                .map_err(|e| e.to_string())?;
+            let mut pos = block;
+            for part in text[..floor_boundary(text, end_offset - block)].split_inclusive('\n') {
+                let start = pos;
+                pos += part.len();
+                let continues = !part.ends_with('\n') && pos < end_offset;
+                if start < scanned || !possible_steer_key(part, start == block, continues) {
                     continue;
+                }
+                let (first_block, line_start) = if start == block {
+                    self.log_line_start(run, id, start)?
+                } else {
+                    (block, start)
                 };
-                if !seen_line_starts.insert(line_start) {
-                    continue;
-                }
-                let trimmed = line_text.trim();
-                if !trimmed.contains("\"piNRequestId\"") {
-                    continue;
-                }
-                if let Some(request_id) = parse_steer_event_request_id(trimmed, truncated) {
-                    offsets.entry(request_id).or_insert(line_start);
+                let (event, line_end) = if line_start == start && !continues {
+                    let line = part.trim_end();
+                    (serde_json::from_str::<TaggedTurn>(line).ok(), start + line.len())
+                } else {
+                    self.read_spanning_turn(run, id, first_block, line_start, end_offset)?
+                };
+                scanned = line_end;
+                let Some(turn) = event else { continue };
+                if matches!(turn.kind.as_str(), "message_start" | "message_end")
+                    && turn.message.role == "user"
+                    && !turn.request_id.is_empty()
+                {
+                    ranges.entry(turn.request_id).or_insert(line_start..line_end);
                 }
             }
         }
-        Ok(offsets)
+        Ok(ranges)
     }
 
-    fn extract_steer_line(
+    // OutputBuffer can serialize the ID after an entire image. Stream just
+    // this candidate line and let serde skip the content regardless of key order.
+    fn read_spanning_turn(
         &self,
         run: &str,
         id: &str,
-        chunk_offset: usize,
-        chunk_text: &str,
-        rel_pos: usize,
-        end_offset: usize,
-    ) -> Result<Option<(usize, String, bool)>, String> {
-        // Tagged user turns emitted by pi-compat place `"piNRequestId"` at
-        // the start of the JSON line. Reject matches deep inside multi-KB tool
-        // outputs or assistant bodies without scanning megabytes of log chunks.
-        const MAX_LOOKBACK: usize = 4 * 1024;
-        const MAX_LINE_BYTES: usize = 64 * 1024;
+        first_block: usize,
+        start: usize,
+        end: usize,
+    ) -> Result<(Option<TaggedTurn>, usize), String> {
+        let mut chunks = self
+            .connection
+            .prepare_cached(
+                "SELECT offset,text FROM execution_logs WHERE execution_id=?1 AND run_id=?2
+                 AND offset>=?3 AND offset<?4 ORDER BY offset",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut line = LogLine {
+            rows: chunks
+                .query(params![id, run, first_block, end])
+                .map_err(|e| e.to_string())?,
+            chunk: Cursor::default(),
+            offset: start,
+            end,
+            json_end: start,
+        };
+        let event = match serde_json::from_reader(BufReader::new(&mut line)) {
+            Ok(turn) => Some(turn),
+            Err(e) if e.is_io() => return Err(e.to_string()),
+            Err(_) => None, // Non-event text or a prefix ending inside the record.
+        };
+        Ok((event, line.json_end))
+    }
 
-        let mut line_start = chunk_offset;
-        let mut prefix_parts: Vec<String> = Vec::new();
-        let before = &chunk_text[..rel_pos.min(chunk_text.len())];
-        if let Some(nl) = before.rfind('\n') {
-            let tail = &before[nl + 1..];
-            if tail.len() > MAX_LOOKBACK {
-                return Ok(None);
-            }
-            line_start = chunk_offset + nl + 1;
-            prefix_parts.push(tail.to_string());
-        } else {
-            let mut lookback = before.len();
-            if lookback > MAX_LOOKBACK {
-                return Ok(None);
-            }
-            prefix_parts.push(before.to_string());
-            let mut cursor = chunk_offset;
-            while cursor > 0 {
-                let prev: Option<(usize, String)> = self
-                    .connection
-                    .query_row(
-                        "SELECT offset, text FROM execution_logs WHERE execution_id=?1 AND run_id=?2 AND offset<?3 ORDER BY offset DESC LIMIT 1",
-                        params![id, run, cursor as i64],
-                        |row| Ok((row.get::<_, usize>(0)?, row.get::<_, String>(1)?)),
-                    )
-                    .optional()
-                    .map_err(|e| e.to_string())?;
-                let Some((prev_offset, prev_text)) = prev else {
-                    break;
-                };
-                if prev_offset >= cursor {
-                    break;
-                }
-                if let Some(nl) = prev_text.rfind('\n') {
-                    let tail = &prev_text[nl + 1..];
-                    if lookback.saturating_add(tail.len()) > MAX_LOOKBACK {
-                        return Ok(None);
-                    }
-                    line_start = prev_offset + nl + 1;
-                    prefix_parts.push(tail.to_string());
-                    break;
-                }
-                lookback = lookback.saturating_add(prev_text.len());
-                if lookback > MAX_LOOKBACK {
-                    return Ok(None);
-                }
-                line_start = prev_offset;
-                prefix_parts.push(prev_text);
-                cursor = prev_offset;
+    /// Return the block and byte offset of the last line starting at or before `at`.
+    fn log_line_start(&self, run: &str, id: &str, at: usize) -> Result<(usize, usize), String> {
+        if at == 0 {
+            return Ok((0, 0));
+        }
+        let mut stmt = self.connection.prepare_cached(
+            "SELECT offset,text FROM execution_logs WHERE execution_id=?1 AND run_id=?2 AND offset<?3
+             AND (offset+bytes>?3 OR instr(text,char(10))>0) ORDER BY offset DESC",
+        ).map_err(|e| e.to_string())?;
+        let mut rows = stmt
+            .query(params![id, run, at])
+            .map_err(|e| e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let block: usize = row.get(0).map_err(|e| e.to_string())?;
+            let bytes = row
+                .get_ref(1)
+                .map_err(|e| e.to_string())?
+                .as_bytes()
+                .map_err(|e| e.to_string())?;
+            if let Some(nl) = bytes[..bytes.len().min(at - block)]
+                .iter()
+                .rposition(|&b| b == b'\n')
+            {
+                return Ok((block, block + nl + 1));
             }
         }
-        prefix_parts.reverse();
-        let mut line = prefix_parts.concat();
-
-        let mut truncated = false;
-        let valid_len = floor_boundary(chunk_text, end_offset.saturating_sub(chunk_offset));
-        let after_start = rel_pos.min(valid_len);
-        let after = &chunk_text[after_start..valid_len];
-        if let Some(nl) = after.find('\n') {
-            line.push_str(&after[..nl]);
-        } else {
-            let remaining = MAX_LINE_BYTES.saturating_sub(line.len());
-            if after.len() > remaining {
-                let take = floor_boundary(after, remaining);
-                line.push_str(&after[..take]);
-                truncated = true;
-            } else {
-                line.push_str(after);
-                let mut next_cursor = chunk_offset + chunk_text.len();
-                while next_cursor < end_offset {
-                    let next_chunk: Option<(usize, String)> = self
-                        .connection
-                        .query_row(
-                            "SELECT offset, text FROM execution_logs WHERE execution_id=?1 AND run_id=?2 AND offset>=?3 ORDER BY offset ASC LIMIT 1",
-                            params![id, run, next_cursor as i64],
-                            |row| Ok((row.get::<_, usize>(0)?, row.get::<_, String>(1)?)),
-                        )
-                        .optional()
-                        .map_err(|e| e.to_string())?;
-                    let Some((next_offset, next_text)) = next_chunk else {
-                        break;
-                    };
-                    if next_text.is_empty() {
-                        break;
-                    }
-                    let next_valid =
-                        floor_boundary(&next_text, end_offset.saturating_sub(next_offset));
-                    let next_slice = &next_text[..next_valid];
-                    if let Some(nl) = next_slice.find('\n') {
-                        line.push_str(&next_slice[..nl]);
-                        break;
-                    }
-                    let remaining = MAX_LINE_BYTES.saturating_sub(line.len());
-                    if next_slice.len() > remaining {
-                        let take = floor_boundary(next_slice, remaining);
-                        line.push_str(&next_slice[..take]);
-                        truncated = true;
-                        break;
-                    }
-                    line.push_str(next_slice);
-                    next_cursor = next_offset + next_text.len();
-                }
-            }
-        }
-        Ok(Some((line_start, line, truncated)))
+        Ok((0, 0))
     }
 }
 
-fn parse_steer_event_request_id(trimmed: &str, truncated: bool) -> Option<String> {
-    if !truncated {
-        let event = serde_json::from_str::<serde_json::Value>(trimmed).ok()?;
-        if !matches!(
-            event["type"].as_str(),
-            Some("message_start" | "message_end")
-        ) || event["message"]["role"].as_str() != Some("user")
+fn possible_steer_key(part: &str, first: bool, continues: bool) -> bool {
+    const KEY: &str = "\"piNRequestId\"";
+    const SPLIT: usize = "\"piN".len();
+    // Avoid re-reading a large tool result just because it mentions another
+    // RequestId field or happens to contain the letters piN near a block edge.
+    part.contains(KEY)
+        || (first && (1..SPLIT).any(|cut| part.starts_with(&KEY[cut..])))
+        || (continues && (SPLIT..KEY.len()).any(|cut| part.ends_with(&KEY[..cut])))
+}
+
+#[derive(serde::Deserialize)]
+struct TaggedTurn {
+    #[serde(rename = "piNRequestId")]
+    request_id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    message: TurnMessage,
+}
+
+#[derive(serde::Deserialize)]
+struct TurnMessage {
+    role: String,
+}
+
+/// Feed serde one JSONL record without materializing a multi-MiB attachment.
+struct LogLine<'stmt> {
+    rows: rusqlite::Rows<'stmt>,
+    chunk: Cursor<String>,
+    offset: usize,
+    end: usize,
+    // Exclude trailing whitespace so a prefix ending at `}` is sufficient.
+    json_end: usize,
+}
+
+impl Read for LogLine<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.chunk.position() as usize == self.chunk.get_ref().len() && self.offset < self.end
         {
-            return None;
+            let Some(row) = self.rows.next().map_err(io::Error::other)? else {
+                return Ok(0);
+            };
+            let block: usize = row.get(0).map_err(io::Error::other)?;
+            let mut text: String = row.get(1).map_err(io::Error::other)?;
+            let start = self
+                .offset
+                .checked_sub(block)
+                .filter(|&pos| text.is_char_boundary(pos))
+                .ok_or_else(|| io::Error::other("Invalid log block offset"))?;
+            text.truncate(floor_boundary(&text, self.end - block));
+            if let Some(nl) = text[start..].find('\n') {
+                text.truncate(start + nl);
+                self.end = block + text.len();
+            }
+            self.json_end = self.json_end.max(block + text.trim_end().len());
+            self.offset = block + text.len();
+            self.chunk = Cursor::new(text);
+            self.chunk.set_position(start as u64);
         }
-        return event["piNRequestId"]
-            .as_str()
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
+        self.chunk.read(buf)
     }
-    // Oversized line (e.g. a multi-MB base64 image steer): parse only the
-    // leading envelope emitted by pi-compat (`{"piNRequestId":"...",
-    // "type":"message_start"|"message_end","message":{"role":"user",...`).
-    let rest = trimmed.strip_prefix("{\"piNRequestId\":")?;
-    let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<String>();
-    let request_id = stream.next()?.ok()?;
-    if request_id.is_empty() {
-        return None;
-    }
-    let after_id = &rest[stream.byte_offset()..];
-    let after_type = after_id
-        .strip_prefix(",\"type\":\"message_start\"")
-        .or_else(|| after_id.strip_prefix(",\"type\":\"message_end\""))?;
-    let after_msg = after_type.strip_prefix(",\"message\":{")?;
-    let header_end = after_msg.find("\"content\":").unwrap_or(after_msg.len());
-    if !after_msg[..header_end].contains("\"role\":\"user\"") {
-        return None;
-    }
-    Some(request_id)
 }

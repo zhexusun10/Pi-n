@@ -1,7 +1,8 @@
-import katex from "katex";
+import type Katex from "katex";
 import { marked, type Token, type Tokens, type TokenizerAndRendererExtension } from "marked";
 import sanitize from "sanitize-html";
 import { shareJson } from "./structuralSharing";
+import { retryModuleUrl } from "./moduleRetry";
 import { isSafeInlineImageDataUrl, workspaceImagePath } from "./workspaceImages";
 
 // Model output and replayed transcripts are untrusted HTML. Parse with an
@@ -72,6 +73,48 @@ export function sanitizeHtml(html: string): string {
 // rendered from the decoded TeX after the untrusted HTML allowlist has run.
 // This keeps KaTeX's MathML/SVG output out of the general HTML allowlist.
 const mathHtmlCache = new Map<string, string>();
+// Server renderers and CLI callers have a synchronous HTML contract. In a
+// browser, wait for a real, sanitized math token before requesting KaTeX.
+let katex: typeof Katex | undefined = typeof document === "undefined" ? (await import("katex")).default : undefined;
+const mathWaiters = new Set<() => void>();
+let loadingMath = false;
+let mathAttempt = 0;
+let mathRetry: ReturnType<typeof setTimeout> | undefined;
+
+// All visible formulas share a download and one bounded automatic retry. An
+// online event or a newly mounted formula can also recover an earlier failure.
+function requestMathRenderer() {
+  if (katex || loadingMath || !mathWaiters.size) return;
+  clearTimeout(mathRetry);
+  mathRetry = undefined;
+  loadingMath = true;
+  const url = retryModuleUrl("katex", mathAttempt++);
+  const request = url ? import(/* @vite-ignore */ url) : import("katex");
+  void request.then(module => {
+    loadingMath = false;
+    katex = module.default;
+    for (const ready of mathWaiters) ready();
+  }, error => {
+    loadingMath = false;
+    console.warn("Could not typeset math; showing TeX instead", error);
+    if (mathWaiters.size && mathAttempt === 1) mathRetry = setTimeout(requestMathRenderer, 1500);
+  });
+}
+
+export function whenMathReady(ready: () => void) {
+  if (katex) { ready(); return; }
+  mathWaiters.add(ready);
+  window.addEventListener("online", requestMathRenderer);
+  if (mathRetry === undefined) requestMathRenderer();
+  return () => {
+    mathWaiters.delete(ready);
+    if (!mathWaiters.size) {
+      clearTimeout(mathRetry);
+      mathRetry = undefined;
+      window.removeEventListener("online", requestMathRenderer);
+    }
+  };
+}
 
 function encodeMathSource(source: string): string {
   try {
@@ -100,6 +143,7 @@ function mathPlaceholder(source: string, displayMode: boolean, tag: "span" | "di
 function renderMath(source: string, displayMode: boolean): string {
   const tex = source.trim();
   if (!tex) return "";
+  if (!katex) return `<span class="math-pending">${escapeMathSource(tex)}</span>`;
   const key = `${displayMode ? "1" : "0"}${tex}`;
   const cached = mathHtmlCache.get(key);
   if (cached !== undefined) return cached;
@@ -460,7 +504,13 @@ export function repairStreamingMarkdown(text: string): string {
   // A trailing `-`/`=` line without a terminating newline promotes the entire
   // preceding paragraph into a transient setext heading until the next token
   // arrives (e.g. `summary:\n- ` starting a list). Hold it back until confirmed.
-  return normalized.replace(/(\S[^\n]*)\n[ ]{0,3}(?:-+|=+)[ \t]*$/, "$1");
+  // An unanchored match over the preceding line retries at every character
+  // of long single-line output. Both lines are already available above.
+  if (lines.length > 1 && /^ {0,3}(?:-+|=+)[ \t]*$/.test(lines[lines.length - 1]) &&
+      /\S/.test(lines[lines.length - 2])) {
+    return normalized.slice(0, -lines[lines.length - 1].length - 1);
+  }
+  return normalized;
 }
 
 type InlineEntry = { context: string; tokens: Token[]; state: InstanceType<typeof marked.Lexer>["state"] };

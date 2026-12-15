@@ -4,7 +4,8 @@ import { steerRollbackKey } from "../../lib/pendingSteers";
 import { resetPresentedCardIds } from "../../services/cardAnimations";
 import { ambientHookSummary } from "../../services/ambientHookMessage";
 import { ComposerDrafts, RunComposerDrafts } from "../../services/composerDrafts";
-import { clearLandingDraft, landingDraftKey, loadLandingDraft, openLandingDraft, saveLandingDraft, takeLandingDraft } from "../../services/landingDraft";
+import { clearLandingDraft, LandingGoal, landingDraftKey, openLandingDraft } from "../../services/landingDraft";
+import { isTauriDesktop } from "../../services/apiBase";
 import { initialPlannerStream } from "../../services/plannerStream";
 import { runtimeService } from "../../services/runtime";
 import { workspaceKey } from "../../services/workspaceConversations";
@@ -22,16 +23,21 @@ export function useConversationSession(state: Snapshot, operations: RunOperation
   const workbenchIdentityRef = useRef({ runId: "", key: "initial" });
   const landingComposerDraftsRef = useRef(new ComposerDrafts());
   const runDrafts = useMemo(() => new RunComposerDrafts(dataPath), [dataPath]);
-  const [landingGoal, setLandingGoal] = useState<string>(() => loadLandingDraft(config.repository));
-
+  const [landingGoal] = useState(() => new LandingGoal(config.repository));
   useEffect(() => {
-    setLandingGoal(openLandingDraft(config.repository, landingComposerDraftsRef.current));
-  }, [config.repository]);
-
+    landingGoal.set(openLandingDraft(config.repository, landingComposerDraftsRef.current));
+    window.addEventListener("pagehide", landingGoal.flush);
+    window.addEventListener("blur", landingGoal.flush);
+    document.addEventListener("visibilitychange", landingGoal.flush);
+    return () => {
+      landingGoal.flush();
+      window.removeEventListener("pagehide", landingGoal.flush);
+      window.removeEventListener("blur", landingGoal.flush);
+      document.removeEventListener("visibilitychange", landingGoal.flush);
+    };
+  }, [config.repository, landingGoal]);
   const handleLandingGoalChange = useCallback((val: string) => {
-    setLandingGoal(val);
-    if (val.trim()) saveLandingDraft(config.repository, val, undefined, landingGoal);
-    else takeLandingDraft(config.repository, landingGoal);
+    landingGoal.edit(config.repository, val, isTauriDesktop());
   }, [config.repository, landingGoal]);
   const [sessionEntries, setSessionEntries] = useState<ChatMessage[]>([]);
   // Keep optimistic turns scoped to their Run while navigating away. Planner
@@ -172,7 +178,8 @@ export function useConversationSession(state: Snapshot, operations: RunOperation
     setPlannerStream(initialPlannerStream);
     setRouteType("undecided");
     setPlanMode("serial");
-    setLandingGoal(openLandingDraft(repository, landingComposerDraftsRef.current));
+    landingGoal.flush();
+    landingGoal.set(openLandingDraft(repository, landingComposerDraftsRef.current));
     setGoal("");
     setSelected("");
     if (!preserveError) setError("");
@@ -203,6 +210,7 @@ export function useConversationSession(state: Snapshot, operations: RunOperation
   const clearWorkspaceDraft = (repository: string) => {
     const key = landingDraftKey(repository);
     const drafts = landingComposerDraftsRef.current;
+    landingGoal.flush();
     clearLandingDraft(repository);
     drafts.clearAttachments(key);
     for (const mode of ["serial", "graph"]) {
@@ -222,7 +230,7 @@ export function useConversationSession(state: Snapshot, operations: RunOperation
 
   const composerDrafts = runDrafts.forRun(state.runId, workspaceKey(config.repository));
   return {
-    landingGoal, setLandingGoal, handleLandingGoalChange, landingComposerDraftsRef, composerDrafts,
+    landingGoal, handleLandingGoalChange, landingComposerDraftsRef, composerDrafts,
     sessionEntries, setSessionEntries, effectiveMessages, messagesByRunRef, workbenchKey: workbenchIdentityRef.current.key,
     editingMessage, setEditingMessage, editPrefillText, setEditPrefillText, handleStartEditMessage, handleCancelEditMessage,
     handleRollbackSteers, rolledBackSteerKeys, revertedPlannerSteers, setRevertedPlannerSteers,

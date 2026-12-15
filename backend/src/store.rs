@@ -14,6 +14,8 @@ mod performance;
 mod cleanup;
 mod conversations;
 pub(crate) mod heads;
+mod images;
+pub(crate) use images::reduced_event;
 mod logs;
 mod cache_warming;
 pub(crate) mod outbox;
@@ -25,6 +27,18 @@ pub use logs::LogPage;
 /// Breaking persisted-format boundary. Unversioned databases belong to older releases.
 pub(crate) const FORMAT_VERSION: i64 = 1;
 const CHECKPOINT_INTERVAL: usize = 128;
+
+// Sidebar and search need the same lightweight transitions. Invalidated uses
+// the presence of images to distinguish a queued user turn from invalidation;
+// keep one empty attachment rather than dropping that signal or reading a blob.
+pub(crate) const REDUCED_EVENTS_SQL: &str =
+    "SELECT sequence, timestamp, planning_id, nested_planning_id,
+        CASE WHEN NOT json_valid(payload) THEN NULL
+             WHEN kind='invalidated' AND json_array_length(payload,'$.images')>0 THEN
+                json_set(payload,'$.images',json_array(json_set(json_extract(payload,'$.images[0]'),'$.data','')))
+             ELSE json_remove(payload, '$.images','$.output','$.execution.output','$.execution.metrics','$.metrics')
+        END
+     FROM events WHERE run_id=?1 AND sequence>?2 ORDER BY sequence";
 
 // Count work on the calling thread only; concurrency tests use independent
 // data roots and must not change each other's regression budgets.
@@ -360,6 +374,10 @@ impl Store {
             BEGIN
                 DELETE FROM outbox_faults WHERE run_id=OLD.run_id AND topic=OLD.topic AND sequence=OLD.sequence;
             END;
+            CREATE TABLE IF NOT EXISTS event_images (
+                run_id TEXT NOT NULL, digest TEXT NOT NULL, data TEXT NOT NULL,
+                PRIMARY KEY(run_id, digest)
+            );
             CREATE TABLE IF NOT EXISTS checkpoints (run_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS run_metadata (run_id TEXT PRIMARY KEY, last_sequence INTEGER NOT NULL, repository TEXT NOT NULL, plan_type TEXT, phase TEXT NOT NULL, undelivered_result INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS workspace_selection (id INTEGER PRIMARY KEY CHECK(id=1), run_id TEXT);
@@ -544,7 +562,8 @@ impl Store {
         };
         let started = crate::trace_enabled().then(std::time::Instant::now);
         // Build and serialize the checkpoint once outside STORE_WRITE_LOCK.
-        let projection = crate::snapshot_view::checkpoint_projection(state);
+        let mut projection = crate::snapshot_view::checkpoint_projection(state);
+        let Ok(blobs) = images::Blobs::extract(&mut projection) else { return };
         let Ok(mut bytes) = serde_json::to_vec(&projection) else {
             return;
         };
@@ -577,6 +596,9 @@ impl Store {
                  ON CONFLICT(run_id) DO UPDATE SET sequence=excluded.sequence, payload=excluded.payload
                  WHERE excluded.sequence >= checkpoints.sequence",
             )?.execute(params![state.run_id, last.sequence, payload])?;
+            if rows > 0 {
+                blobs.persist(&tx, &state.run_id)?;
+            }
             if let Some(fields) = metadata {
                 self.write_metadata(&state.run_id, fields)?;
             }
@@ -727,18 +749,23 @@ impl Store {
     }
 
     fn load_valid_checkpoint(&self, run_id: &str) -> Option<(i64, Snapshot)> {
-        let (sequence, payload): (i64, String) = self
-            .connection
-            .query_row(
+        self.read_checkpoint(run_id, true)
+    }
+
+    fn read_checkpoint(&self, run_id: &str, hydrate_images: bool) -> Option<(i64, Snapshot)> {
+        // Decode in place and release the row before allocating checksum bytes.
+        let (sequence, mut value) = {
+            let mut stmt = self.connection.prepare_cached(
                 "SELECT c.sequence, c.payload FROM checkpoints c
                  WHERE c.run_id=?1 AND EXISTS(
                      SELECT 1 FROM events e WHERE e.run_id=c.run_id AND e.sequence=c.sequence
                  )",
-                [run_id],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-            )
-            .ok()?;
-        let mut value: serde_json::Value = serde_json::from_str(&payload).ok()?;
+            ).ok()?;
+            let mut rows = stmt.query([run_id]).ok()?;
+            let row = rows.next().ok()??;
+            let payload = row.get_ref(1).ok()?.as_str().ok()?;
+            (row.get::<_, i64>(0).ok()?, serde_json::from_str::<serde_json::Value>(payload).ok()?)
+        };
         if value["formatVersion"] != 1 {
             return None;
         }
@@ -748,6 +775,7 @@ impl Store {
         if checksum.as_str() != Some(expected.to_string().as_str()) {
             return None;
         }
+        images::restore(&mut value, hydrate_images.then_some((&self.connection, run_id))).ok()?;
         serde_json::from_value::<Snapshot>(value)
             .ok()
             .filter(|state| {
@@ -764,7 +792,7 @@ impl Store {
     /// Lightweight metadata-only load using checkpoint + tail events only.
     /// Never hydrates historical `events` or queries `execution_logs`.
     fn load_run_metadata_only(&self, run_id: &str) -> Result<RunMetadataRow, String> {
-        let (sequence, mut state) = self.load_valid_checkpoint(run_id).unwrap_or_else(|| {
+        let (sequence, mut state) = self.read_checkpoint(run_id, false).unwrap_or_else(|| {
             (
                 0,
                 Snapshot {
@@ -779,25 +807,16 @@ impl Store {
                 "SELECT sequence, timestamp, payload FROM events WHERE run_id=?1 AND sequence>?2 ORDER BY sequence",
             )
             .map_err(|error| error.to_string())?;
-        let rows = statement
-            .query_map(params![run_id, sequence], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, u64>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(|error| error.to_string())?;
-        for row in rows {
-            let (event_sequence, timestamp, payload) = row.map_err(|error| error.to_string())?;
-            let kind = serde_json::from_str(&payload).map_err(|error| error.to_string())?;
+        let mut rows = statement.query(params![run_id, sequence]).map_err(|e| e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let payload = row.get_ref(2).map_err(|e| e.to_string())?
+                .as_str().map_err(|e| e.to_string())?;
             let event = Event {
-                sequence: event_sequence,
-                timestamp,
-                kind,
+                sequence: row.get(0).map_err(|e| e.to_string())?,
+                timestamp: row.get(1).map_err(|e| e.to_string())?,
+                kind: reduced_event(payload)?,
             };
-            crate::model::apply_without_metrics(&mut state, &event);
-            state.events.clear();
+            crate::model::project_event(&mut state, &event);
         }
         let repository = state
             .config
@@ -1019,16 +1038,19 @@ impl Store {
                     .as_str().map_err(|e| e.to_string())?;
                 // Proxy for retained heap: payload plus a second copy for
                 // reducer-owned fields. No serialization pass on cold reads.
-                replay_bytes = replay_bytes.saturating_add(payload.len().saturating_mul(2));
-                let kind = serde_json::from_str(payload).map_err(|error| error.to_string())?;
+                let (kind, bytes) = images::decode(payload, Some((&self.connection, run_id)))?;
+                replay_bytes = replay_bytes.saturating_add(bytes.saturating_mul(2));
                 let event = Event {
                     sequence: event_sequence,
                     timestamp,
                     kind,
                 };
                 if event_sequence > sequence {
-                    crate::model::apply_without_metrics(&mut state, &event);
-                } else {
+                    crate::model::project_event(&mut state, &event);
+                }
+                // Recovery needs the full business prefix, but a checkpoint
+                // must not turn an earlier inline log into a business event.
+                if !matches!(event.kind, EventKind::Output { .. }) {
                     state.events.push(event);
                 }
             }
@@ -1131,6 +1153,8 @@ impl Store {
                     .map_err(|e| e.to_string())?;
                 tx.execute("DELETE FROM events WHERE run_id=?1", [run_id])
                     .map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM event_images WHERE run_id=?1", [run_id])
+                    .map_err(|e| e.to_string())?;
                 tx.execute("DELETE FROM cache_warm_usage WHERE run_id=?1", [run_id])
                     .map_err(|e| e.to_string())?;
                 tx.execute("DELETE FROM execution_logs WHERE run_id=?1", [run_id])
@@ -1208,6 +1232,8 @@ impl Store {
             tx.execute("DELETE FROM run_heads", [])
                 .map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM events", [])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM event_images", [])
                 .map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM cache_warm_usage", [])
                 .map_err(|e| e.to_string())?;
@@ -1328,6 +1354,56 @@ mod load_snapshot_tests {
         let _cleanup = Store::open_writer(&path).unwrap();
         assert_eq!(version(), before);
         child.store.select_run(None).unwrap();
+    }
+
+    #[test]
+    fn history_replay_excludes_inline_output_on_both_sides_of_a_checkpoint() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let mut state = Snapshot { run_id: "inline".into(), ..Default::default() };
+        // Current writers use execution_logs. Exercise a database containing
+        // an inline log record between two genuine business events.
+        let output = serde_json::to_string(&EventKind::Output {
+            execution_id: "exec".into(), text: "log only".into(),
+        }).unwrap();
+        store.append(&mut state, EventKind::Paused { paused: true }).unwrap();
+        store.connection.execute(
+            "INSERT INTO events(run_id,timestamp,kind,payload) VALUES('inline',1,'output',?1)",
+            [&output],
+        ).unwrap();
+        store.append(&mut state, EventKind::Paused { paused: false }).unwrap();
+        let sequences = || store.load("inline").unwrap().events.into_iter()
+            .map(|event| event.sequence).collect::<Vec<_>>();
+        assert_eq!(sequences(), [1, 3]);
+        store.save_checkpoint(&state, false);
+        assert!(store.load_valid_checkpoint("inline").is_some());
+        assert_eq!(sequences(), [1, 3]);
+    }
+
+    #[test]
+    fn history_replay_counts_each_planner_turn_once_across_a_checkpoint() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let mut state = Snapshot { run_id: "turns".into(), ..Default::default() };
+        let progress = |id: &str, duration| EventKind::PlannerTurnProgress {
+            planning: crate::model::PlanningSummary {
+                planning_id: id.into(), total_planning_duration: duration, ..Default::default()
+            },
+        };
+        store.append(&mut state, progress("first", 2.0)).unwrap();
+        store.append(&mut state, progress("second", 1.0)).unwrap();
+        store.save_checkpoint(&state, false);
+        assert!(store.load_valid_checkpoint("turns").is_some());
+        store.append(&mut state, progress("second", 3.0)).unwrap();
+
+        let loaded = store.load("turns").unwrap();
+        assert_eq!(loaded.planning_turns, state.planning_turns);
+        assert_eq!(loaded.run_metrics, state.run_metrics);
+        assert_eq!(loaded.run_metrics.unwrap().planning_duration_seconds, 5.0);
+        let retained = store.load_for_retention("turns").unwrap();
+        assert!(retained.planning_turns.is_empty());
+        assert_eq!(retained.planning, loaded.planning);
+        for events in [&loaded.events, &retained.events] {
+            assert_eq!(serde_json::to_value(events).unwrap(), serde_json::to_value(&state.events).unwrap());
+        }
     }
 
     #[test]

@@ -9,7 +9,9 @@
   --sidebar-width: min(var(--sidebar-max-width), var(--sidebar-preferred-width, 100vw));
   --sidebar-padding-x: 14px;
   --sidebar-heading-inset: 4px;
+  --sidebar-section-gap: 13px;
   --sidebar-card-radius: var(--radius-compact);
+  --sidebar-card-gap: 3px;
   --sidebar-content-width: calc(var(--sidebar-width) - 2 * var(--sidebar-padding-x));
   --sidebar-scrollbar-offset: var(--scrollbar-size, 10px);
   --sidebar-anim-ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -38,7 +40,7 @@
   position: absolute;
   inset: 0 0 0 auto;
   width: var(--sidebar-width);
-  padding: 28px var(--sidebar-padding-x) 8px;
+  padding: 26px var(--sidebar-padding-x) 8px;
   display: flex;
   flex-direction: column;
   container: sidebar / inline-size;
@@ -58,8 +60,8 @@
   padding-top: calc(var(--desktop-titlebar-inset) + 16px);
 }
 
-.has-desktop-titlebar .app-shell.is-tauri-macos .sidebar-brand-row {
-  margin-bottom: 9px;
+.app-background-root:not(.has-desktop-titlebar) .app-shell.is-tauri-macos .sidebar {
+  --sidebar-section-gap: 20px;
 }
 
 /* ---------- Content sizing ---------- */
@@ -103,8 +105,9 @@
 }
 
 .sidebar :is(.projects-list, .runs-list) {
+  /* Only animate the list itself. A pending thumb-color transition can keep
+     WebKit from repainting on the next pointer entry. */
   --sidebar-list-fade:
-    var(--scrollbar-fade),
     opacity var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
     visibility var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
     transform var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s;
@@ -120,11 +123,12 @@
 }
 
 .sidebar-brand-row {
-  margin-bottom: 16px;
+  /* The 18px mark already leaves 4px below it in its 26px row. */
+  margin-bottom: calc(var(--sidebar-section-gap) - 4px);
   padding: 0 4px;
 }
 
-/* Keep the inner 4px clear of the lists' scrollbar tracks. */
+/* Leave a buffer between the lists' scrollbar tracks and the resize target. */
 .sidebar .sidebar-edge {
   position: absolute;
   z-index: 1;
@@ -133,7 +137,7 @@
 
 .sidebar-resizer {
   inset: 0 -6px 0 auto;
-  width: 10px;
+  width: 8px;
   cursor: col-resize;
   touch-action: none;
 }
@@ -142,7 +146,7 @@
   content: "";
   position: absolute;
   top: 50%;
-  left: 3px;
+  left: 1px;
   width: 3px;
   height: 44px;
   border-radius: 999px;
@@ -202,8 +206,8 @@
 }
 
 @media (pointer: coarse) {
-  .sidebar-resizer { width: 24px; right: -12px; }
-  .sidebar-resizer::before { left: 11px; }
+  .sidebar-resizer { width: 16px; right: -12px; }
+  .sidebar-resizer::before { left: 3px; }
   .sidebar-expand { width: 36px; }
 }
 
@@ -371,8 +375,8 @@
 .projects-list {
   /* Keep the viewport aligned to whole cards, including the gaps between them.
      Reserve room for the conversation and pinned footer in short windows. */
-  --workspace-card-height: 50px;
-  --workspace-card-gap: 4px;
+  --workspace-card-height: 45px;
+  --workspace-card-gap: var(--sidebar-card-gap);
   --workspace-card-step: calc(var(--workspace-card-height) + var(--workspace-card-gap));
   --workspace-viewport: 100vh;
   --workspace-list-limit: min(
@@ -388,7 +392,8 @@
   max-height: calc(var(--workspace-list-height, var(--workspace-list-limit)) + 2 * var(--drag-shadow-bleed, 0px));
   flex-shrink: 1;
   min-height: 0;
-  margin-bottom: 12px;
+  /* The Conversation heading contributes 8px even when Workspace is folded. */
+  margin-bottom: calc(var(--sidebar-section-gap) - 8px - var(--drag-shadow-bleed, 0px));
   margin-right: calc(-1 * var(--sidebar-scrollbar-offset, 10px));
   padding-right: 0;
   width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px));
@@ -431,7 +436,7 @@
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 4px 10px 6px;
+  padding: 2px 10px 4px;
   border-radius: var(--sidebar-card-radius);
   border: var(--border-width) solid transparent;
   background: transparent;
@@ -454,7 +459,8 @@
 
 .proj-name-row {
   display: flex;
-  align-items: baseline;
+  /* The active workspace's smaller branch label must not enlarge the row. */
+  align-items: center;
   gap: 8px;
 }
 
@@ -472,7 +478,6 @@
 
 .proj-path-text {
   display: block;
-  margin-top: 1px;
   font-size: 12px;
   line-height: 17px;
   color: var(--text-secondary);

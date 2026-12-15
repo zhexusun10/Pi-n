@@ -15,12 +15,13 @@ import { copyTextToClipboard } from "../../services/externalLink";
 import { workspacePathDisplay } from "./workspacePathDisplay";
 import { RunSelectionBar } from "./RunSelectionBar";
 import { RunGroupHeading } from "./RunGroupHeading";
+import { hasRunHeading, useSidebarRunWindow } from "./useSidebarRunWindow";
 import { NewSectionDialog, RunSectionAction } from "./RunSectionAction";
 import { ListChecks } from "lucide-react";
 import { RunHoverPreview } from "./RunHoverPreview";
 import { ContextMenu, ContextMenuSubmenu, contextMenuAnchor, type ContextMenuAnchor } from "../ui/context-menu";
 import { PiBrandMark } from "../ui/PiBrandMark";
-import { edgeScrollbarProps } from "../ui/edgeScrollbar";
+import { sidebarScrollbarProps } from "../ui/edgeScrollbar";
 import { branchAheadBehind, useWorkspaceBranchStatus } from "../../hooks/useWorkspaceBranchStatus";
 import { WorkspaceBranchMenuSection } from "./WorkspaceBranchMenuSection";
 
@@ -73,7 +74,7 @@ const RUN_LIST_VIEW_VARIANTS = {
 
 // `.projects-list` separates its cards with a flex `gap`; `.runs-list` spaces
 // them with a card margin instead.
-const PROJECT_LIST_GAP = 4;
+const PROJECT_LIST_GAP = 3;
 
 // AnimatePresence keeps an exiting card in the flow until its exit finishes, so
 // the exit also closes the card's own box: height, padding, border and spacing
@@ -356,6 +357,17 @@ const WorkspaceItem: React.FC<{
   );
 };
 
+const RunTitle = React.memo(function RunTitle({ id, text, working }: { id: string; text?: string; working: boolean }) {
+  const label = React.useMemo(() => text
+    ? formatManagedAttachmentDisplayLabel(ambientHookSummary(text, true))
+    : `Graph ${id.slice(0, 8)}`, [id, text]);
+  return <span className="run-title-slot">
+    <span key={working ? "active" : "idle"} className={`run-title-text ${text === undefined ? "is-resolving" : ""}`}>
+      {label}
+    </span>
+  </span>;
+});
+
 /**
  * Conversation card. The caller keys it by a stable card key so adopting a
  * durable Run ID after the provisional card reuses the same node instead of
@@ -402,6 +414,7 @@ const RunItem: React.FC<{
         aria-expanded={canOpenMenu ? menuOpen : undefined}
         aria-describedby={showPreview ? previewId : undefined}
         data-run-id={runId}
+        data-run-index={index}
         data-pinned={pinColor ? "true" : undefined}
         data-pin-color={pinColor}
         className={`run-item ${className}`.trim()}
@@ -600,7 +613,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const refreshBranch = activeBranch.refreshLocal;
   const visibleProjectKeys = React.useMemo(() => new Set(visibleProjects.map(({ key }) => key)), [visibleProjects]);
   const today = useTodayStart();
-  const { groups: runGroups, sectionNames } = React.useMemo(() => groupSidebarRuns({
+  const { groups: runGroups, sectionNames, total: runCount } = React.useMemo(() => groupSidebarRuns({
     runs, archivedRunIds, showArchivedRuns, hookRuns, pinnedRuns, runSections, workspaceSections,
     collapsedGroups, runCardKeys, runUpdatedAt, today,
   }), [runs, archivedRunIds, showArchivedRuns, hookRuns, pinnedRuns, runSections, workspaceSections,
@@ -659,8 +672,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     },
   });
 
+  // Folding must not switch the AnimatePresence wrapper and remount the focused heading.
+  const runWindow = useSidebarRunWindow(runsListRef, runGroups, isReady ? runCount : 0, runCardKeys);
+  const windowTops = runWindow?.tops;
   const runDrag = useSidebarCardDrag({
     listRef: runsListRef,
+    windowed: runWindow,
     viewSelector: ".runs-list-view",
     cardSelector: ".run-item[data-run-id]:not([inert])",
     reduceMotion,
@@ -809,7 +826,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     const measureCardTops = () => {
       const list = runsListRef.current;
       const tops = new Map<string, number>();
-      if (!list) return tops;
+      if (!list || reduceMotion) return tops;
+      if (windowTops) {
+        return windowTops;
+      }
       const view = list.querySelector<HTMLElement>(".runs-list-view") ?? list;
       const cards = view.querySelectorAll<HTMLButtonElement>(".run-item[data-run-id]");
       for (const card of cards) {
@@ -897,7 +917,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           if (oldTop === undefined || newTop === undefined) continue;
           const oldVisualY = oldTop - scrollTop;
           const newVisualY = newTop - scrollTop;
-          const cardHeight = card.offsetHeight || 37;
+          const cardHeight = windowTops ? 36 : card.offsetHeight || 36;
           if (listHeight > 0 && (oldVisualY + cardHeight < 0 || oldVisualY > listHeight) &&
             (newVisualY + cardHeight < 0 || newVisualY > listHeight)) {
             continue;
@@ -921,7 +941,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         runReorderAnimationsRef.current = animations;
       }
       previousRunTopsRef.current = nextTops;
-    } else {
+    } else if (!sameCards || !previousRunTopsRef.current.size) {
       previousRunTopsRef.current = isReady ? measureCardTops() : new Map();
     }
 
@@ -933,7 +953,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       order: nextOrder,
       groups: runGroups,
     };
-  }, [activeRepoKey, showArchivedRuns, isReady, visibleRunOrder, visibleRunKeys, runGroups, runCardKeys, runIndicators, runLabels, restoredRunKeys, reduceMotion, runDrag.flushDropSettle]);
+  }, [activeRepoKey, showArchivedRuns, isReady, visibleRunOrder, visibleRunKeys, runGroups, runCardKeys, windowTops, restoredRunKeys, reduceMotion, runDrag.flushDropSettle]);
 
   React.useEffect(() => () => {
     for (const anim of runReorderAnimationsRef.current) anim.cancel();
@@ -1039,12 +1059,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     const canOpenMenu = !selection || (!showArchivedRuns && selection.has(id));
     const isChosen = (loadingRunId ?? currentRunId) === id;
     const isLoadingThisRun = loadingRunId === id && currentRunId !== id;
-    let displayLabel = `Graph ${id.slice(0, 8)}`;
     const labelText = runLabels[id];
-    const isResolvingLabel = labelText === undefined;
-    if (labelText) {
-      displayLabel = formatManagedAttachmentDisplayLabel(ambientHookSummary(labelText, true));
-    }
     return (
       <RunItem
         // A provisional card keeps its key when the durable Run ID arrives so
@@ -1102,25 +1117,32 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             </motion.span>
           )}
         </AnimatePresence>
-        <span className="run-title-slot">
-          <span
-            key={isThisRunActive ? "active" : "idle"}
-            className={`run-title-text ${isResolvingLabel ? "is-resolving" : ""}`}
-          >
-            {displayLabel}
-          </span>
-        </span>
+        <RunTitle id={id} text={labelText} working={isThisRunActive} />
         {selection && (
           <span className="run-selection-mark" aria-hidden="true">{selection.has(id) && <Check size={11} strokeWidth={3} />}</span>
         )}
       </RunItem>
     );
   };
-  const runCards = runGroups.flatMap(({ key, label, isSection, collapsed, ids, start }) => {
+  const runCards = runGroups.flatMap((group, groupIndex) => {
+    const { key, label, isSection, collapsed, ids, start } = group;
     const bounds = { minIndex: start, maxIndex: start + ids.length - 1 };
-    const cards = ids.map((id, i) => renderRun(id, start + i, bounds));
-    // Earlier alone needs no heading unless it is the only way to reopen the group.
-    if (!isSection && label === "更早" && runGroups.length === 1 && !collapsed) return cards;
+    const cards: React.ReactElement[] = [];
+    let cursor = 0;
+    const skipTo = (end: number) => {
+      if (runWindow && end > cursor) cards.push(<div key={`gap:${key}:${cursor}`} aria-hidden="true"
+        style={{ flex: `0 0 ${(end - cursor) * runWindow.pitch}px` }} />);
+      cursor = end;
+    };
+    const addCard = (i: number) => {
+      skipTo(i);
+      cards.push(renderRun(ids[i], start + i, bounds));
+      cursor++;
+    };
+    if (runWindow) runWindow.indices(groupIndex, selecting).forEach(addCard);
+    else ids.forEach((_, i) => addCard(i));
+    skipTo(ids.length);
+    if (!hasRunHeading(group, runGroups.length)) return cards;
     const toggleGroup = () => {
       runDrag.cancelDrag();
       setRunContextMenu(null);
@@ -1156,7 +1178,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
   const runsListContent = (
     <>
-      {reduceMotion
+      {/* Scrolled-out rows must not linger in the flow for an exit animation. */}
+      {reduceMotion || runWindow
         ? runCards
         : <AnimatePresence>{runCards}</AnimatePresence>}
       {runGroups.length === 0 && (
@@ -1225,7 +1248,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
       <div className={`sidebar-list-disclosure projects-list-disclosure${projectsCollapsed ? " is-folded" : ""}`}>
         <div
-          {...edgeScrollbarProps}
+          {...sidebarScrollbarProps}
           ref={projectsListRef}
           id={projectsListId}
           className={`projects-list${projectExitActive ? " is-removing" : ""}`}
@@ -1300,7 +1323,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       <div className="runs-list-slot">
         <div className={`sidebar-list-disclosure runs-list-disclosure${runsCollapsed ? " is-folded" : ""}`}>
           <div
-            {...edgeScrollbarProps}
+            {...sidebarScrollbarProps}
             ref={runsListRef}
             id={runsListId}
             className="runs-list"

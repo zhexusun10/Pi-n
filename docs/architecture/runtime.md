@@ -55,9 +55,15 @@ Settled history readers share an LRU of at most six projections per directory, w
 
 ## Streaming, storage and search performance
 
+The first nonblank thinking and text deltas bypass coalescing. Later compatible deltas share a 100 ms / 4 KiB window, with lifecycle and raw output as barriers. Bulk log inserts still use up to 32 KiB per row. Cross-commit appends only grow the last row to 896 bytes so a pair of UUIDs, record headers and the text fit locally on the default 4 KiB SQLite index page. Readers must use byte offsets, not a fixed row size. Check the WAL frame budget with `cargo test --manifest-path backend/Cargo.toml --test store_optimization small_output_batches_ -- --nocapture`.
+
+New events and checkpoints store image data strings over 4 KiB once per Run in `event_images`. Only the storage codec handles the `{piNImageBlob: digest}` object in place of `data`. Inserts and deletion share the referencing history's transaction. Full replay verifies the bytes in the same SQLite snapshot and counts them toward the replay cache budget. Old inline events remain readable without a backfill; older binaries cannot replay new image references. Do not edit, copy or export raw event rows in isolation.
+
 Live output advances foreground counters only for contiguous committed log prefixes. Session context is ordered by timestamp, then by the original Planner / execution / merger fold order, not by arrival. A new session, missing cursor, decreasing counter, changed duration, business event or refresh ledger change uses the full fold. The ordering index is derived and never enters the wire format or a checkpoint.
 
 A writer can skip a periodic checkpoint at the same business sequence when only output lengths changed. Replay restores those lengths from log tails in the same SQLite read transaction. First output, PID changes and metric changes retire that hint. Terminal writes still checkpoint; a failed checkpoint never marks a sequence clean.
+
+Sidebar, search and workspace metadata readers use `project_event` for state transitions without retaining event copies or building usage totals. Full replay keeps the ordered event prefix available to recovery and rebuilds accounting once, using the latest summary for each Planner turn. Live writers still record each business event before notifying observers.
 
 Foreground searches release the shared index between cache lookups and match immutable text outside its mutex. Cold extraction of an individual log still uses the shared reader. A search checks the Run's revision again before fetching another log or returning a hit if a concurrent reader noticed a change.
 
@@ -69,6 +75,8 @@ With `PI_N_RUNTIME_TRACE=1`, compare these metadata-only diagnostics:
 - `[SnapshotWire]`: JSON envelope size in bytes and `encode_us` before HTTP transmission, including unchanged, busy and error responses.
 
 Run the provider-free probe with tracing **off**: `cargo test --manifest-path backend/Cargo.toml --lib store::performance::streaming_baseline -- --ignored --nocapture`. It compares the same 32 streamed records with forced full folds and incremental updates, asserts equal totals, and times 128-event batches including a checkpoint on in-memory SQLite. Compare medians and P95 from 20 post-warmup samples on the same machine and build profile. This is not disk latency or time to first token. Deterministic regression checks run separately with `cargo test --manifest-path backend/Cargo.toml --lib store::performance::`.
+
+For long conversations, `cargo test --manifest-path backend/Cargo.toml --lib conversation_projection_baseline -- --ignored --nocapture` measures a cold user search (including the sidebar catalog) and a full replay without checkpoints over 256 synthetic Planner turns. It clears application caches, not the OS file cache.
 
 ## Local latency and prompt cache diagnostics
 

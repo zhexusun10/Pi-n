@@ -26,7 +26,8 @@ fn planner_steer_recorded(
         return Ok(false);
     };
     if saved != text.trim()
-        || attachments.as_ref().filter(|items| !items.is_empty()) != images.as_ref()
+        || attachments.as_ref().filter(|items| !items.is_empty())
+            != images.as_ref().filter(|items| !items.is_empty())
     {
         return Err(ApiError::conflict(
             "Planner steer request ID was already used for another message",
@@ -121,12 +122,10 @@ impl ControlRequest {
             request_id,
             ..
         } = &self;
-        if instruction
+        let instruction = instruction
             .as_deref()
-            .is_none_or(|text| !crate::model::has_message_content(text, self.images.as_deref()))
-        {
-            return Err("Enter a message before interrupting".into());
-        }
+            .filter(|text| crate::model::has_message_content(text, self.images.as_deref()))
+            .ok_or("Enter a message before interrupting")?;
         let run = run_id.as_deref().ok_or("Missing Run identity")?;
 
         if request_id.as_deref().is_some_and(|id| {
@@ -136,28 +135,37 @@ impl ControlRequest {
         }) {
             return Err("Invalid steer request ID".into());
         }
-        let (target, already_submitted) = {
+        let target = {
             let runtime = service.runtime.lock()?;
             if runtime.state.run_id != run {
                 return Err(ApiError::conflict(
                     "Run changed; reload this conversation before controlling it",
                 ));
             }
-            let submitted = request_id.as_ref().is_some_and(|id| {
-                runtime.state.events.iter().any(|event| match &event.kind {
-                    EventKind::PlannerSteerSubmitted { request_id, .. } if planner => {
-                        request_id == id
-                    }
-                    EventKind::Steered {
-                        request_id: Some(request_id),
-                        ..
-                    } if !planner => request_id == id,
-                    _ => false,
-                })
-            });
-            let target = if submitted {
-                String::new()
-            } else if planner {
+            // Resolve the same durable receipts as a normal send *before* abort.
+            // A waiting node may have claimed this request since the first attempt.
+            let recorded = if planner {
+                planner_steer_recorded(
+                    &runtime.state,
+                    request_id.as_deref(),
+                    instruction,
+                    &self.images,
+                )?
+            } else {
+                let execution_id = execution_id.as_deref().ok_or("Missing execution identity")?;
+                node_steer_recorded(
+                    &runtime.state,
+                    request_id.as_deref(),
+                    node.as_deref(),
+                    Some(execution_id),
+                    Some(instruction),
+                    &self.images,
+                )?
+            };
+            if recorded {
+                return Ok(runtime.state.clone());
+            }
+            if planner {
                 crate::engine::planner_registration(run)
                     .map_err(ApiError::internal)?
                     .ok_or_else(ApiError::planner_inactive)?
@@ -175,21 +183,15 @@ impl ControlRequest {
                     })
                     .map(|execution| execution.id.clone())
                     .ok_or("Node execution is no longer running")?
-            };
-            (target, submitted)
+            }
         };
-        let send = || {
-            if planner {
+        crate::engine::composer::interrupt_then(&target, || {
+            Ok(if planner {
                 self.steer_planner(service)
             } else {
                 self.steer_node(service)
-            }
-        };
-        if already_submitted {
-            send()
-        } else {
-            crate::engine::composer::interrupt_then(&target, || Ok(send()))?
-        }
+            })
+        })?
     }
 
     pub(super) fn steer_planner(self, service: &Arc<Service>) -> ApiResult<Snapshot> {

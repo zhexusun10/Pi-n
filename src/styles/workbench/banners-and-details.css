@@ -1,7 +1,7 @@
 /* 全局悬浮横幅容器 - 绝对定位于主内容区 (排除侧边栏) 顶部居中，垂直堆叠不侵占页面流 */
 .floating-error-banner-container {
   position: absolute;
-  top: 16px;
+  top: calc(var(--workbench-titlebar-inset, 0px) + 16px);
   left: 0;
   right: 0;
   display: flex;

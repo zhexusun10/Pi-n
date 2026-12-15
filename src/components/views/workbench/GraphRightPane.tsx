@@ -4,12 +4,25 @@ import { AnimatePresence, motion } from "motion/react";
 import { t, localizeError } from "../../../i18n";
 import type { Snapshot } from "../../../types";
 import { graphFeedbackEnabled } from "../../../hooks/useGraphElements";
-import { GraphCanvas } from "../../graph/GraphCanvas";
+import { lazySurface } from "../../ui/lazySurface";
 import { WorkspaceChangesPane } from "../../changes/WorkspaceChangesPanel";
 import { ChangesOverlayPresence, FooterControlsGroup, FooterProgressLabel, FooterStatusLabel, GraphPanePresence } from "./PaneMotion";
 import type { useFileReviewPane } from "./useFileReviewPane";
 import { formatCacheHitRate, formatTokenCount, consumedTokenCount } from "../../../utils/tokenUsage";
-import { phaseText } from "../../graph/TaskNode";
+
+const GraphCanvas = lazySurface("GraphCanvas",
+  async () => ({ default: (await import("../../graph/GraphCanvas")).GraphCanvas }),
+  (_, retry) => <div role="alert" className="workbench-module-status is-error">
+    {t("无法加载执行拓扑图。")} <button type="button" onClick={retry}>{t("重试")}</button>
+  </div>,
+);
+
+const phaseText: Record<string, string> = {
+  draft: t("草稿"), planning: t("规划中"), awaiting_approval: t("等待审批"), running: t("执行中"),
+  paused: t("已暂停"), pausing: t("正在暂停"), completed: t("已完成"), followup: t("源目录直改中"),
+  publishing: t("正在写回工作文件夹"), merging: t("merger 修复冲突中"), publication_failed: t("回写失败"),
+  needs_attention: t("需要介入"), rejected: t("已拒绝"),
+};
 
 type FileReviewPane = ReturnType<typeof useFileReviewPane>;
 

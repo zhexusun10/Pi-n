@@ -16,6 +16,13 @@ export default defineConfig({
     },
   },
   build: {
+    modulePreload: {
+      // Vite normally omits a dependency-free chunk's preload. Provide its
+      // fingerprinted URL for retries, still only on the first math import.
+      resolveDependencies(file, deps, { hostType }) {
+        return hostType === "js" && !deps.length && /\/katex-[\w-]+\.js$/.test(file) ? [file] : deps;
+      },
+    },
     rollupOptions: {
       output: {
         manualChunks(id) {
@@ -23,11 +30,15 @@ export default defineConfig({
           // Styles remain in the initial cascade; assigning them to a vendor
           // chunk can also make that chunk's JS eager despite a lazy importer.
           if (/\.css(?:\?|$)/.test(path)) return;
-          // Cache the dictionary independently without delaying first-press UI like the model picker.
+          // Only English sessions load this dictionary.
           if (path.endsWith("/src/i18n/en.ts")) return "i18n-en";
           if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(path)) return "react";
+          // This small primitive is shared by Settings and the transcript.
+          // Keep dialog static imports limited to already-loaded UI modules.
+          if (path.endsWith("/src/components/CollapsibleCardBody.tsx")) return "ui-vendor";
           if (/\/node_modules\/(?:tailwind-merge|clsx|lucide-react)\//.test(path)) return "ui-vendor";
-          if (/\/node_modules\/(?:@xyflow|d3-[^/]+|zustand|use-sync-external-store)\//.test(path)) return "xyflow";
+          // Keep React Flow in the lazy GraphCanvas module. A failed static
+          // vendor dependency would remain rejected even after a canvas retry.
           if (/\/node_modules\/(?:motion|motion-dom|motion-utils|framer-motion)\//.test(path)) return "motion";
           if (/\/node_modules\/marked\//.test(path)) return "marked";
           if (/\/node_modules\/(?:sanitize-html|htmlparser2|entities|postcss|domhandler|domutils|domelementtype|launder|parse-srcset|is-plain-object|escape-string-regexp|nanoid|source-map-js|picocolors)\//.test(path)) return "markdown-sanitize";

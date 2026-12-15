@@ -16,10 +16,22 @@ pub fn apply(state: &mut Snapshot, event: &Event) {
 /// Returns `true` when `state.run_metrics` may have changed and should be
 /// recomputed once at the end of a batch or replay.
 pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
-    state.metric_context_order = None;
+    let changed = project_event(state, event);
     if let Some(planning) = event.planning_summary() {
         state.record_planning_turn(planning);
     }
+    // Streaming logs must never accumulate a second copy in business history.
+    if !matches!(event.kind, EventKind::Output { .. }) {
+        state.events.push(event.clone());
+    }
+    changed
+}
+
+/// Apply the state transition only. Read-only projections need neither a copy
+/// of each event nor the per-turn accounting map. Full replay retains its own
+/// events in order and rebuilds accounting once, including checkpoint history.
+pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
+    state.metric_context_order = None;
     // A worker can drain after an ancestor invalidated its inputs. Record
     // the attempt's terminal history, but never update the newer node or
     // select the old result for delivery. Replay must make the same decision.
@@ -670,15 +682,12 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             }
         }
         EventKind::Output { execution_id, text } => {
-            let changed = state
+            return state
                 .executions
                 .iter_mut()
                 .chain(state.mergers.iter_mut())
                 .find(|item| item.id == *execution_id)
                 .is_some_and(|execution| append_live_output(execution, text));
-            // Streaming logs are not business events and must not accumulate
-            // a second, unbounded copy in state.events.
-            return changed;
         }
         EventKind::Prepared { execution_id, head } => {
             if let Some(execution) = state
@@ -932,7 +941,6 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                     if node.status != "running" {
                         node.revision += 1;
                     }
-                    state.events.push(event.clone());
                     return true;
                 }
             }
@@ -957,7 +965,6 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                 node.shared_workspace = false;
                 node.feedback_workspace = None;
                 state.phase = if state.paused { "paused" } else { "followup" }.into();
-                state.events.push(event.clone());
                 return true;
             }
             // Runtime admits only a disjoint retained private writer during
@@ -1325,6 +1332,5 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             .into();
         }
     }
-    state.events.push(event.clone());
     true
 }

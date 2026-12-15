@@ -57,7 +57,7 @@ export function usePlannerLifecycle({
     liveWorkRef, setPlannerStream, queuePlannerStream, setIsPlanning, setGoal, setRouteType, setSelected,
   } = planner;
   const {
-    landingGoal, effectiveMessages, sessionEntries, messagesByRunRef, landingComposerDraftsRef, setLandingGoal,
+    landingGoal: landing, effectiveMessages, sessionEntries, messagesByRunRef, landingComposerDraftsRef,
     setSessionEntries, setEditingMessage, setEditPrefillText, replaceProvisionalRunId, removeProvisionalRunId,
   } = session;
   const { beginLocalWork, endLocalWork } = snapshots.indicators;
@@ -77,6 +77,8 @@ export function usePlannerLifecycle({
       if (message) setError(message);
       return { accepted: false, completion: Promise.resolve(false) };
     };
+    landing.flush();
+    const landingGoal = landing.getSnapshot();
     const targetGoal = (inputGoal ?? (landingGoal || goal)).trim();
     if (!continuePlanningId && !targetGoal && !options?.images?.length) return reject();
     if (!isBootstrapReady) return reject(t("正在加载后端设置，请稍后重试；若加载失败，请在侧边栏重试。"));
@@ -117,7 +119,7 @@ export function usePlannerLifecycle({
     setIsPlanning(true);
     if (provisionalId) {
       setGoal("");
-      if (!options?.preserveLandingDraft) setLandingGoal("");
+      if (!options?.preserveLandingDraft) landing.set("");
       beginLocalWork(scope, provisionalId);
       setRouteType(effectiveMode);
       setSelected("");
@@ -215,7 +217,7 @@ export function usePlannerLifecycle({
         const error = cause as { message?: string; name?: string; info?: { message?: string }; summary?: PlanningSummary; planningId?: string } | null;
         const errorMessage = String(error?.message || cause);
         if (provisionalId && !confirmed) {
-          if (!options?.preserveLandingDraft) setLandingGoal(landingGoal || (options?.rawText ?? stripManagedAttachmentMentions(targetGoal)));
+          if (!options?.preserveLandingDraft) landing.set(landingGoal || (options?.rawText ?? stripManagedAttachmentMentions(targetGoal)));
           draft?.restore(!!error?.info?.message?.startsWith("Extension draft not found"));
         }
         void restoreCommittedGraph();

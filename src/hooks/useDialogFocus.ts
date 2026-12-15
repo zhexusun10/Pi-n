@@ -23,11 +23,14 @@ export function useDialogFocus<T extends HTMLElement>({
   open,
   onClose,
   initialFocus,
+  handoff = false,
   restoreOpenerRef,
 }: {
   open: boolean;
   onClose: (() => void) | null;
   initialFocus?: string;
+  /** A loading dialog can be replaced by its real view in the same commit. */
+  handoff?: boolean;
   /** Navigation may replace the opener rather than dismiss back to it. */
   restoreOpenerRef?: RefObject<boolean>;
 }) {
@@ -101,6 +104,12 @@ export function useDialogFocus<T extends HTMLElement>({
       // or clicks while focus has already returned to the underlying surface.
       dialog.inert = true;
       if (!wasTop) return;
+      // Let the incoming dialog capture the original opener, not the body.
+      // An inert parent must still wait for its own commit before refocusing.
+      if (handoff && opener && canFocus(opener)) {
+        opener.focus({ preventScroll: true });
+        return;
+      }
       queueMicrotask(() => {
         const parent = topScope();
         if (restoreOpenerRef?.current !== false && opener && canFocus(opener) && (!parent || parent.element.contains(opener))) {
@@ -110,7 +119,7 @@ export function useDialogFocus<T extends HTMLElement>({
         }
       });
     };
-  }, [open, isPresent, initialFocus, restoreOpenerRef]);
+  }, [open, isPresent, initialFocus, handoff, restoreOpenerRef]);
 
   return dialogRef;
 }

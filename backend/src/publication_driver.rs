@@ -205,7 +205,8 @@ pub(super) fn merger_query_at_start(state: &Snapshot, execution_id: &str) -> Str
     };
     let mut historical = Snapshot::default();
     for event in &state.events[..=start] {
-        crate::model::apply(&mut historical, event);
+        // The objective needs prior requests, not per-event usage totals.
+        crate::model::apply_without_metrics(&mut historical, event);
     }
     merger_query(&historical)
 }

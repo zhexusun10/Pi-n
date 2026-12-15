@@ -7,6 +7,16 @@
   padding: max(24px, calc(var(--desktop-titlebar-inset, 0px) + 16px)) 24px 24px;
 }
 
+/* Contain input immediately, but don't flash a loading card on fast imports. */
+.confirm-backdrop.is-loading-dialog {
+  animation: dialogLoading 0s 180ms backwards;
+}
+
+@keyframes dialogLoading {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 .confirm-dialog {
   position: relative;
   z-index: 1;
@@ -333,8 +343,8 @@
 }
 
 .runs-list {
-  --run-card-height: 37px;
-  --run-card-gap: 4px;
+  --run-card-height: 36px;
+  --run-card-gap: var(--sidebar-card-gap);
   display: flex;
   flex-direction: column;
   overflow-y: auto;
@@ -648,10 +658,6 @@
   width: calc(var(--sidebar-width) + var(--sidebar-scrollbar-offset));
   min-width: calc(var(--sidebar-width) + var(--sidebar-scrollbar-offset));
   transition: none;
-}
-
-.sidebar:not(.is-collapsed) .projects-list.is-dragging {
-  margin-bottom: calc(12px - var(--drag-shadow-bleed));
 }
 
 .sidebar:not(.is-collapsed) .runs-list.is-dragging {

@@ -1,0 +1,81 @@
+import { Component, type ComponentType, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { useDialogFocus } from "../../hooks/useDialogFocus";
+import { t } from "../../i18n";
+import { retryModuleUrl } from "../../services/moduleRetry";
+
+// Share successful loads, not rejections. Commit as soon as the import
+// resolves: a new Suspense fallback can delay nested dialogs by 300ms.
+export function lazySurface<P extends object>(
+  name: string,
+  load: () => Promise<{ default: ComponentType<P> }>,
+  failure: (props: P, retry: () => void) => ReactNode,
+  loading?: (props: P) => ReactNode,
+) {
+  let attempt = 0;
+  let loaded: ComponentType<P> | undefined;
+  let pending: Promise<ComponentType<P>> | undefined;
+  async function resolveView(): Promise<ComponentType<P>> {
+    const url = retryModuleUrl(name, attempt);
+    if (!url) return (await load()).default;
+    const module = await import(/* @vite-ignore */ url);
+    return module.default ?? module[name];
+  }
+  function request() {
+    return pending ??= resolveView().then(view => {
+      loaded = view;
+      return view;
+    }, error => {
+      pending = undefined;
+      attempt++;
+      throw error;
+    });
+  }
+
+  return class SurfaceBoundary extends Component<P> {
+    state = { failed: false, View: loaded };
+    static getDerivedStateFromError() { return { failed: true }; }
+    componentDidCatch(error: Error) { console.error("Could not render optional view", error); }
+    componentDidMount() { if (!this.state.View) this.open(); }
+    open = () => {
+      if (this.state.failed) this.setState({ failed: false });
+      void request().then(View => this.setState({ View }), error => {
+        console.error("Could not open optional view", error);
+        this.setState({ failed: true });
+      });
+    };
+    render() {
+      const { failed, View } = this.state;
+      if (failed) return failure(this.props, this.open);
+      return View ? <View {...this.props} /> : loading?.(this.props) ?? null;
+    }
+  };
+}
+
+// Own Escape and pointer input even while the parent dialog is inert and
+// the download is still pending. A late import cannot reopen a closed dialog.
+function DialogStatus({ close, retry }: { close: () => void; retry?: () => void }) {
+  const ref = useDialogFocus<HTMLDivElement>({ open: true, onClose: close, handoff: true });
+  const message = retry ? t("无法加载弹窗，请重试。") : t("正在加载弹窗…");
+  return createPortal(
+    <div className={`modal-backdrop confirm-backdrop${retry ? "" : " is-loading-dialog"}`}>
+      <div ref={ref} role={retry ? "alertdialog" : "dialog"} aria-modal="true" aria-label={message} className="confirm-dialog" tabIndex={-1}>
+        <p>{message}</p>
+        <div className="confirm-actions">
+          <button type="button" className="cancel-btn" onClick={close}>{t("关闭弹窗")}</button>
+          {retry && <button type="button" className="primary-btn" onClick={retry}>{t("重试")}</button>}
+        </div>
+      </div>
+    </div>, document.body,
+  );
+}
+
+export function lazyDialog<P extends { onClose: () => void }>(
+  name: string,
+  load: () => Promise<{ default: ComponentType<P> }>,
+  cancel: (props: P) => void = props => props.onClose(),
+) {
+  const status = (props: P, retry?: () => void) => typeof document === "undefined" ? null :
+    <DialogStatus retry={retry} close={() => cancel(props)} />;
+  return lazySurface(name, load, status, status);
+}

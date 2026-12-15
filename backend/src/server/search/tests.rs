@@ -29,6 +29,74 @@ fn test_execution(id: &str, node: &str, started_at: u64, completed_at: Option<u6
 }
 
 #[test]
+#[ignore = "local projection timing probe; run with --ignored --nocapture"]
+fn conversation_projection_baseline() {
+    use std::time::Instant;
+
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("events.sqlite");
+    let mut store = Store::open(&db).unwrap();
+    let mut state = Snapshot {
+        run_id: "long".into(),
+        ..Default::default()
+    };
+    let mut events = vec![EventKind::Created {
+        graph: Graph { original_goal: "opening".into(), ..Default::default() },
+        config: test_config("/repo"),
+        planning_id: None,
+        planning: None,
+    }];
+    for i in 0..256 {
+        let mut planning = PlanningSummary {
+            planning_id: format!("turn-{i}"),
+            goal: Some(format!("follow-up {i}")),
+            ..Default::default()
+        };
+        planning.roles.insert("planner".into(), crate::model::PlanningRoleMetrics {
+            session_id: Some("resumed".into()), ..Default::default()
+        });
+        events.push(EventKind::PlannerWorkspaceSelected { planning: planning.clone() });
+        events.push(EventKind::PlannerTurnProgress { planning: planning.clone() });
+        planning.roles.get_mut("planner").unwrap().assistant_messages = 1;
+        events.push(EventKind::GraphRevised {
+            graph: None, planning_id: planning.planning_id.clone(), planning,
+            invalidated: vec![], source_head: None,
+        });
+    }
+    store.append_batch(&mut state, events).unwrap();
+    Connection::open(&db)
+        .unwrap()
+        .execute("DELETE FROM checkpoints", [])
+        .unwrap();
+    let mut search = Vec::new();
+    let mut replay = Vec::new();
+    for round in 0..21 {
+        forget_search_index(&db);
+        crate::store::forget_catalog(&db);
+        let start = Instant::now();
+        let result = search_workspace_root(root.path(), "/repo", "follow-up 255", RoleFilter::User, 1)
+            .unwrap();
+        let search_us = start.elapsed().as_micros();
+        assert_eq!(result.matches[0].snippet_match, "follow-up 255");
+        let start = Instant::now();
+        let loaded = store.load("long").unwrap();
+        let replay_us = start.elapsed().as_micros();
+        assert_eq!(loaded.events.len(), state.events.len());
+        assert_eq!(loaded.run_metrics, state.run_metrics);
+        if round > 0 {
+            search.push(search_us);
+            replay.push(replay_us);
+        }
+    }
+    forget_search_index(&db);
+    crate::store::forget_catalog(&db);
+    for (name, mut samples) in [("cold_user_search", search), ("full_replay", replay)] {
+        samples.sort_unstable();
+        println!("{name} median_us={} p95_us={}", (samples[9] + samples[10]) / 2, samples[18]);
+    }
+}
+
+#[test]
 fn warmup_yields_between_logs_in_one_run() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -283,6 +351,44 @@ fn clean_user_message_strips_attachments_and_steer_markers() {
             "<pi-n-steer-id>11111111-1111-1111-1111-111111111111</pi-n-steer-id>"
         );
     assert_eq!(clean_user_message(raw), "帮我检查这个逻辑");
+}
+
+#[test]
+fn clean_user_message_preserves_literal_markers_in_long_pasted_text() {
+    let emails = "用户@example.org <name> @team ".repeat(2048);
+    let raw = format!("{emails}<file name=\"data\">hidden@domain</file> 末尾 <file name=\"unfinished\"");
+    assert_eq!(clean_user_message(&raw), format!("{emails}末尾 <file name=\"unfinished\""));
+}
+
+#[test]
+fn clean_user_message_keeps_file_and_mention_boundaries_independent() {
+    let path = "@/tmp/attachment-inputs/11111111-1111-1111-1111-111111111111/a.txt";
+    let file = "<file name=\"a\">hidden@domain</file>";
+    let raw = format!("前@{file}中 {path} {file}后 <file name=\"literal\" {path} @用户");
+    assert_eq!(clean_user_message(&raw), "前@中 后 <file name=\"literal\" @用户");
+}
+
+#[test]
+fn search_log_lines_join_chunks_and_respect_utf8_edit_boundaries() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("events.sqlite");
+    let _store = Store::open(&path).unwrap();
+    let db = Connection::open(&path).unwrap();
+    let mut offset = 0;
+    for text in ["首行\n跨", "块\n尾部"] {
+        db.execute(
+            "INSERT INTO execution_logs(run_id,execution_id,offset,bytes,text) VALUES('r','e',?1,?2,?3)",
+            params![offset, text.len(), text],
+        ).unwrap();
+        offset += text.len();
+    }
+    let lines = |end| {
+        let mut lines = Vec::new();
+        visit_execution_lines(&db, "r", "e", end, |line| lines.push(line.to_owned()));
+        lines
+    };
+    assert_eq!(lines(None), ["首行", "跨块", "尾部"]);
+    assert_eq!(lines(Some(offset - 1)), ["首行", "跨块", "尾"]);
 }
 
 #[test]

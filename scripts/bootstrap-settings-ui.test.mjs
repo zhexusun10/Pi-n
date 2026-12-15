@@ -2585,7 +2585,7 @@ test("synchronous preflight rejection on landing keeps the composer draft and av
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     await page.getByRole("alert").filter({ hasText: /Configure a model for/i }).waitFor();
     assert.equal(await composer.inputValue(), "Keep this landing draft");
-    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("pi_n_landing_goal_drafts"))["/responsiveness"]), "Keep this landing draft");
+    assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_landing_goal_drafts:/responsiveness")), "Keep this landing draft");
     assert.equal(calls.filter(call => call.command === "plan_goal").length, 0);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }

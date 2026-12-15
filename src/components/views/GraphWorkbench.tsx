@@ -41,7 +41,7 @@ const EMPTY_ACTIVITY: RuntimeActivity[] = [];
 const EMPTY_ENV: Record<string, string> = {};
 
 interface GraphWorkbenchProps extends MessageActions, SteerActions, WorkbenchControls,
-  Pick<React.ComponentProps<typeof GraphCanvas>, "nodes" | "edges" | "nodeTypes" | "edgeTypes" | "tokens"> {
+  Pick<React.ComponentProps<typeof GraphCanvas>, "nodes" | "edges" | "nodeTypes" | "edgeTypes" | "tokens" | "onCanvasReady"> {
   state: Snapshot;
   transcriptRunId?: string;
   composerDrafts?: ComposerDrafts;
@@ -336,7 +336,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(function
           graph={{ state, draftFeedbackEnabled: config.feedbackEnabled ?? false,
             paneRef: graphPaneRef, canvasRef: graphCanvasRef, onOpenEditor,
             canvas: { nodes, edges, nodeTypes, edgeTypes, tokens, planning: isPlanning, canvasRef: graphCanvasRef,
-              savingNodeId: editor.savingNodeId, onSelect: selectGraphNode, onPaneContextMenu: editor.openGraphMenu } }}
+              onCanvasReady: props.onCanvasReady, savingNodeId: editor.savingNodeId, onSelect: selectGraphNode, onPaneContextMenu: editor.openGraphMenu } }}
           changes={{ review: fileReview, onClose: closeChangesPane, onEntered: handleChangesOverlayEntered }}
           footer={controls.footer} setGraphResizerRef={setGraphResizerRef} onStartResize={handleStartResize}
           onResizeKeyDown={handleResizeKeyDown} onResetResizer={handleResetResizer}

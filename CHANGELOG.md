@@ -9,13 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Workspace and conversation scrollbars now appear without a click near the sidebar’s right edge and hide when the pointer moves away. The resize handle leaves more room to scroll.
+- Failed dialog and graph downloads now offer a local retry without blanking the app or discarding the current composer. Escape can dismiss a loading dialog without closing Settings.
+- Home drafts can still be shortened, cleared or submitted when browser storage is full. Rejected sends restore multiline drafts even during a partial storage upgrade.
+- Math rendering retries after a temporary download failure and recovers in place on reconnect.
+- Tab and Shift+Tab follow conversation order even after scrolling the focused card out of view. Folding a large group keeps keyboard focus on its heading.
+- First graph previews retain their entrance animation while the canvas loads.
+- Streaming a long, unbroken line no longer repeatedly rescans it for a Markdown heading.
+- Reopening a conversation from a checkpoint no longer counts stored inline logs as conversation events.
+- Image-only follow-ups no longer replace the running status in the sidebar. Reopening history rechecks stored images after repairs.
+- Workspace names and paths stay in place when switching workspaces or loading Git branch information.
+- Retrying a message that a node already picked up from its queue no longer interrupts the current reply.
+- Long messages and image attachments no longer appear stuck in the queue after delivery. Viewing an earlier conversation version no longer counts messages beyond its saved position as delivered.
 - Interrupting a reply to send a queued message no longer displays the cancelled reply as an error in Planner or node conversations.
-- Hiding Compile mode now hides the homepage subtitle without moving the slogan.
+- Hiding Compile mode now hides the homepage subtitle and vertically centers the remaining title without shifting it horizontally.
+- Docked and maximized terminals no longer cover the sidebar divider, its shadow, or the resize handle.
 
 ### Changed
 
-- Added a subtle shadow along the workspace’s rounded left edge and kept the resize handle above the divider.
-- Increased the sidebar divider to 1px and gave the composer and collapsed sidebar handle a slightly stronger, centered shadow.
+- Reduced disk writes during streaming replies. New events and checkpoints in the same Run now share repeated large image data. Earlier versions cannot reopen conversations that use the new image references.
+- Long conversations now open and search faster, especially after many Planner turns or when messages contain many email addresses.
+- Large conversation lists now render only nearby cards while retaining drag reordering and keyboard focus.
+- Direct conversations load the graph engine only when a graph appears, math rendering loads on demand, and Chinese sessions skip the English dictionary.
+- Home drafts now save separately by workspace. Browser typing coalesces writes, while desktop edits still save immediately.
+- The sidebar now uses matching 13px gaps above Workspace and Conversation in browsers, on Windows, and in windowed mode on macOS.
+- Moved the sidebar logo and first message up 2px on Windows, in browsers, and in macOS fullscreen.
+- Reduced sidebar workspace cards to 45px and conversation cards to 36px, with 3px between cards. Removed the extra gap between workspace names and paths.
+- Conversation text now fades with a 4px blur over the top 20px of the workbench on Windows and in browsers. On macOS, the fade spans the transparent 26px titlebar.
+- Set the sidebar divider to 1px, added a subtle shadow along the workspace’s rounded left edge, and kept the resize handle above the divider.
+- Gave the composer and collapsed sidebar handle a slightly stronger, centered shadow.
 - Refreshed the English and Chinese README screenshots to show the updated sidebar typography and Settings divider.
 
 ## [2.6.2] - 2026-12-14

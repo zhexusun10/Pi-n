@@ -1240,6 +1240,54 @@ fn failed_log_commit_never_advances_projection_or_offset_cursor() {
 }
 
 #[test]
+fn small_output_batches_bound_wal_writes_and_seal_large_tails() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("events.db");
+    let store = Store::open(&path).unwrap();
+    let db = Connection::open(&path).unwrap();
+    let mut state = Snapshot {
+        run_id: "r".repeat(36),
+        ..Default::default()
+    };
+    let id = "e".repeat(36);
+    let append = |state: &mut Snapshot, text| {
+        store
+            .append(
+                state,
+                EventKind::Output {
+                    execution_id: id.clone(),
+                    text,
+                },
+            )
+            .unwrap();
+    };
+    // A production-sized tool result or old partial row must never get
+    // rewritten for each following token. Count WAL frames, not final DB size.
+    let prefix = "x".repeat(24 * 1024);
+    append(&mut state, prefix.clone());
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+    let packet = "🦀".repeat(64);
+    for _ in 0..64 {
+        append(&mut state, packet.clone());
+    }
+    let wal = std::fs::metadata(temp.path().join("events.db-wal"))
+        .unwrap()
+        .len();
+    let page: u64 = db.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+    let frames = (wal - 32) / (page + 24);
+    eprintln!("64 small commits: {frames} WAL frames, {wal} bytes");
+    assert!((64..=64 * 4).contains(&frames), "{frames} frames");
+    let first: String = db
+        .query_row("SELECT text FROM execution_logs WHERE offset=0", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(first, prefix);
+    let page = store
+        .execution_log_page(&state.run_id, &id, 0, usize::MAX)
+        .unwrap();
+    assert_eq!(page.content, prefix + &packet.repeat(64));
+}
+
+#[test]
 fn small_output_batches_fill_bounded_chunks_across_reopens_without_changing_byte_cursors() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("events.db");
@@ -1299,7 +1347,9 @@ fn small_output_batches_fill_bounded_chunks_across_reopens_without_changing_byte
         )
         .unwrap();
     assert!(
-        rows <= expected.len() / (32 * 1024 - 3) + 1,
+        // Still pack packets across commits and reopens, but don't grow the
+        // mutable tail past the inline limit just to minimize the row count.
+        rows <= expected.len() / (896 - 3) + 1,
         "small writes left {rows} permanent rows"
     );
     let mut previous = 0;

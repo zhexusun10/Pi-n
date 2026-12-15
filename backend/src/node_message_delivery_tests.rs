@@ -112,6 +112,28 @@ fn node_message_delivery_waiting_input_only_queues_even_during_planning() {
     assert_eq!(replay.events.len(), dispatched_count);
     assert!(replay.paused);
     assert!(replay.nodes["task"].pending_messages.is_empty());
+    // A retry can switch from passive input to interrupt once dispatch is visible.
+    // Resolve both replays and conflicts before trying to abort the live turn.
+    let interrupt = |text: &str| {
+        control_with_request_id(
+            "interrupt_steer".into(),
+            Some("task".into()),
+            Some(text.into()),
+            Some(run_id.clone()),
+            Some(replay.executions[0].id.clone()),
+            None,
+            Some(id.clone()),
+            &service,
+        )
+    };
+    assert_eq!(
+        interrupt("extra input").unwrap().events.len(),
+        dispatched_count
+    );
+    assert!(interrupt("changed payload")
+        .unwrap_err()
+        .message
+        .contains("already used"));
     assert!(!service.driving.load(Ordering::SeqCst));
     assert_eq!(*service.drive_signal.0.lock().unwrap(), 0);
 }

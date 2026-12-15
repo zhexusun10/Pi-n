@@ -5,13 +5,6 @@ import type { RunSnapshotStore } from "../../services/runSnapshotStore";
 import { tokens } from "../../tokens";
 import { GraphWorkbench } from "./GraphWorkbench";
 import { useGraphEntrance } from "./workbench/useGraphEntrance";
-import { TaskNode } from "../graph/TaskNode";
-import { SmoothWorkflowEdge } from "../graph/WorkflowEdge";
-
-// Keep React Flow's node and edge implementations inside the on-demand
-// workbench boundary instead of pulling them into the landing page.
-const nodeTypes = { work: TaskNode };
-const edgeTypes = { workflow: SmoothWorkflowEdge };
 
 type WorkbenchProps = ComponentProps<typeof GraphWorkbench>;
 type StreamProps = Omit<WorkbenchProps, "plannerStream"> & {
@@ -24,7 +17,7 @@ function StreamingWorkbench({ stream, ...props }: StreamProps) {
   return <GraphWorkbench {...props} plannerStream={plannerStream} />;
 }
 
-type Props = Omit<StreamProps, "nodeTypes" | "edgeTypes" | "nodes" | "edges" | "tokens" | "activity"> & {
+type Props = Omit<StreamProps, "nodes" | "edges" | "tokens" | "activity"> & {
   snapshots: Pick<RunSnapshotStore, "subscribeView" | "getActivity">;
 };
 
@@ -36,12 +29,11 @@ export const AppGraphWorkbench = memo(function AppGraphWorkbench({
     const initial = props.stream.getSnapshot();
     return initial.runId === props.state.runId && initial.stage === "planning" && !initial.isContinuation;
   });
-  const { recentlyAddedEdgeIds, recentlyAddedNodeNames } = useGraphEntrance(
+  const { recentlyAddedEdgeIds, recentlyAddedNodeNames, onCanvasReady } = useGraphEntrance(
     props.state.graph, props.isPlanning && !props.recoveredPlanningId && props.routeType === "graph", freshTurn,
   );
   const { nodes, edges } = useGraphElements(
     props.state, props.selected, recentlyAddedEdgeIds, props.selectedMergerId, activity, recentlyAddedNodeNames,
   );
-  return <StreamingWorkbench {...props} activity={activity} nodes={nodes} edges={edges}
-    nodeTypes={nodeTypes} edgeTypes={edgeTypes} tokens={tokens} />;
+  return <StreamingWorkbench {...props} activity={activity} nodes={nodes} edges={edges} tokens={tokens} onCanvasReady={onCanvasReady} />;
 });
