@@ -224,7 +224,7 @@ export const en: Record<string, string> = {
   "限制 Bash 输出": "Limit Bash output",
   "限制Bash返回给模型的日志长度，优化上下文窗口，从Pi默认的40kib到20kib。截断时agent可从临时文件取回完整输出。": "Reduces the Bash output sent to the model from Pi’s default limit of 40 KiB to 20 KiB to save context space. If the output is truncated, the agent can retrieve the full output from a temporary file.",
   "以下默认设置适用于 Direct 和 Compile 的新会话。": "These defaults apply to new Direct and Compile sessions.",
-  "前台 Bash 命令默认 120 秒超时。仅 Direct 和 Planner 支持 /bg 后台任务。": "Foreground Bash commands time out after 120s by default. Only Direct and Planner support /bg jobs.",
+  "前台 Bash 命令默认 120 秒超时，支持后台运行 Bash 命令。": "Foreground Bash commands time out after 120 seconds by default. Bash commands can also run in the background.",
   "只有 Direct 和 Planner 支持后台 Bash 任务。": "Only Direct and Planner support background Bash jobs.",
   "当前会话没有可用的 /bg 指令。请检查 pi-simple-timeout 是否已启用。": "/bg is unavailable in this session. Check that pi-simple-timeout is enabled.",
   "搜索网页并抓取链接内容。": "Search the web and fetch linked pages.",
