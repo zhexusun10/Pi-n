@@ -387,3 +387,99 @@ for (const role of ["node", "planner"]) {
     } finally { await context.close(); }
   });
 }
+
+for (const role of ["node", "planner"]) {
+  test(`${role}: a transient output failure resumes at the same byte cursor without a new push`, async () => {
+    const prefix = assistant("FIRST 中文🚀"), suffix = assistant("AUTOMATIC_RESUME");
+    const offsets = [];
+    const { page, context, errors } = await newPage(async route => {
+      const body = route.request().postDataJSON();
+      const active = role === "node" ? !!body.executionId : body.planningId === "planner-latest";
+      if (active) offsets.push(body.offset);
+      if (active && offsets.length === 2) return route.fulfill({ status: 503, json: { error: "Temporary outage" } });
+      const data = active ? prefix + (offsets.length >= 3 ? suffix : "") : "";
+      const content = Buffer.from(data).subarray(body.offset).toString();
+      const totalBytes = Buffer.byteLength(data);
+      return route.fulfill({ json: { result: { ...body, content, startOffset: body.offset,
+        nextOffset: totalBytes, totalBytes, complete: true, status: "running", running: true } } });
+    });
+    try {
+      await page.goto(`${ui.origin}/__history?case=historyRegression`, { waitUntil: "domcontentloaded" });
+      await page.waitForFunction(() => !!window.audit?.selectHistory);
+      if (role === "planner") await page.evaluate(() => window.audit.selectHistory("planner"));
+      await page.getByText("AUTOMATIC_RESUME", { exact: true }).waitFor({ timeout: 4000 });
+      assert.deepEqual(offsets.slice(0, 3), [0, Buffer.byteLength(prefix), Buffer.byteLength(prefix)]);
+      assert.equal(await page.getByText("FIRST 中文🚀", { exact: true }).count(), 1);
+      assert.equal(await page.getByRole("alert").count(), 0);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+
+  for (const returning of ["tab", "conversation"]) {
+    test(`${role}: returning to a ${returning} shows completed backlog immediately and keeps new replies paced`, async () => {
+      const delta = text => line({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: text } });
+      const tail = "文".repeat(720) + "完成。";
+      let data = delta("开头。");
+      const { page, context, errors } = await newPage(async route => {
+        const body = route.request().postDataJSON();
+        const active = role === "node" ? !!body.executionId : body.planningId === "planner-latest";
+        const bytes = Buffer.from(active ? data : "");
+        return route.fulfill({ json: { result: { ...body, content: bytes.subarray(body.offset).toString(),
+          startOffset: body.offset, nextOffset: bytes.length, totalBytes: bytes.length, complete: true,
+          status: "running", running: true } } });
+      });
+      try {
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        await page.goto(`${ui.origin}/__history?case=historyRegression`, { waitUntil: "domcontentloaded" });
+        await page.waitForFunction(() => !!window.audit?.selectHistory);
+        if (role === "planner") await page.evaluate(() => window.audit.selectHistory("planner"));
+        await page.getByText("开头。", { exact: true }).waitFor();
+        const away = value => page.evaluate(({ value, role, returning }) => {
+          if (returning === "conversation") return window.audit.selectHistory(value ? "exit" : role);
+          Object.defineProperty(document, "hidden", { configurable: true, value });
+          document.dispatchEvent(new Event("visibilitychange"));
+        }, { value, role, returning });
+        await away(true);
+        if (returning === "conversation") await page.getByText("开头。", { exact: true }).waitFor({ state: "detached" });
+        data += delta(tail) + assistant("开头。" + tail);
+        await away(false);
+        await page.getByText("开头。" + tail, { exact: true }).waitFor({ timeout: 1200 });
+        data += delta("新回复。" + "新".repeat(720) + "前台结束。");
+        await page.getByText(/新回复/).first().waitFor();
+        assert.equal(await page.getByText(/前台结束/).count(), 0);
+        assert.deepEqual(errors, []);
+      } finally { await context.close(); }
+    });
+  }
+}
+
+test("Planner recovery replaces stalled live rows with the running log and continues from its cursor", async () => {
+  let data = assistant("FIRST_SAVED_ROW");
+  const offsets = [];
+  const { context, page, errors } = await newPage(async route => {
+    const body = route.request().postDataJSON();
+    if (!route.request().url().endsWith("/get_planning_output")) return route.fulfill({ json: { result: {} } });
+    assert.equal(body.planningId, "route-plan");
+    offsets.push(body.offset);
+    const bytes = Buffer.from(data);
+    return route.fulfill({ json: { result: { ...body, content: bytes.subarray(body.offset).toString(),
+      startOffset: body.offset, nextOffset: bytes.length, totalBytes: bytes.length, complete: true, running: true } } });
+  });
+  try {
+    await page.goto(`${ui.origin}/__history?case=plannerRoute`, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => !!window.audit?.recoverPlanner);
+    await page.evaluate(() => {
+      window.audit.setRoute("graph");
+      window.audit.setPlannerRows([{ id: "partial", role: "assistant", type: "text", content: "STALE_ROW" }]);
+    });
+    await page.getByText("STALE_ROW", { exact: true }).waitFor();
+    await page.evaluate(() => window.audit.recoverPlanner("route-plan"));
+    await page.getByText("FIRST_SAVED_ROW", { exact: true }).waitFor();
+    assert.equal(await page.getByText("STALE_ROW", { exact: true }).count(), 0);
+    const offset = Buffer.byteLength(data);
+    data += assistant("STILL_WORKING");
+    await page.getByText("STILL_WORKING", { exact: true }).waitFor();
+    assert.ok(offsets.includes(offset));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});

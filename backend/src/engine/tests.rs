@@ -1620,6 +1620,94 @@ sys.exit(3)  # Windows fail-fast teardown cannot be represented portably; any no
 
 #[cfg(feature = "fixture")]
 #[test]
+fn background_bash_keeps_rpc_until_stop_or_wake_and_rejects_lost_work() {
+    let _guard = lock_env();
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("background.py");
+    fs::write(&script, r#"import json, sys, time
+
+def emit(**event): print(json.dumps(event), flush=True)
+def answer(text):
+    emit(type='message_end', message={'role':'assistant','content':[{'type':'text','text':text}]})
+    emit(type='agent_settled')
+
+scenario = json.loads(sys.stdin.readline())['message']
+emit(type='pi_n_bash_jobs', pending=2, waking=False)
+emit(type='pi_n_bash_jobs', pending=1, waking=False)
+answer('initial')
+if scenario == 'crash': sys.exit(1)
+if scenario in ('node', 'merger'):
+    sys.stdin.read() # stale job frames must not keep a worker alive
+    sys.exit(0)
+if scenario == 'wake':
+    command = json.loads(sys.stdin.readline())
+    assert command['message'] == '/bg'
+    emit(type='extension_ui_request', method='notify', message='running job')
+    emit(type='response', id=command['id'], command='prompt', success=True, data={'disposition':'handled'})
+emit(type='pi_n_bash_jobs', pending=0, waking=scenario != 'stop')
+if scenario == 'wake':
+    # A different extension's send failure must not cancel the Bash wake.
+    emit(type='extension_error', event='send_message', error='unrelated error')
+    time.sleep(0.8) # a preflight longer than the idle handoff window
+    emit(type='agent_start')
+    answer('resumed')
+    emit(type='pi_n_bash_jobs', pending=0, waking=False)
+if scenario == 'lost':
+    emit(type='agent_start')
+    sys.exit(0) # clean exit with no new assistant message
+if scenario == 'error': emit(type='pi_n_bash_jobs', pending=0, waking=False, failed=True)
+sys.stdin.read()
+"#).unwrap();
+    let config: Config = serde_json::from_value(serde_json::json!({
+        "repository": temp.path(), "model": "mock/model", "piCommand": test_python(),
+        "piArgs": ["-u", script.to_str().unwrap()],
+    })).unwrap();
+    let run = uuid::Uuid::new_v4().to_string();
+    let id = format!("planner:{run}");
+    let launch = |scenario: &str| {
+        let mut output = String::new();
+        let result = run_pi_with_timeout(PiRequest {
+            role: match scenario {
+                "node" => PiRole::NodeAgent,
+                "merger" => PiRole::Merger,
+                _ => PiRole::Planner,
+            },
+            config: &config, cwd: temp.path(), task: scenario,
+            session_dir: &temp.path().join("session"), extension: None, tools: None,
+            session_id: None, extra_args: vec![], system_prompt: None, images: None,
+            environment: vec![("PI_N_TEST_NODE_RPC", "1".into()), ("PI_N_ACTIVE_RUN_ID", run.clone())],
+        }, |line| output.push_str(&line), Some(Duration::from_secs(8)));
+        assert!(!output.contains("pi_n_bash_jobs"));
+        assert!(crate::activity::run_activity(&run).is_empty());
+        result
+    };
+    thread::scope(|scope| {
+        let handle = scope.spawn(|| launch("wake"));
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while crate::activity::run_activity(&run).is_empty() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(800));
+        let instance = composer::session(&id).unwrap();
+        let command = uuid::Uuid::new_v4().to_string();
+        composer::execute_owned(&id, &instance, &command, serde_json::json!({
+            "type":"prompt", "message":"/bg", "streamingBehavior":"steer"
+        })).unwrap();
+        assert_eq!(composer::poll(&id, &instance, &command).unwrap()[0]["message"], "running job");
+        assert_eq!(handle.join().unwrap().unwrap(), "resumed");
+    });
+    assert!(composer::session(&id).is_err());
+    for scenario in ["stop", "node", "merger"] {
+        assert_eq!(launch(scenario).unwrap(), "initial");
+    }
+    assert!(launch("crash").unwrap_err().contains("background Bash"));
+    assert!(launch("lost").unwrap_err().contains("background Bash"));
+    assert!(launch("error").unwrap_err().contains("deliver"));
+}
+
+#[cfg(feature = "fixture")]
+#[test]
 fn planner_rpc_steer_keeps_session_and_delivers_follow_up() {
     let _guard = lock_env();
     let temp = tempfile::tempdir().unwrap();

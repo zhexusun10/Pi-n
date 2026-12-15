@@ -280,7 +280,7 @@ export async function prepareHostExtensions(directory: string, role: string) {
   const enabled = (id: string) => getOverride(state, id) ?? bundledDefault(id);
   // Planner owns Bash even before tool registration. A node acquires it
   // through its workspace policy; Serial leaves Bash to the timeout adapter.
-  const bridge = createBashTimeoutBridge(role === 'planner');
+  const bridge = createBashTimeoutBridge(role);
   const [search, timeout] = await Promise.all([
     enabled(webSearchId) ? prepareBundled(webSearchExtension.name, loadBundledWebSearch).catch(() => undefined) : undefined,
     enabled(simpleTimeoutId) ? prepareBundled(simpleTimeoutName, () => loadBundledSimpleTimeout(bridge)).catch(() => undefined) : undefined,
@@ -292,7 +292,10 @@ export type PreparedExtensions = Awaited<ReturnType<typeof prepareHostExtensions
 
 export async function executionResources(args: string[], directory: string, role = process.env.PI_N_MODE,
   prepared?: PreparedExtensions) {
-  const boundRole = role === 'node' && process.env.PI_N_AGENT_KIND === 'serial' ? 'direct' : role;
+  // Standalone main-composer commands share Direct's settings surface, not
+  // the foreground-only policy of a Compile node or Merger.
+  const mainCommands = !process.env.PI_N_AGENT_KIND && process.env.PI_N_COMMAND_PROJECT !== undefined;
+  const boundRole = role === 'node' && (process.env.PI_N_AGENT_KIND === 'serial' || mainCommands) ? 'direct' : role;
   if (prepared?.role !== boundRole) prepared = undefined;
   const state = overrides(directory);
   const discoverExtensions = !args.includes('--no-extensions') && !args.includes('-ne');
@@ -302,7 +305,7 @@ export async function executionResources(args: string[], directory: string, role
   // A home Planner installs the workspace bash tool only at Run admission.
   // Keep its timeout settings on the bridge even before that host exists.
   const bashTimeoutBridge = simpleTimeoutEnabled
-    ? prepared?.bridge ?? createBashTimeoutBridge(role === 'planner')
+    ? prepared?.bridge ?? createBashTimeoutBridge(boundRole)
     : undefined;
   const extensionFactories: InlineExtension[] = [{
     name: workspacePolicyName,
@@ -438,8 +441,7 @@ export async function executionResources(args: string[], directory: string, role
   }
   // Idle conversations discover commands via a short-lived catalog worker.
   // Only Direct and Planner sessions run goals, never Compile nodes or Merger.
-  const goalAllowed = boundRole === 'planner' || boundRole === 'direct' ||
-    (role === 'node' && !process.env.PI_N_AGENT_KIND && process.env.PI_N_COMMAND_PROJECT !== undefined);
+  const goalAllowed = boundRole === 'planner' || boundRole === 'direct';
   if (goalAllowed && discoverExtensions && (getOverride(state, goalRailId) ?? bundledDefault(goalRailId))) {
     extensions.push(bundledGoalRail);
   }

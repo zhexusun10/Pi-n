@@ -1,4 +1,4 @@
-import { marked, type Token } from "marked";
+import { marked, type MarkedOptions, type Token } from "marked";
 
 // Reparse the header and the last (possibly unfinished) line of a top-level
 // table/fence. Never splice untrusted source into HTML. Both halves must be
@@ -39,12 +39,11 @@ export function rememberLiveTail(source: string, token: Token | undefined, block
     opener: fence[0], htmlPrefix: html.slice(0, split), blocks };
 }
 
-export function renderLiveTail(previous: LiveTail, source: string, sanitize: (html: string) => string) {
+export function renderLiveTail(previous: LiveTail, source: string, sanitize: (html: string) => string, options: MarkedOptions) {
   if (!source.startsWith(previous.sourcePrefix)) return;
   const rest = source.slice(previous.sourcePrefix.length);
   if (previous.kind === "table" && (!rest.startsWith("|") || rest.includes("<"))) return;
   if (previous.kind === "code" && (!rest || rest.startsWith("\n"))) return;
-  const options = { ...marked.defaults, gfm: true, breaks: true };
   const tokens = marked.lexer(previous.opener + rest, options);
   const token = tokens[0];
   if (tokens.length !== 1 || token.type !== previous.kind || token.raw !== previous.opener + rest) return;

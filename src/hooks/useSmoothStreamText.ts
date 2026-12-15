@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { TranscriptCatchUp } from "./useTranscriptCatchUp";
 import { useReducedMotion } from "motion/react";
 
-/** 最小提交间隔（~30fps）：在保持字符速率不变的同时，避免 60–120Hz 逐帧重跑 Markdown + sanitize-html。 */
-const FRAME_INTERVAL_MS = 32;
+// Keep the beat fixed. A backlog changes the size of a phrase, not the
+// frequency of Markdown commits. Slow deliveries never bank missed beats.
+const BATCH_INTERVAL_MS = 110;
 const graphemes = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
 
 // A delta can start with a combining mark, skin tone or the other half of a
@@ -42,57 +44,37 @@ export function streamBatchEnd(queue: string[], start: number, count: number) {
   return end;
 }
 
-// Budget in approximate full-width characters, not events or frames. A short
-// word may borrow from the next tick, but a network stall never earns credit.
-const READING_RATE = 32;
-const LIVE_RATE_LIMIT = 66;
-const FINISH_RATE_LIMIT = 280;
-const WIDE_FINISH_LIMIT = 120;
-const FINISH_BUDGET_MS = 18_000;
-
 export function createStreamPace() {
-  return { rate: READING_RATE, credit: 0, finishRate: 0, finishElapsed: 0 };
+  return { batchSize: 0 };
 }
 
+// Prefer a nearby paragraph, sentence or clause ending. For an unbroken run
+// use a short phrase (roughly five full-width glyphs) rather than one glyph.
+// Retain a burst's batch size until it drains, so its tail doesn't trickle out.
 export function nextStreamBatch(pace: ReturnType<typeof createStreamPace>, queue: string[], start: number,
-  elapsed: number, streaming: boolean): number {
+  finishingThinking = false): number {
   const pending = queue.length - start;
-  const dt = Number.isFinite(elapsed) ? Math.min(elapsed, 48) : FRAME_INTERVAL_MS;
-  const liveRate = Math.min(LIVE_RATE_LIMIT, READING_RATE + pending / 10);
-  // A long final backfill can take several seconds. Ease toward a steady
-  // finishing pace instead of jumping to 40+ glyphs when message_end arrives.
-  if (!streaming) pace.finishRate = Math.max(pace.finishRate, Math.min(FINISH_RATE_LIMIT, pending / 7));
-  const target = Math.max(liveRate, pace.finishRate);
-  pace.rate += (target - pace.rate) * dt / 450;
-  // Keep ordinary replies below a line of Chinese per frame.
-  const wideCost = Math.max(1, pace.rate / WIDE_FINISH_LIMIT);
-  const glyphCost = (glyph: string) => glyph.charCodeAt(0) < 128 ? 0.5 : wideCost;
-  pace.credit += pace.rate * dt / 1000;
+  // Once reasoning ends, group even a long backlog into a handful of beats
+  // before the reply. Ordinary replies have more room for a reading pace.
+  pace.batchSize = Math.max(pace.batchSize, Math.ceil(pending / (finishingThinking ? 7 : 36)));
   let end = start;
-  while (end < queue.length) {
-    const cost = glyphCost(queue[end]);
-    if (pace.credit < cost) break;
-    pace.credit -= cost;
-    end++;
+  for (let width = 0; end < queue.length && width < 5; end++) {
+    width += queue[end].charCodeAt(0) < 128 ? 0.5 : 1;
   }
-  // A fixed glyph cap alone can leave minutes of text queued after completion.
-  // Ease in a minimum progress rate for oversized backfills. Count only active
-  // frame time, never a hidden tab or a single long stall.
-  if (streaming) pace.finishElapsed = 0;
-  else {
-    const remaining = Math.max(dt, FINISH_BUDGET_MS - pace.finishElapsed);
-    pace.finishElapsed += dt;
-    const ramp = Math.min(1, pace.finishElapsed / 2000);
-    end = Math.max(end, start + Math.floor(pending * dt / remaining * ramp));
+  const size = Math.max(end - start, pace.batchSize);
+  if (pending <= size + 2) return queue.length;
+  // A clause may end just before the nominal phrase width. Do not borrow
+  // the first glyph of the next sentence just to fill this batch.
+  const min = Math.max(pace.batchSize, Math.ceil(size * 0.65));
+  const limit = Math.min(queue.length, start + Math.ceil(size * 1.5));
+  let boundary = start + size;
+  for (let i = limit - 1; i >= start + min - 1; i--) {
+    const char = queue[i];
+    if (char === "\n") { boundary = i + 1; break; }
+    if (/^[。！？；，、.!?;,]$/.test(char)) boundary = i + 1;
   }
-  if (end === start) return start;
-  const boundary = streamBatchEnd(queue, start, end - start);
-  while (end < boundary) pace.credit -= glyphCost(queue[end++]);
-  if (/[。！？\n]/.test(queue[end - 1])) pace.credit -= 1;
-  // Slow single-token deliveries must not bank a burst for the next chunk.
-  if (end === queue.length) pace.credit = Math.min(0, pace.credit);
-  pace.credit = Math.max(-3, pace.credit);
-  return end;
+  end = streamBatchEnd(queue, start, boundary - start);
+  return queue.length - end <= 2 ? queue.length : end;
 }
 
 /**
@@ -124,23 +106,25 @@ function saveSmoothStreamProgress(key: string, text: string) {
 }
 
 /**
- * 打字机式逐字揭示流式模型输出：生产者-消费者模型。
+ * 分批揭示流式模型输出：生产者-消费者模型。
  *
  * 生产者：`targetText` 增长时，把新增字符按字素簇拆开压入队列。
- * 消费者：requestAnimationFrame 循环，按队列积压量弹性调速取字；
+ * 消费者：requestAnimationFrame 循环，按固定节奏揭示短句，积压时扩大分段；
  * 队列为空或页面隐藏时立即停帧，杜绝空转 CPU 消耗。
  */
 export function useSmoothStreamText(
   targetText: string,
   isStreaming: boolean,
-  { enabled = true, initialBackfillSnapChars = 0, streamKey, revealInitial = false }: {
+  { enabled = true, initialBackfillSnapChars = 0, streamKey, revealInitial = false, thinking = false }: {
     enabled?: boolean;
+    thinking?: boolean;
     initialBackfillSnapChars?: number;
     streamKey?: string;
     revealInitial?: boolean;
   } = {},
 ): string {
-  const reduceMotion = useReducedMotion();
+  const catchUp = useContext(TranscriptCatchUp);
+  const reduceMotion = useReducedMotion() || (catchUp && !isStreaming);
   const initialDisplayedRef = useRef<string | null>(null);
   if (initialDisplayedRef.current === null) {
     const cached = streamKey ? smoothStreamCache.get(streamKey) : undefined;
@@ -177,7 +161,7 @@ export function useSmoothStreamText(
   const enqueuedRef = useRef(initialDisplayed);
   const targetRef = useRef(targetText);
   const streamingRef = useRef(isStreaming);
-  const everStreamedRef = useRef(isStreaming);
+  const liveRevealRef = useRef(isStreaming);
   const enabledRef = useRef(enabled);
   const wasEnabledRef = useRef(enabled);
   const reduceMotionRef = useRef(Boolean(reduceMotion));
@@ -185,22 +169,11 @@ export function useSmoothStreamText(
   const paceRef = useRef(createStreamPace());
   const rafRef = useRef<number | null>(null);
   const lastTickRef = useRef(-Infinity);
-  const commitStart = useRef<number | null>(null);
-  const commitCost = useRef(0);
   const waitForCluster = useRef(false);
-
-  // Child Markdown layout effects have committed by the time this runs. Give
-  // expensive replies more time between parses, then recover as cost drops.
-  useLayoutEffect(() => {
-    if (commitStart.current === null) return;
-    const cost = Math.min(64, nowMs() - commitStart.current);
-    commitCost.current = commitCost.current * 0.65 + cost * 0.35;
-    commitStart.current = null;
-  }, [displayedText]);
 
   targetRef.current = targetText;
   streamingRef.current = isStreaming;
-  if (isStreaming) everStreamedRef.current = true;
+  if (isStreaming) liveRevealRef.current = true;
   enabledRef.current = enabled;
   reduceMotionRef.current = Boolean(reduceMotion);
   streamKeyRef.current = streamKey;
@@ -217,8 +190,6 @@ export function useSmoothStreamText(
     queueIndexRef.current = 0;
     enqueuedRef.current = target;
     displayedRef.current = target;
-    commitStart.current = null;
-    commitCost.current = 0;
     paceRef.current = createStreamPace();
     waitForCluster.current = false;
     lastTickRef.current = -Infinity;
@@ -236,13 +207,10 @@ export function useSmoothStreamText(
     // 队列为空时立即停止 rAF，等生产者入队新字符时再唤醒，避免 60–120fps 空转。
     if (pending <= 0) return;
 
-    const elapsed = now - lastTickRef.current;
-    const interval = Math.max(FRAME_INTERVAL_MS, Math.min(80, commitCost.current * 2.5));
-    if (elapsed >= interval) {
+    if (now - lastTickRef.current >= BATCH_INTERVAL_MS) {
       lastTickRef.current = now;
       const start = queueIndexRef.current;
-      let end = nextStreamBatch(paceRef.current, queue, start, elapsed, streamingRef.current);
-      if (end === start) { rafRef.current = requestAnimationFrame(tick); return; }
+      let end = nextStreamBatch(paceRef.current, queue, start, thinking && !streamingRef.current);
       // A trailing emoji may receive a joiner or modifier in the next event.
       // Give it one frame of lookahead. A dangling joiner or high surrogate
       // waits for the producer or stream end, without spinning rAF while idle.
@@ -257,9 +225,9 @@ export function useSmoothStreamText(
       displayedRef.current += queue.slice(start, end).join("");
       queueIndexRef.current = end;
       pending = queue.length - end;
-      commitStart.current = nowMs();
       setDisplayedText(displayedRef.current);
       if (end === queue.length) {
+        paceRef.current = createStreamPace();
         queueRef.current = [];
         queueIndexRef.current = 0;
         if (streamKeyRef.current) {
@@ -273,19 +241,13 @@ export function useSmoothStreamText(
     if (pending > 0) {
       rafRef.current = requestAnimationFrame(tick);
     }
-  }, []);
+  }, [thinking]);
 
   const ensureLoop = useCallback(() => {
     if (rafRef.current !== null) return;
     if (!enabledRef.current || reduceMotionRef.current) return;
     if (typeof document !== "undefined" && document.hidden) return;
     if (queueRef.current.length <= queueIndexRef.current) return;
-    // Do not bypass the commit budget when a fast producer sends one token
-    // per frame, or count an idle gap toward catch-up speed.
-    if (nowMs() - lastTickRef.current > 100) {
-      lastTickRef.current = -Infinity;
-      paceRef.current = createStreamPace();
-    }
     rafRef.current = requestAnimationFrame(tick);
   }, [tick]);
 
@@ -300,6 +262,12 @@ export function useSmoothStreamText(
       }
     }
   }, [enabled, snapToTarget]);
+
+  // Once a card has actually settled, a later message_end correction is a
+  // backfill, not another reveal that can race a newly arriving reply.
+  useLayoutEffect(() => {
+    if (!isStreaming && displayedText === targetText) liveRevealRef.current = false;
+  }, [isStreaming, displayedText, targetText]);
 
   // 生产者：目标文本增长时把增量字符入队。
   useEffect(() => {
@@ -319,7 +287,7 @@ export function useSmoothStreamText(
       return;
     }
     const isSettledBackfill =
-      initialBackfillSnapChars > 0 && !streamingRef.current && !everStreamedRef.current;
+      initialBackfillSnapChars > 0 && !streamingRef.current && !liveRevealRef.current;
     const isLargeInitialBackfill =
       initialBackfillSnapChars > 0 &&
       enqueuedRef.current.length === 0 &&
@@ -404,7 +372,7 @@ export function useSmoothStreamText(
   }, [stopLoop]);
 
   const isSettledBackfill =
-    initialBackfillSnapChars > 0 && !isStreaming && !everStreamedRef.current;
+    initialBackfillSnapChars > 0 && !isStreaming && !liveRevealRef.current;
   const isLargeInitialBackfill =
     initialBackfillSnapChars > 0 &&
     enqueuedRef.current.length === 0 &&

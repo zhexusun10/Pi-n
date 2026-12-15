@@ -7,6 +7,9 @@ import { closeThinkingItems, updateThinkingItems, finalizeThinkingItems } from "
 import { shareById, shareJson } from "../src/services/structuralSharing.ts";
 import { StreamingMarkdownCache, repairStreamingMarkdown, sanitizeHtml } from "../src/services/streamingMarkdown.ts";
 import { mapWithConcurrency } from "../src/services/boundedRequests.ts";
+import { transcriptRetry } from "../src/services/transcriptRetry.ts";
+import { ReadTransportError, responseError } from "../src/services/apiClient.ts";
+import { RequestTimeoutError } from "../src/services/requestTimeout.ts";
 import { liveOutputDelay, startVisibilityPolling } from "../src/services/visibilityPolling.ts";
 import { RunSnapshotStore } from "../src/services/runSnapshotStore.ts";
 import {
@@ -288,43 +291,33 @@ test("stream batches keep pending graphemes, words and closing punctuation toget
   assert.equal(streamBatchEnd(Array.from("风险（高）**，注意"), 0, 3), 8, "keep brackets and closing markers together");
 });
 
-test("stream pace stays steady across frame rates, stalls and end-of-message bursts", () => {
-  const queue = Array(1800).fill("文");
-  const sparse = createStreamPace();
-  for (let tick = 0; tick < 20; tick++) nextStreamBatch(sparse, ["字"], 0, 75, true);
-  assert.ok(nextStreamBatch(sparse, queue, 0, 33, true) <= 2, "slow deltas cannot bank a later burst");
-  for (const interval of [32, 40, 48]) {
-    const pace = createStreamPace();
-    let shown = 0;
-    for (let time = 0; time < 1000; time += interval) {
-      const next = nextStreamBatch(pace, queue, shown, interval, true);
-      assert.ok(next - shown <= 4, "a large queue cannot force a jump");
-      shown = next;
-    }
-    assert.ok(shown >= 45 && shown <= 60, `first second at ${interval}ms: ${shown}`);
-    const resumed = nextStreamBatch(pace, queue, shown, 3000, false);
-    assert.ok(resumed - shown <= 4, "no catch-up burst after a long frame or message_end");
-    shown = resumed;
-    for (let frame = 0; frame < 600 && shown < queue.length; frame++) {
-      const next = nextStreamBatch(pace, queue, shown, interval, false);
-      assert.ok(next - shown <= 6, "even the fastest drain reveals only a few wide glyphs");
-      shown = next;
-    }
-    assert.equal(shown, queue.length);
+test("stream batches prefer whole clauses and paragraphs without a single-glyph tail", () => {
+  for (const [text, first] of [
+    ["先展示短句，然后接着展示。", "先展示短句，"],
+    ["第一段文字。\n\n接着展示下一段。", "第一段文字。\n\n"],
+    ["最后几个字了", "最后几个字了"],
+    ["Stream Markdown with words", "Stream Markdown"],
+  ]) {
+    const queue = Array.from(text);
+    assert.equal(queue.slice(0, nextStreamBatch(createStreamPace(), queue, 0)).join(""), first);
   }
 });
 
-test("very long completed answers do not keep typing for minutes", () => {
+test("large bursts drain in steady chunks instead of accelerating a character at a time", () => {
   for (const glyph of ["文", "a"]) {
     const queue = Array(20_000).fill(glyph);
-    const pace = createStreamPace();
-    let shown = 0;
-    for (let ms = 0; ms < 20_000 && shown < queue.length; ms += 40) {
-      const next = nextStreamBatch(pace, queue, shown, 40, false);
-      if (ms < 400) assert.ok(next - shown <= 20, "ease in, even for a large terminal backfill");
-      shown = next;
+    for (const thinking of [false, true]) {
+      const pace = createStreamPace();
+      const sizes: number[] = [];
+      for (let start = 0; start < queue.length;) {
+        const end = nextStreamBatch(pace, queue, start, thinking);
+        assert.ok(end > start && end <= queue.length);
+        sizes.push(end - start);
+        start = end;
+      }
+      assert.ok(sizes.length > 1 && sizes.length <= (thinking ? 7 : 36));
+      assert.ok(sizes.slice(0, -1).every(size => size === sizes[0]));
     }
-    assert.equal(shown, queue.length);
   }
 });
 
@@ -827,4 +820,54 @@ test("SSE runtimeEvents ignores malformed output_available frames and detaches v
     if (originalEventSource === undefined) delete (globalThis as { EventSource?: unknown }).EventSource;
     else (globalThis as { EventSource?: unknown }).EventSource = originalEventSource;
   }
+});
+
+test("transcript retries distinguish temporary reads from bad cursors and bound dormant work", () => {
+  const retry = transcriptRetry();
+  for (const error of [new Error("Invalid transcript byte range"), new DOMException("Cancelled", "AbortError"),
+    responseError({}, 404, "missing"), responseError({}, 400, "bad")]) {
+    assert.equal(retry.failed(error, true), null);
+  }
+  const outage = responseError({}, 503, "busy");
+  assert.deepEqual([new ReadTransportError(), new RequestTimeoutError("timeout"), ...Array(5).fill(outage)]
+    .map(error => retry.failed(error, true)), [250, 500, 1000, 2000, 4000, 5000, 5000]);
+  assert.ok(retry.recovered());
+  assert.equal(retry.remaining(), 0);
+  assert.deepEqual([1, 2, 3].map(() => retry.failed(outage, false)), [250, 500, null]);
+});
+
+test("32 simultaneous execution readers isolate backoff under bursts of output pushes", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  context.mock.method(performance, "now", () => now);
+  const counts = Array(32).fill(0);
+  const cleanup = counts.map((_, i) => {
+    const retry = transcriptRetry();
+    const visibility = Object.assign(new EventTarget(), { hidden: false });
+    const stop = startVisibilityPolling(async () => {
+      const remaining = retry.remaining();
+      if (remaining > 0) return remaining;
+      if (++counts[i] === 1 && i % 4 === 0) return retry.failed(new ReadTransportError(), true);
+      retry.recovered();
+      return Infinity;
+    }, 0, visibility as Document);
+    const unsubscribe = subscribeExecutionOutput("parallel", String(i), () => stop.wake());
+    return () => { unsubscribe(); stop(); };
+  });
+  try {
+    await advanceTimers(context);
+    for (let batch = 0; batch < 4; batch++) {
+      for (let n = 1; n <= 100; n++) {
+        for (let i = 0; i < counts.length; i++) dispatchOutputAvailableForTest({
+          runId: "parallel", executionId: String(i), totalBytes: batch * 100 + n,
+        });
+      }
+      now += 50;
+      await advanceTimers(context, 50);
+    }
+    assert.deepEqual(counts, counts.map((_, i) => i % 4 === 0 ? 1 : 5));
+    now += 50;
+    await advanceTimers(context, 50);
+    assert.deepEqual(counts, counts.map((_, i) => i % 4 === 0 ? 2 : 5));
+  } finally { cleanup.forEach(stop => stop()); }
 });

@@ -605,6 +605,69 @@ fn open_workspace_file_rejects_missing_files_and_unknown_executions_without_laun
 }
 
 #[test]
+fn workspace_file_preview_reads_scoped_text_without_opening_or_escaping_the_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    let worktree = temp.path().join("worktree");
+    let outside = temp.path().join("outside");
+    let absolute = write_open_file(&source, "src/lib.rs", "source");
+    write_open_file(&worktree, "src/lib.rs", "first\nsecond\n");
+    write_open_file(&worktree, "src/中文 guide.md", "hello");
+    write_open_file(&worktree, "src/file.bin", "\0data");
+    write_open_file(&worktree, ".git/config", "secret");
+    write_open_file(&worktree, ".pi-n/state", "secret");
+    write_open_file(&outside, "secret.txt", "secret");
+    fs::File::create(worktree.join("large.txt"))
+        .unwrap()
+        .set_len(2 * 1024 * 1024 + 1)
+        .unwrap();
+    let mut runtime = Runtime::open(&temp.path().join("data")).unwrap();
+    runtime.state = open_file_state(&source);
+    runtime.state.run_id = "preview-run".into();
+    runtime.state.executions = vec![
+        open_file_execution("first", &worktree, 1),
+        open_file_execution("second", &source, 2),
+    ];
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: PathBuf::new(),
+    });
+    let read = |path: &str| {
+        get_workspace_file_preview(
+            &serde_json::json!({"runId":"preview-run", "executionId":"first", "path":path}),
+            &service,
+        )
+    };
+    for path in ["src/lib.rs", "./src/lib.rs", "lib.rs", absolute.to_str().unwrap()] {
+        assert_eq!(
+            read(path).unwrap(),
+            serde_json::json!({"path":"src/lib.rs", "content":"first\nsecond\n"})
+        );
+    }
+    assert_eq!(read("src/中文 guide.md").unwrap()["content"], "hello");
+    assert!(read("src/file.bin").unwrap()["content"].is_null());
+    write_open_file(&worktree, "other/lib.rs", "ambiguous");
+    assert!(read("lib.rs").is_err());
+    crate::path_safety::directory_link(&outside, &worktree.join("linked"));
+    for path in [
+        "../outside/secret.txt", "src/../src/lib.rs", ".git/config", ".pi-n/state",
+        "linked/secret.txt", "large.txt", "missing/file.ts", outside.join("secret.txt").to_str().unwrap(),
+    ] {
+        assert!(read(path).is_err(), "{path}");
+    }
+    for body in [
+        serde_json::json!({"runId":"wrong", "path":"src/lib.rs"}),
+        serde_json::json!({"runId":"preview-run", "executionId":"unknown", "path":"src/lib.rs"}),
+        serde_json::json!({"runId":"preview-run", "executionId":"second", "path":"src/中文 guide.md"}),
+    ] {
+        assert!(get_workspace_file_preview(&body, &service).is_err());
+    }
+}
+
+#[test]
 fn get_file_diff_returns_unified_hunks_untracked_files_and_rejects_traversal() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");

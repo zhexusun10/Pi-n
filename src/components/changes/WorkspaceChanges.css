@@ -514,6 +514,38 @@
   color: var(--text-tertiary);
 }
 
+/* The shared diff viewer owns both axes in single-file preview mode. */
+.file-preview-pane .changed-file-diff-box {
+  flex: 1;
+  position: relative;
+  min-height: 0;
+  overflow: auto;
+  overflow-anchor: none;
+  border: 0;
+  border-radius: 0;
+  padding: 8px 0;
+  background: var(--bg-canvas);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.file-preview-pane .diff-line { color: var(--text-primary); }
+.file-preview-pane .diff-line[aria-current="location"] {
+  background: var(--brand-subtle);
+  box-shadow: inset 3px 0 var(--brand-default);
+}
+.file-preview-pane .diff-line-sign {
+  width: 7ch;
+  margin-right: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.file-preview-pane .diff-line[aria-current="location"] .diff-line-sign {
+  color: var(--brand-default);
+  font-weight: 600;
+}
+.file-preview-pane .changes-pane-state { overflow-wrap: anywhere; }
+
 /* Light-theme syntax token colors harmonizing with Pi^n's palette */
 .diff-tok-keyword {
   color: #7C3AED;

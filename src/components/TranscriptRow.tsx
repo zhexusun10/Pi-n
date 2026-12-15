@@ -5,9 +5,9 @@ import { ThinkingCard } from "./ThinkingCard";
 import { CompactedCard } from "./CompactedCard";
 import { TranscriptErrorCard } from "./TranscriptErrorCard";
 import { ActivitySummaryRow, NoticeTransitionRow, type CardsTransitionPhase } from "./ActivitySummaryRow";
-import { EditableUserBubble, StreamingAssistantBubble } from "./views/ChatBubbles";
+import { EditableUserBubble } from "./views/ChatBubbles";
 import { AnimatedUserTurn } from "./AnimatedUserTurn";
-import { ReplyActions } from "./ReplyActions";
+import { AssistantReplyRow } from "./TranscriptStreamOrder";
 
 function mergeImageMetadata(
   primary?: ImageAttachment[],
@@ -90,13 +90,5 @@ export const TranscriptRow = memo(function TranscriptRow({ item, streamingText =
       <div className="node-error" style={{ margin: "4px 0" }}>{item.content || ""}</div>
     </div>;
   }
-  return <div className="chat-message-row assistant">
-    <div className="chat-bubble-assistant chat-message-assistant">
-      <StreamingAssistantBubble content={item.content || ""} isStreaming={streamingText || item.status === "running"}
-        revealInitial={revealInitial} timing={item.piNTiming} />
-      {item.reply ? <ReplyActions reply={item.reply} /> : item.finalResponseCopy && item.content?.trim() && (
-        <ReplyActions reply={{ text: item.content.trim() }} />
-      )}
-    </div>
-  </div>;
+  return <AssistantReplyRow item={item} streaming={streamingText || item.status === "running"} revealInitial={revealInitial} />;
 });

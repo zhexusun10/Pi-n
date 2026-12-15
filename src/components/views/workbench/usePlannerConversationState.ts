@@ -42,13 +42,15 @@ export function usePlannerConversationState({
   routeType,
   isPlanning,
   plannerStream,
-  recoveredPlanningId,
+  recoveredPlanningId: restoredPlanningId,
   failedPlanning,
   transcriptRunId,
   provisionalRunIdRef,
   effectiveMessages,
   revertedPlannerSteerIds,
 }: UsePlannerConversationStateParams) {
+  const followingLog = plannerStream.runId === state.runId ? plannerStream.recoveringPlanningId : undefined;
+  const recoveredPlanningId = (isPlanning && followingLog) || restoredPlanningId;
   const backgroundReview = plannerStream.stage !== "planning" && state.events.some(event =>
     event.type === "planner_review_started" && event.planning?.planningId === state.planningId);
   const showLivePlanner = Boolean(!backgroundReview && !recoveredPlanningId && (isPlanning ||
@@ -69,7 +71,7 @@ export function usePlannerConversationState({
   // holds the user turn, its partial output and the error. Keep those rows
   // visible until the next turn or a reload retires the stream, and replay the
   // earlier turns without this one so the failed turn is not rendered twice.
-  const interruptedLivePlanningId = !isPlanning && (plannerStream.stage === "error" || plannerStream.stage === "stopped")
+  const interruptedLivePlanningId = !followingLog && !isPlanning && (plannerStream.stage === "error" || plannerStream.stage === "stopped")
     ? (failedPlanning?.planningId || state.planning?.planningId || state.planningId || "")
     : "";
   // A run owns one Planner conversation, although each planning attempt has
@@ -126,7 +128,7 @@ export function usePlannerConversationState({
   // The persisted running summary is the most recent turn. A foreground
   // Planner that has not emitted it yet must not borrow a previous turn's ID.
   const livePlanningId = plannerActivityRunning
-    ? (state.planning?.status === "running" ? state.planning.planningId : recoveredPlanningId)
+    ? (isPlanning && followingLog) || (state.planning?.status === "running" ? state.planning.planningId : recoveredPlanningId)
     : undefined;
   // Stale live rows outlive a dropped stream. Once this browser no longer owns
   // a live turn, an unterminated call can only have been interrupted; never

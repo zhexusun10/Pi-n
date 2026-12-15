@@ -633,3 +633,92 @@ test('metadata-only deltas reuse the immutable event history', () => {
   assert.equal(next.events, base.events);
   assert.equal(next.graph, base.graph);
 });
+
+test('Planner heartbeats reset the idle deadline and a stalled stream follows the original pending operation', async context => {
+  resetApiBaseForTest();
+  const calls: string[] = [], events: any[] = [];
+  const runId = 'stalled-run', planningId = 'stalled-turn';
+  const completed = { ...emptySnapshot, runId, phase: 'completed' };
+  const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let operationId: string | null = null, checks = 0, cancelled = false;
+  const encode = (text: string) => new TextEncoder().encode(text);
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  context.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const command = String(url).split('/').at(-1)!;
+    calls.push(command);
+    if (calls.length === 1) return response(emptySnapshot, {
+      'x-pi-n-instance': '22222222-2222-4222-8222-222222222222',
+    });
+    if (command === 'plan_goal_stream') {
+      operationId = new Headers(init.headers).get('X-Pi-N-Operation');
+      return new Response(new ReadableStream({
+        start(stream) {
+          controller = stream;
+          stream.enqueue(encode('event: run_started\ndata: ' + JSON.stringify({ runId }) + '\n\n'));
+        },
+        cancel() { cancelled = true; },
+      }), { headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    if (command === 'operation_status') {
+      assert.ok(operationId);
+      assert.equal(JSON.parse(String(init.body)).operationId, operationId);
+      if (++checks === 1) return new Response("temporarily offline", { status: 503 });
+      return checks === 2 ? response({ operationId, state: 'pending' })
+        : response({ operationId, state: 'completed', response: { status: 200, body: { result: { snapshot: completed } } } });
+    }
+    assert.equal(command, 'snapshot');
+    assert.equal(JSON.parse(String(init.body)).runId, runId);
+    return response(checks === 2 ? { ...completed, phase: 'planning', planningId,
+      planning: { planningId, runId, status: 'running' } } : completed);
+  });
+  try {
+    await runtimeService.snapshot();
+    const work = runtimeService.planGoalStream('goal', {} as never, event => events.push(event));
+    await tick();
+    for (let i = 0; i < 4; i++) {
+      context.mock.timers.tick(15_000);
+      controller.enqueue(encode(': keep-alive\n\n'));
+      await tick();
+    }
+    context.mock.timers.tick(44_999);
+    await tick();
+    assert.equal(checks, 0);
+    context.mock.timers.tick(1);
+    await tick();
+    assert.ok(cancelled);
+    assert.equal(checks, 1);
+    context.mock.timers.tick(250);
+    await tick();
+    assert.deepEqual(events, [{ type: 'run_started', runId }, { type: 'planning_recovery', runId, planningId }]);
+    context.mock.timers.tick(1500);
+    assert.equal((await work).phase, 'completed');
+    assert.equal(events.at(-1).type, 'complete');
+    assert.deepEqual(calls, ['snapshot', 'plan_goal_stream', 'operation_status', 'operation_status', 'snapshot', 'operation_status', 'snapshot']);
+  } finally { resetApiBaseForTest(); }
+});
+
+test('cancelling while the original Planner receipt is pending stops recovery reads', async context => {
+  resetApiBaseForTest();
+  const abort = new AbortController();
+  const calls: string[] = [];
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  context.mock.method(globalThis, 'fetch', async (url: string) => {
+    const command = String(url).split('/').at(-1)!;
+    calls.push(command);
+    if (command === 'snapshot') return response(emptySnapshot, {
+      'x-pi-n-instance': '33333333-3333-4333-8333-333333333333',
+    });
+    if (command === 'operation_status') return response({ state: 'pending' });
+    return new Response('', { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  try {
+    await runtimeService.snapshot();
+    const work = runtimeService.planGoalStream('goal', {} as never, () => {}, undefined, abort.signal);
+    await new Promise(resolve => setImmediate(resolve));
+    abort.abort();
+    await assert.rejects(work, error => error === abort.signal.reason);
+    context.mock.timers.tick(60_000);
+    assert.deepEqual(calls, ['snapshot', 'plan_goal_stream', 'operation_status']);
+  } finally { resetApiBaseForTest(); }
+});

@@ -578,6 +578,84 @@ test("fast streaming reasoning preserves upper DOM nodes and stays pinned withou
   } finally { await context.close(); }
 });
 
+for (const view of ["node", "planner", "serial"]) {
+  test(`${view}: the reply waits for visible reasoning, then reveals the buffered text in batches`, { timeout: 20_000 }, async () => {
+    const planner = view === "planner";
+    const { context, page, errors } = await fixture(planner ? "plannerRoute&longThinking=1" : `latestScroll&layout=live-empty&view=${view}`, undefined, "no-preference");
+    try {
+      const seed = { id: "ordered-thought", role: "assistant", type: "thinking", content: "Start. ", status: "running" };
+      await page.evaluate(({ planner, seed }) => {
+        if (planner) window.audit.setPlannerRows([seed]);
+        else window.audit.appendToolEvents([
+          { type: "message_start", message: { role: "assistant", content: [] } },
+          { type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0, content: seed.content } },
+        ]);
+      }, { planner, seed });
+      const card = page.locator(".thinking-card");
+      await card.locator(".thinking-markdown").getByText("Start.").waitFor();
+      const answer = "正文开始，" + "这段内容应当在思考结束后分批出现。".repeat(4) + "正文结束。";
+      await page.evaluate(({ planner, seed, answer, view }) => {
+        const delta = "检查上下文，确认当前的处理方式。\n\n".repeat(30) + "思考结束。";
+        const thought = seed.content + delta;
+        const observer = new MutationObserver(() => {
+          const card = document.querySelector(".thinking-card");
+          const reply = document.querySelector(".chat-message-assistant");
+          if (!reply) return;
+          if (!card.classList.contains("settled") || !card.textContent.includes("思考结束。")) window.audit.overlap = true;
+          const text = reply.querySelector(".markdown-content")?.textContent.trim();
+          if (text) {
+            window.audit.overlap ||= [...CSS.highlights].some(([name, ranges]) => name.startsWith("pi-stream-") &&
+              [...ranges].some(range => card.contains(range.startContainer)));
+            window.audit.firstBatch = text;
+            observer.disconnect();
+          }
+        });
+        observer.observe(document.querySelector(".initial-query-scroll"), { childList: true, characterData: true, subtree: true });
+        if (planner) window.audit.setPlannerRows([{ ...seed, status: "success", content: thought },
+          { id: "ordered-answer", role: "assistant", type: "text", status: "success", content: answer }]);
+        else window.audit.appendToolEvents([
+          { type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta } },
+          { type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 0 } },
+          { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: answer.slice(0, 5) } },
+          ...(view === "serial" ? [] : [{ type: "message_end", message: { role: "assistant", content: [{ type: "thinking", thinking: thought }, { type: "text", text: answer }] } }]),
+        ]);
+      }, { planner, seed, answer, view });
+      await card.getByText(/检查上下文/).first().waitFor({ state: "attached" });
+      if (view === "serial") await page.evaluate(delta => window.audit.appendToolEvents([
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", delta } },
+      ]), answer.slice(5));
+      assert.equal(await page.locator(".chat-message-assistant").count(), 0, "no reply or copy actions during the drain");
+      await page.locator(".chat-message-assistant").getByText(answer, { exact: true }).waitFor();
+      const { overlap, firstBatch } = await page.evaluate(() => ({ overlap: window.audit.overlap, firstBatch: window.audit.firstBatch }));
+      assert.ok(!overlap, "the first reply commit must follow the final reasoning commit");
+      assert.ok(firstBatch.length > 1 && firstBatch.length < answer.length && answer.startsWith(firstBatch));
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
+
+test("folding a draining reasoning card releases the reply and reopening never replays it", async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=live-empty&view=node", undefined, "no-preference");
+  try {
+    await page.evaluate(() => window.audit.appendToolEvents([
+      { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "<think>Start. " } },
+    ]));
+    const card = page.locator(".thinking-card");
+    await card.getByText("Start.").waitFor();
+    await page.evaluate(() => window.audit.appendToolEvents([
+      { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "分析。".repeat(500) + "结尾。</think>已回答。" } },
+    ]));
+    await card.getByText(/分析/).waitFor();
+    assert.equal(await page.locator(".chat-message-assistant").count(), 0);
+    await card.locator(".thinking-card-header").evaluate(el => el.click());
+    await page.getByText("已回答。", { exact: true }).waitFor({ timeout: 500 });
+    await card.locator(".thinking-card-header").evaluate(el => el.click());
+    await card.getByText(/结尾。/).waitFor();
+    assert.ok(await page.getByText("已回答。", { exact: true }).isVisible());
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("expanded thinking card keeps its streaming glow until smooth typing finishes draining", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await fixture("thinking", undefined, "no-preference");
   try {

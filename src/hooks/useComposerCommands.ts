@@ -143,7 +143,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
       const current = () => generation.current === startedGeneration && catalogIdentity.current === catalogKey
         && catalogRequest.current?.task === task && extensionDraftIds.get(draftKey) === activeDraftId;
       const read = (draftId?: string) => runtimeService.extensionCommand<PiCommandCatalog & { draftExpired?: boolean; draftId?: string }>({
-        repository: commandRepository, model: settings.model, operation: 'catalog',
+        repository: commandRepository, model: settings.model, operation: 'catalog', nodeScope: !!modelNode,
         ...(home ? { home, draftId, mode: planMode, plannerWriteTools, thinkingLevel: settings.thinkingLevel, refresh } : {}),
       });
       let draftId = home ? activeDraftId ?? menuDraft.current : undefined;
@@ -181,7 +181,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     }).finally(() => { if (catalogRequest.current?.task === task) catalogRequest.current = null; });
     catalogRequest.current = { key, task };
     return task;
-  }, [catalogKey, refreshRevision, runId, node, commandRepository, settings.model, settings.thinkingLevel,
+  }, [catalogKey, refreshRevision, runId, node, modelNode, commandRepository, settings.model, settings.thinkingLevel,
     draftKey, extensionDraftIds, home, planMode, plannerWriteTools]);
   const commandTrigger = slashQuery(text) !== undefined || !!argument || loginQuery !== undefined;
   useEffect(() => {
@@ -232,7 +232,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     const query = slashQuery(text);
     if (query === undefined) return [];
     const matched = mergeCommands(commands?.commands ?? [])
-      .filter(command => (!modelNode || (command.name !== "name" && command.name !== "goal")) && (canAuthorHook || command.name !== "ambienthook"))
+      .filter(command => (!modelNode || !['name', 'goal', 'bg'].includes(command.name)) && (canAuthorHook || command.name !== "ambienthook"))
       .map(command => ({
         title: `/${command.name}`, subtitle: command.name === "goal" ? t("执行任务并在结束前复查：/goal <任务>") : t(command.description ?? "Pi command"),
         value: `/${command.name} `, score: scoreMatch(command.name, query),
@@ -267,6 +267,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
       if (command.args) return "prompt";
       throw new Error(t("此指令由 Pi^n 管理，不支持在输入框中执行。"));
     }
+    if (command.name === 'bg' && modelNode) throw new Error(t('只有 Direct 和 Planner 支持后台 Bash 任务。'));
     if (command.name === "goal") {
       // Goal starts inference. Submit through the Run, not a command-only worker
       // (which cannot send a user message or persist a conversation).
@@ -360,6 +361,10 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
       if (isCurrent()) showNotice(t("已更新当前会话配置；正在执行的调用保持不变，后续调用使用新配置。"), AUTO_DISMISS_NOTICE_MS);
       return isCurrent() ? "handled" : "menu";
     }
+    // A running Bash job keeps its original RPC owner. A failed catalog read
+    // must not redirect /bg to a fresh process with an empty registry.
+    const backgroundCommand = command.name === 'bg';
+    const liveJobs = backgroundCommand && !!runId && (options?.busy || /^stop(?:\s|$)/i.test(command.args));
     const requiresHistory = command.name === "compact"
       || (!command.args && ["session", "stats", "copy"].includes(command.name));
     const speedCommand = command.name === 'fast' || command.name === 'ultra';
@@ -375,7 +380,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
         ? items.find(item => item.source === 'extension' && item.name === `codex-${command.args}`) : undefined);
     const cachedMatch = commandResult && findCommand(commandResult.catalog.commands);
     const mayUpgradeToActive = Boolean(runId && !runId.startsWith("pending-") && commandResult?.standalone);
-    if (commandResultFresh && !requiresHistory && !speedCommand && !mayUpgradeToActive && (!cachedMatch || cachedMatch.source === "prompt")) {
+    if (commandResultFresh && !requiresHistory && !speedCommand && !backgroundCommand && !mayUpgradeToActive && (!cachedMatch || cachedMatch.source === "prompt")) {
       return "prompt";
     }
     const knownExtensionCommand = Boolean(cachedMatch && cachedMatch.source !== "prompt");
@@ -386,10 +391,11 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     } catch (error) {
       if (!isCurrent() || catalogIdentity.current !== catalogKey) return 'menu';
       if (error instanceof ExpiredHomeSession) throw error;
-      if (requiresHistory || speedCommand || knownExtensionCommand || hadDraft) throw new Error(t('扩展指令加载失败，请重试。'));
+      if (backgroundCommand || requiresHistory || speedCommand || knownExtensionCommand || hadDraft) throw new Error(t('扩展指令加载失败，请重试。'));
       return "prompt";
     }
     if (!isCurrent() || (resolved.standalone && catalogIdentity.current !== catalogKey)) return 'menu';
+    if (liveJobs && resolved.standalone) throw new Error(t('扩展指令加载失败，请重试。'));
     const available = resolved.catalog;
     const registeredItem = findCommand(available.commands);
     if (speedCommand && !registeredItem) {
@@ -397,6 +403,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     }
     const commandText = registeredItem && registeredItem.name !== command.name ? `/${registeredItem.name}` : text;
     const registered = Boolean(registeredItem && registeredItem.source !== "prompt");
+    if (backgroundCommand && !registered) throw new Error(t('当前会话没有可用的 /bg 指令。请检查 pi-simple-timeout 是否已启用。'));
     if (!registered && !requiresHistory) return "prompt";
     ensureNoAttachment();
     if (requiresHistory && resolved.standalone) throw new Error(t('此 Pi 指令需要活动会话，请先开始对话。'));
@@ -418,7 +425,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
           menuDraft.current = undefined;
           extensionDraftIds.set(draftKey, resolved.draftId);
         }
-        await runtimeService.extensionCommand({ ...fields, operation: 'execute', model: settings.model, home,
+        await runtimeService.extensionCommand({ ...fields, operation: 'execute', model: settings.model, home, nodeScope: !!modelNode,
           // The Planner may be idle while the rest of the graph is running.
           ...(speedCommand && runId && !runId.startsWith('pending-') && !modelNode
             ? { fastRunId: runId } : {}),

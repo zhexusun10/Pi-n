@@ -380,15 +380,18 @@
   }
 }
 
-/* Links are part of the answer, not chrome: keep them visibly distinct from
-   prose and give keyboard users the same focus treatment as other controls. */
-/* Successive streaming ranges share the surrounding prose or code color. */
+/* Ease in just the new ranges, including the last batch after streaming ends. */
 @media (prefers-reduced-motion: no-preference) {
-  .markdown-content.streaming ::highlight(pi-stream-new) { color: color-mix(in srgb, currentColor 48%, transparent); }
-  .markdown-content.streaming ::highlight(pi-stream-mid) { color: color-mix(in srgb, currentColor 72%, transparent); }
-  .markdown-content.streaming ::highlight(pi-stream-end) { color: color-mix(in srgb, currentColor 90%, transparent); }
+  .markdown-content ::highlight(pi-stream-new) { color: color-mix(in srgb, currentColor 45%, transparent); }
+  .markdown-content ::highlight(pi-stream-early) { color: color-mix(in srgb, currentColor 62%, transparent); }
+  .markdown-content ::highlight(pi-stream-mid) { color: color-mix(in srgb, currentColor 76%, transparent); }
+  .markdown-content ::highlight(pi-stream-late) { color: color-mix(in srgb, currentColor 86%, transparent); }
+  .markdown-content ::highlight(pi-stream-end) { color: color-mix(in srgb, currentColor 94%, transparent); }
+  .markdown-content ::highlight(pi-stream-soft) { color: color-mix(in srgb, currentColor 98%, transparent); }
 }
 
+/* Links are part of the answer, not chrome: keep them visibly distinct from
+   prose and give keyboard users the same focus treatment as other controls. */
 .markdown-content a {
   color: var(--brand-default);
   text-decoration: underline;
@@ -402,6 +405,40 @@
   text-decoration-thickness: 2px;
 }
 
+.markdown-content .markdown-file-link,
+.markdown-content code.markdown-file-link:not(pre code),
+.markdown-content .markdown-file-link code:not(pre code) {
+  color: var(--blue-accent-color);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.markdown-content li > code.markdown-file-link:first-child,
+.markdown-content .markdown-file-link code:not(pre code) {
+  font: inherit;
+  padding: 0;
+  margin: 0;
+  background: none;
+}
+
+.markdown-content li > code.markdown-file-link:first-child::before,
+.markdown-content span.markdown-file-link::before {
+  content: "";
+  display: inline-block;
+  width: 0.95em;
+  height: 0.95em;
+  vertical-align: -0.12em;
+  margin-inline-end: 0.22em;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M10 12l-2.5 2.5L10 17m4-5 2.5 2.5L14 17'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.markdown-content .markdown-file-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.markdown-content .markdown-file-link:focus-visible,
 .markdown-content a:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;

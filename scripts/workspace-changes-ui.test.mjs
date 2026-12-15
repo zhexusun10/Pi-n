@@ -5,6 +5,82 @@ import { registerWorkspaceChanges, expectClosed, filePaths, defaultDiffFor, chan
 
 const { fixture, ui } = registerWorkspaceChanges(import.meta.url);
 
+for (const mode of ["serial", "node"]) {
+  test(`Markdown file references preview unchanged files in the ${mode} review pane`, async () => {
+    const text = ["- [main.rs](/project/src/main.rs#L538)", "- `docs/guide.md:7`", "- Button.tsx (line 12)",
+      "", "[web.ts](https://example.org/web.ts) `value.map` `../outside.ts`", "", "```ts", "sample.ts", "```"].join("\n");
+    const content = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } }) + "\n";
+    const bytes = Buffer.byteLength(content);
+    const { page, context, errors } = await fixture(`${mode}&settled=1&bytes=${bytes}`, undefined, () => changesResult([]),
+      body => ({ runId: body.runId, executionId: body.executionId, startOffset: 0, nextOffset: bytes, totalBytes: bytes,
+        complete: true, status: "completed", content }));
+    try {
+      const requests = [];
+      await page.route("**/api/get_workspace_file_preview", async route => {
+        const body = route.request().postDataJSON();
+        requests.push(body);
+        const path = body.path.replace(/^\/project\//, "");
+        const lines = Array.from({ length: 850 }, (_, i) => `let n = ${i + 1};`);
+        await route.fulfill({ json: { result: { path, content: lines.join("\r\n") } } }).catch(() => {});
+      });
+      const links = page.locator(".markdown-file-link");
+      await expect(links).toHaveCount(3);
+      await expect(links.first()).toHaveText("main.rs (line 538)");
+      assert.deepEqual(requests, []);
+      await links.first().click();
+      const preview = page.getByTestId("workspace-file-preview");
+      const active = preview.locator('[aria-current="location"]');
+      await expect(active).toHaveAttribute("data-line", "538");
+      await expect(active).toBeInViewport();
+      await expect(active.locator(".diff-tok-keyword")).toHaveText("let");
+      await expect(preview.locator(".diff-line")).toHaveCount(300);
+      assert.partialDeepStrictEqual(requests.at(-1), { runId: "changes-run", path: "/project/src/main.rs", executionId: "execution" });
+      await links.nth(1).press("Enter");
+      await expect(active).toHaveAttribute("data-line", "7");
+      assert.equal(requests.at(-1).path, "docs/guide.md");
+      await preview.getByRole("button", { name: "File changes" }).click();
+      await expect(page.getByTestId("workspace-changes-panel")).toContainText("No file changes to show");
+      await links.last().click();
+      await expect(active).toHaveAttribute("data-line", "12");
+      await preview.getByRole("button", { name: "Close file preview" }).click();
+      await expect(page.getByTestId("workspace-changes-panel")).toBeVisible();
+      await page.getByTestId("workspace-changes-close").click();
+      await expect(preview).toHaveCount(0);
+      assert.deepEqual(await page.evaluate(() => window.changesAudit.openRequests), []);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
+
+test("Planner file preview retries in place and closes back to the conversation on narrow screens", async () => {
+  const { page, context, errors } = await fixture("planner&cards=1", { width: 660, height: 760 });
+  try {
+    let request;
+    await page.route("**/api/get_workspace_file_preview", async route => {
+      request = route.request().postDataJSON();
+      await route.fulfill({ status: 404, json: { error: "Missing workspace file" } }).catch(() => {});
+    });
+    await page.locator(".workbench").evaluate(element => { element.parentElement.style.container = "workspace-stage / inline-size"; });
+    await page.evaluate(() => window.changesAudit.setPlannerItems([
+      { id: "ref", type: "text", role: "assistant", status: "success", content: "[Guide](docs/guide.md#L2)" },
+    ]));
+    await page.getByRole("link", { name: "Guide (line 2)" }).click();
+    const preview = page.getByTestId("workspace-file-preview");
+    await expect(preview.getByRole("alert")).toContainText("Missing workspace file");
+    assert.equal(request.path, "docs/guide.md");
+    assert.equal(request.runId, "changes-run");
+    assert.equal(request.executionId, undefined);
+    await page.route("**/api/get_workspace_file_preview", route => route.fulfill({ json: { result: {
+      path: "docs/guide.md", content: "# Guide\n<script>throw new Error('unsafe')</script>\n",
+    } } }));
+    await preview.getByRole("button", { name: "Retry" }).click();
+    await expect(preview.locator('[data-line="2"] .diff-line-code')).toHaveText("<script>throw new Error('unsafe')</script>");
+    await preview.getByRole("button", { name: "Close file preview" }).click();
+    await expect(page.getByRole("link", { name: "Guide (line 2)" })).toBeVisible();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("conversation defaults to no changes and updates when the first read finds files", { timeout: 30_000 }, async () => {
   let release;
   const response = new Promise(resolve => { release = resolve; });

@@ -6,8 +6,10 @@ import { flushSync } from "react-dom";
 import { runtimeService } from "../services/runtime";
 import { combineAbortSignals } from "../services/requestTimeout";
 import { isRuntimeEventsConnected, RUNTIME_EVENTS_OUTPUT_WATCHDOG_MS, subscribePlanningOutput, subscribeRuntimeEventsStatus } from "../services/runtimeEvents";
+import { transcriptRetry } from "../services/transcriptRetry";
 import { liveOutputDelay, startVisibilityPolling } from "../services/visibilityPolling";
 import { useStableCallback } from "../hooks/useStableCallback";
+import { TranscriptCatchUp, useTranscriptCatchUp } from "../hooks/useTranscriptCatchUp";
 import { useTranscriptReader } from "../hooks/useTranscriptReader";
 import { useAutoTranscriptHistory } from "../hooks/useAutoTranscriptHistory";
 import type { EditTranscriptUser } from "./TranscriptRow";
@@ -107,6 +109,7 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
     return loaded;
   });
   const segments = useRef(initialSegments);
+  const { catchingUp, recordPage } = useTranscriptCatchUp(initialSegments.size > 0 || !running);
   const terminalChecksRef = useRef<{ scope: string; map: Map<string, number> }>({ scope: "", map: new Map() });
   const [segmentVersion, setSegmentVersion] = useState(0);
   const hasSummarySegments = [...segments.current.values()].some(w => normalizeTranscriptProjection(w) === "summary");
@@ -457,7 +460,10 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
     pendingOlder.current = null;
     setHoldingOlder(false);
     if (!planningIds.length) { setReadKey(key); return () => abort.abort(); }
+    const backoff = transcriptRetry();
     const stop = startVisibilityPolling(async () => {
+      const remaining = backoff.remaining();
+      if (remaining > 0) return remaining;
       try {
         const latestId = planningIds.at(-1)!;
         // A summary can be read while it is being replaced, briefly making a
@@ -517,6 +523,7 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
             const scroller = transcriptScrollParent(sectionRef.current);
             if (scroller) transcriptAutoFillBudget(scroller).charge(normalizeTranscriptProjection(next) ? utf8Bytes(next.text) : (next.end - next.start));
           }
+          if (planningId === latestId) recordPage(page.complete);
           publish(planningId, next); // Also publish empty terminal pages.
           emptyPages = page.content ? 0 : emptyPages + 1;
           if (planningId === latestId) {
@@ -528,6 +535,7 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
           }
         }
         setReadKey(key);
+        if (backoff.recovered() && !failedOlder.current) setError("");
         const loaded = [...segments.current.values()];
         if (loaded.some(window => window.end < window.total)) return 0;
         if (loaded.some(window => !window.settled)) {
@@ -544,8 +552,14 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
         // only authority on a log being final, and it must still be able to wake us.
         return Infinity;
       } catch (caught) {
-        if (!signal.aborted) { failedOlder.current = false; setError(caught instanceof Error ? caught.message : String(caught)); setReadKey(key); }
-        return null;
+        if (signal.aborted) return null;
+        const delay = backoff.failed(caught, running);
+        // Keep the manual retry available for history and persistent outages.
+        if (delay === null || delay >= 1000 || !running) {
+          failedOlder.current = false;
+          setError(caught instanceof Error ? caught.message : String(caught)); setReadKey(key);
+        }
+        return delay;
       }
     });
     let wakeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -573,7 +587,7 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
       abort.abort();
       stop();
     };
-  }, [key, retry, running, livePlanningId, publish, lifetime, runId, targetProjectionFor]);
+  }, [key, retry, running, livePlanningId, publish, lifetime, runId, targetProjectionFor, recordPage]);
 
   const requestFullTranscript = useCallback(() => setFullRequested(true), []);
 
@@ -640,6 +654,7 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
     <TranscriptHistoryStatus loading={loadingOlder && showOlderLoading} reserve={false} />
     {ready && !error && !output && <p>{t("没有可用的规划输出。")}</p>}
     {output && <div className="planning-activity-output">
+      <TranscriptCatchUp.Provider value={catchingUp}>
       <VirtualizedTranscript key={runId} parseCacheKey={`${runId}:planning${projectionTag}`} output={activeOutput} inline sourceOrder={planningIds}
         onReachTop={hasOlder && !error ? () => {
           // Before reveal, virtual-row measurements can clamp the scroller up.
@@ -663,6 +678,7 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
         hydratingKeys={hydratingKeys}
         onHydrateItems={hasProjectedSegments ? hydrateItems : undefined}
         onEditUser={onEditUser ? editUser : undefined} />
+      </TranscriptCatchUp.Provider>
     </div>}
   </section>;
 }

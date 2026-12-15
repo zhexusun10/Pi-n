@@ -298,7 +298,7 @@ test("a scrollbar drag that starts near the bottom remains a reading gesture", {
 });
 
 for (const gesture of ["wheel", "touch", "keyboard", "selection"]) {
-  test(`${gesture} on the final answer does not let a draining CoT push it out of view`, { timeout: 30_000 }, async () => {
+  test(`${gesture} on the final answer keeps it visible during a late reasoning backfill`, { timeout: 30_000 }, async () => {
   const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node", undefined, "no-preference");
   try {
     await page.getByText("Virtualized message 79", { exact: true }).waitFor();
@@ -329,12 +329,8 @@ for (const gesture of ["wheel", "touch", "keyboard", "selection"]) {
           following: el.dataset.transcriptFollowing ?? null });
       });
     });
-    // The provider can finish reasoning while its typewriter still has a
-    // backlog. The card keeps growing above the already-started final answer.
     await page.evaluate(() => {
       window.audit.appendToolEvents([
-        { type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0,
-          delta: Array.from({ length: 500 }, (_, index) => `ANCHOR_REASON_${index} ${"detail ".repeat(18)}\n\n`).join("") } },
         { type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 0 } },
         { type: "message_update", assistantMessageEvent: { type: "text_delta",
           delta: "ANSWER_READING_ANCHOR\n\n" + "Visible answer detail ".repeat(24) } },
@@ -380,6 +376,13 @@ for (const gesture of ["wheel", "touch", "keyboard", "selection"]) {
       await page.waitForFunction(() => !document.querySelector(".initial-query-scroll").dataset.transcriptFollowing);
       await scroller.dispatchEvent("keydown", { key: "c", ctrlKey: true });
     }
+    // A late correction can still resize the card above an already visible
+    // reply. It must neither hide the reply nor break the reading anchor.
+    await page.evaluate(() => window.audit.appendToolEvents([
+      { type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0,
+        delta: Array.from({ length: 20 }, (_, index) => `ANCHOR_REASON_${index} ${"detail ".repeat(18)}\n\n`).join("") } },
+      { type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 0 } },
+    ]));
     await page.waitForTimeout(800);
     const state = await scroller.evaluate(el => {
       clearInterval(window.audit.answerStreamTimer);
@@ -404,7 +407,7 @@ for (const gesture of ["wheel", "touch", "keyboard", "selection"]) {
   });
 }
 
-test("paged Node output keeps the answer being read visible while CoT drains", { timeout: 30_000 }, async () => {
+test("paged Node output keeps the answer being read visible during late reasoning backfill", { timeout: 30_000 }, async () => {
   const line = event => JSON.stringify(event) + "\n";
   const history = Array.from({ length: 80 }, (_, index) => line({ type: "message_end", message: { role: "assistant",
     content: [{ type: "text", text: `Virtualized message ${index}` }] } })).join("");
@@ -424,9 +427,6 @@ test("paged Node output keeps the answer being read visible while CoT drains", {
   }, "no-preference");
   try {
     await page.locator(".thinking-card-body").waitFor();
-    output += line({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0,
-      delta: "thought ".repeat(3000) } });
-    await page.waitForFunction(() => document.querySelector(".thinking-card-body")?.textContent.includes("thought"));
     output += [
       { type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 0 } },
       { type: "message_update", assistantMessageEvent: { type: "text_delta",
@@ -445,6 +445,10 @@ test("paged Node output keeps the answer being read visible while CoT drains", {
     const box = await marker.locator("xpath=ancestor::*[@data-transcript-id][1]").boundingBox();
     await page.mouse.move(box.x + 10, box.y + box.height / 2);
     await page.mouse.wheel(0, -50);
+    output += [
+      { type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "thought ".repeat(500) } },
+      { type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 0 } },
+    ].map(line).join("");
     await page.waitForTimeout(1200);
     const state = await scroller.evaluate(el => {
       const marker = [...el.querySelectorAll("p")].find(p => p.textContent === "PAGED_READING_ANCHOR");

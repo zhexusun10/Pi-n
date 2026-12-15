@@ -175,7 +175,7 @@ export function startSnapshotPolling(store: RunSnapshotStore) {
     else {
       // An event can precede the corresponding index entry.
       earlyPushes.delete(id);
-      earlyPushes.set(id, version);
+      earlyPushes.set(id, earlyPushes.get(id) === '' ? '' : version);
       if (earlyPushes.size > 64) earlyPushes.delete(earlyPushes.keys().next().value!);
     }
   };

@@ -23,6 +23,7 @@ export interface PlannerStreamState {
   items: TranscriptItem[];
   plannerMessageStart: number;
   representedPlanningIds: string[];
+  recoveringPlanningId?: string;
   isContinuation: boolean;
   startedAt: number | undefined;
   plannerThinking: string;

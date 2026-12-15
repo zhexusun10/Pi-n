@@ -134,7 +134,7 @@ export function usePlannerLifecycle({
     } else {
       if (revisionId) beginLocalWork(scope, revisionId);
       if (!editedMessage && !continuePlanningId) setSessionEntries(previous => [...(previous.length ? previous : effectiveMessages), message]);
-      setPlannerStream(previous => ({ ...previous, runId: revisionId || previous.runId, stage: "planning", isContinuation: true,
+      setPlannerStream(previous => ({ ...previous, runId: revisionId || previous.runId, stage: "planning", isContinuation: true, recoveringPlanningId: undefined,
         plannerMessageStart: continuePlanningId ? 0 : 1, startedAt: Date.now(),
         items: continuePlanningId ? [] : [{ id: message.id, type: "text", role: "user",
           content: options?.displayText ?? targetGoal, images: message.images, timestamp: Date.now(), animateAppear: !editedMessage }],

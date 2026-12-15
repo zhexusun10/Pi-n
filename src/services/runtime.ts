@@ -204,11 +204,30 @@ export const runtimeService = {
     historyRequests.clear();
     const streamBody = { goal, config, mode, images, revisionRunId, continuePlanningId, extensionDraftId, literalSlash };
     const { headers, requestId, operationId } = requestHeaders("plan_goal_stream", streamBody);
+    let startedRunId: string | undefined;
+    // A silent SSE response may still have a running writer. Keep ownership
+    // of this submission and show its durable log until its receipt settles.
+    let followingLog = false;
+    const followPending = async () => {
+      if (!startedRunId || followingLog || signal?.aborted) return;
+      const snapshot = await runtimeService.snapshotForRun(startedRunId, signal).catch(() => null);
+      const planning = snapshot?.planning;
+      if (signal?.aborted || planning?.status !== "running" || !planning.planningId ||
+          (planning.runId && planning.runId !== startedRunId) ||
+          (snapshot?.planningId && snapshot.planningId !== planning.planningId)) return;
+      followingLog = true;
+      onEvent({ type: "planning_recovery", runId: startedRunId, planningId: planning.planningId });
+    };
     const completeFromReceipt = async (response: Response): Promise<Snapshot> => {
       const body = await response.json();
-      if (!response.ok) throw responseError(body, response.status, requestId, operationId);
+      if (signal?.aborted) throw signal.reason;
+      if (!response.ok) {
+        onEvent({ type: "error", error: body?.error, planningId: body?.planningId, summary: body?.summary });
+        throw responseError(body, response.status, requestId, operationId);
+      }
       const snapshot = normalizeSnapshot(body?.result?.snapshot);
-      if (!snapshot.runId || (revisionRunId && snapshot.runId !== revisionRunId)) {
+      if (!snapshot.runId || (revisionRunId && snapshot.runId !== revisionRunId) ||
+          (startedRunId && snapshot.runId !== startedRunId)) {
         throw new Error("Invalid planning receipt Run");
       }
       const fresh = await runtimeService.snapshotForRun(snapshot.runId, signal);
@@ -217,7 +236,8 @@ export const runtimeService = {
       return fresh;
     };
     const recoverInterruptedStream = async (error: unknown): Promise<Snapshot> => {
-      const recovered = !signal?.aborted && operationId ? await recoverOperationResponse(operationId, signal) : null;
+      const recovered = !signal?.aborted && operationId
+        ? await recoverOperationResponse(operationId, signal, followPending) : null;
       if (signal?.aborted) throw signal.reason ?? error;
       if (recovered) return completeFromReceipt(recovered);
       if (isTauriDesktop() && isCurrentApiResponse(response)) error = await probeDesktopBackendError(error, signal) ?? error;
@@ -252,6 +272,7 @@ export const runtimeService = {
       throw new Error(t("浏览器不支持流式响应读取"));
     }
 
+    const idleMessage = t("规划连接长时间未收到心跳，请刷新检查规划记录。");
     const decoder = new TextDecoder();
     let partialLine = "";
     let skipLF = false;
@@ -261,7 +282,10 @@ export const runtimeService = {
       while (true) {
         let chunk: ReadableStreamReadResult<Uint8Array>;
         try {
-          chunk = await reader.read();
+          // The server sends a comment every 15s even while a model or tool
+          // is silent. Any bytes, including a partial UTF-8 character, reset
+          // this deadline. The finally block cancels the old reader on timeout.
+          chunk = await withRequestTimeout(() => reader.read(), 45_000, idleMessage, signal);
         } catch (readError) {
           return recoverInterruptedStream(readError);
         }
@@ -306,6 +330,7 @@ export const runtimeService = {
             return snapshot;
           } else if (eventType === "run_started") {
             onEvent({ type: "run_started", runId: dataObj.runId });
+            startedRunId = dataObj.runId;
           } else if (eventType === "route_decision") {
             onEvent({ type: "route_decision", planType: dataObj.planType });
           } else if (eventType === "graph_preview") {
@@ -392,6 +417,8 @@ export const runtimeService = {
   },
   getFileDiff: (input: import("../types").FileDiffRequest, signal?: AbortSignal) =>
     request<import("../types").FileDiffResult>("get_file_diff", { ...input }, signal),
+  getWorkspaceFilePreview: (runId: string, path: string, executionId?: string, signal?: AbortSignal) =>
+    request<{ path: string; content: string | null }>("get_workspace_file_preview", { runId, path, executionId }, signal),
   openWorkspaceFile: (input: OpenWorkspaceFileRequest) =>
     request<{ path: string }>("open_workspace_file", { ...input }),
   getWorkspaceImage: (runId: string, path: string, executionId?: string, signal?: AbortSignal): Promise<Blob> =>

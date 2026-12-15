@@ -399,6 +399,82 @@ test('pi-trim transforms actual provider requests for every role without removin
   }
 });
 
+test('background Bash keeps /bg in the original RPC session and wakes idle Pi exactly once', { timeout: 45000 }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pi-n-background-bash-'));
+  const agent = join(directory, 'agent');
+  mkdirSync(agent);
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    requests.push(JSON.parse(Buffer.concat(chunks).toString()).messages);
+    const first = requests.length === 1;
+    const delta = first ? { role: 'assistant', tool_calls: [
+      'until test -f finish; do sleep 0.05; done; printf job-done', 'sleep 30',
+    ].map((command, index) => ({ index, id: `job-${index}`, type: 'function',
+      function: { name: 'bash', arguments: JSON.stringify({ command, background: true, timeout: 15 }) } })) }
+      : { role: 'assistant', content: requests.length === 2 ? 'waiting' : 'resumed' };
+    const chunk = (delta, finish_reason) => JSON.stringify({ id: 'background', object: 'chat.completion.chunk', created: 1,
+      model: 'local', choices: [{ index: 0, delta, finish_reason }] });
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.end(`data: ${chunk(delta, null)}\n\ndata: ${chunk({}, first ? 'tool_calls' : 'stop')}\n\ndata: [DONE]\n\n`);
+  });
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { 'background-audit': {
+      baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions', apiKey: 'fixture',
+      models: [{ id: 'local', contextWindow: 32000, maxTokens: 4096 }],
+    } } }));
+    for (const role of ['node', 'planner']) {
+      requests.length = 0;
+      rmSync(join(directory, 'finish'), { force: true });
+      const child = spawn(process.execPath, [join(root, 'engine/entrypoint.mjs'), '--mode', 'rpc', '--no-session',
+        '--no-context-files', '--no-skills', '--no-prompt-templates', '--model', 'background-audit/local'], {
+        cwd: directory, timeout: 19000, env: { ...process.env, PI_CODING_AGENT_DIR: agent, TMPDIR: directory, TEMP: directory, TMP: directory,
+          PI_N_GLOBAL_PI_AGENT_DIR: directory, PI_N_ISOLATED_PI_MODELS: '1', PI_N_MODE: role,
+          PI_N_EXECUTION_KIND: 'source', PI_OFFLINE: '1', ...(role === 'node' ? { PI_N_AGENT_KIND: 'serial' } : {}) },
+      });
+      let stderr = '', settled = 0;
+      const events = [];
+      const prompt = (id, message) => child.stdin.write(`${JSON.stringify({ type: 'prompt', id, message, ...(id === 'start' ? {} : { streamingBehavior: 'steer' }) })}\n`);
+      child.stderr.on('data', value => { stderr += value; });
+      child.stdin.on('error', () => {});
+      createInterface({ input: child.stdout }).on('line', line => {
+        const event = JSON.parse(line);
+        events.push(event);
+        if (event.type === 'agent_settled') {
+          if (++settled === 1) prompt('list', '/bg');
+          else settleRpc(child, role);
+        }
+        if (event.type === 'extension_ui_request' && event.method === 'notify') {
+          const stop = /^([a-f0-9]+): "sleep 30"/m.exec(event.message);
+          if (stop) prompt('stop', `/bg stop ${stop[1]}`);
+        }
+        if (event.type === 'response' && event.id === 'stop') writeFileSync(join(directory, 'finish'), '');
+        if (event.type === 'extension_error' || event.success === false) stderr += line;
+      });
+      prompt('start', 'Run both jobs');
+      const code = await new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
+      const jobs = events.filter(event => event.type === 'pi_n_bash_jobs');
+      assert.equal(code, 0, `${role}: ${stderr} ${JSON.stringify(jobs)}`);
+      assert.deepEqual(jobs.map(event => [event.pending, event.waking]), [[1, false], [2, false], [1, false], [0, true], [0, false]]);
+      assert.ok(events.indexOf(jobs.at(-2)) < events.findLastIndex(event => event.type === 'agent_start'),
+        'the wake reservation must precede the new turn');
+      assert.ok(events.indexOf(jobs.at(-1)) > events.findLastIndex(event => event.type === 'agent_settled'),
+        'only the actual delivery promise releases the wake');
+      assert.equal(settled, 2);
+      assert.equal(requests.length, 3);
+      assert.match(JSON.stringify(requests[2]), /<background-result/);
+      assert.ok(events.some(event => event.method === 'notify' && /Stopped background bash job/.test(event.message)));
+      assert.equal(events.filter(event => event.type === 'message_end' && event.message.role === 'user').length, 1);
+    }
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('bundled /goal rechecks a Direct or Planner task before settling', { timeout: 45000 }, async () => {
   const directory = mkdtempSync(join(tmpdir(), 'pi-n-goal-'));
   const agent = join(directory, 'agent');

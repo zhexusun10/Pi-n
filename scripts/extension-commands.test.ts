@@ -83,6 +83,17 @@ test('standalone command discovery loads user extensions, bundled commands and M
   const timeoutResult = await poll(host, timeoutCmd, state => state.status === 'complete');
   assert.ok(timeoutResult.events.some((event: any) => /90s/.test(event.message ?? '')));
   assert.equal(JSON.parse(readFileSync(join(paths.own, 'pi-timeout.json'), 'utf8')).defaultTimeoutSeconds, 90);
+  const bgCmd = await start(host, '', '/bg');
+  const bgResult = await poll(host, bgCmd, state => state.status === 'complete');
+  assert.match(dialog(bgResult, 'notify').message, /No running background bash jobs/);
+  const nodeCatalog: any = await host.dispatch({ operation: 'catalog', repository: paths.a, nodeScope: true });
+  assert.ok(!nodeCatalog.commands.some((item: any) => item.name === 'bg'));
+  const timeout = { repository: paths.a, instance: host.instance, commandId: randomUUID() };
+  await host.dispatch({ ...timeout, operation: 'execute', nodeScope: true, text: '/timeout' });
+  const menu = dialog(await poll(host, timeout, state => !!dialog(state, 'select')), 'select');
+  assert.ok(menu.options.every((option: string) => !/background/i.test(option)));
+  await respond(host, timeout, menu, { cancelled: true });
+  await poll(host, timeout, state => state.status === 'complete');
   const fields = await start(host, paths.a, '/custom-settings');
   const choice = dialog(await poll(host, fields, state => !!dialog(state, 'select')), 'select');
   await respond(host, fields, choice, { value: 'Inspect' });

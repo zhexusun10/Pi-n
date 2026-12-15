@@ -6,6 +6,8 @@ import type { FileChangeItem, FileChangeSummary, FileDiffResult } from "../../ty
 import { edgeScrollbarProps } from "../ui/edgeScrollbar";
 import { ChangeDiffStats } from "./ChangeDiffStats";
 import { ChangedFileRow } from "./ChangedFileRow";
+import { WorkspaceFilePreview } from "./WorkspaceFilePreview";
+import type { FilePreviewRequest } from "../markdownFileLinks";
 import "./WorkspaceChanges.css";
 
 interface WorkspaceChangesTriggerProps {
@@ -105,6 +107,8 @@ interface WorkspaceChangesPaneProps {
   onLoadMore?: () => void;
   hasGraphPane: boolean;
   onSelectGraph?: () => void;
+  preview?: FilePreviewRequest;
+  onSelectChanges?: () => void;
   onClose: () => void;
   onOpenFile?: (item: FileChangeItem) => void;
 }
@@ -124,6 +128,8 @@ export const WorkspaceChangesPane = React.memo(function WorkspaceChangesPane({
   onLoadMore,
   hasGraphPane,
   onSelectGraph,
+  preview,
+  onSelectChanges,
   onClose,
   onOpenFile,
 }: WorkspaceChangesPaneProps) {
@@ -183,6 +189,9 @@ export const WorkspaceChangesPane = React.memo(function WorkspaceChangesPane({
       onLoadMore();
     }
   }, [canLoadMoreLocal, onLoadMore, orderedFiles.length]);
+  if (preview) {
+    return <WorkspaceFilePreview key={JSON.stringify(preview)} id={id} file={preview} onClose={onClose} onSelectChanges={onSelectChanges} />;
+  }
   const hasChanges = summary.totalFiles > 0;
   const fileCountLabel = hasChanges
     ? (summary.totalFiles === 1 ? t("1 个文件") : t("{0} 个文件", summary.totalFiles))

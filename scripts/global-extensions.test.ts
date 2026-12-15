@@ -588,6 +588,67 @@ test('Compile spares keep separate timeout bridges and never reuse Direct or ano
   }
 });
 
+test('pi-simple-timeout keeps Node and Merger foreground-only across replay, settings changes and prewarm', async () => {
+  const f = fixture();
+  const env = ['PI_N_MODE', 'PI_N_AGENT_KIND', 'PI_N_EXECUTION_KIND', 'PI_N_ORIGINAL_ROOT', 'PI_TIMEOUT_SETTINGS'];
+  const previous = new Map(env.map(key => [key, process.env[key]]));
+  const file = join(f.own, 'timeout.json');
+  try {
+    process.env.PI_TIMEOUT_SETTINGS = file;
+    process.env.PI_N_ORIGINAL_ROOT = f.workspace;
+    for (const [role, kind, warm] of [['node', 'source', false], ['node', 'graph', true], ['merger', 'graph', false]] as const) {
+      process.env.PI_N_MODE = role;
+      process.env.PI_N_EXECUTION_KIND = kind;
+      if (role === 'node') process.env.PI_N_AGENT_KIND = 'node'; else delete process.env.PI_N_AGENT_KIND;
+      writeFileSync(file, JSON.stringify({ version: 1, defaultTimeoutSeconds: 42, backgroundEnabled: true }));
+      const prepared = warm ? await prepareHostExtensions(f.own, role) : undefined;
+      const resources = await executionResources([], f.own, role, prepared);
+      const tools = new Map(), commands = new Map(), starts: Function[] = [];
+      const entries: any[] = [];
+      const pi = {
+        on(name: string, handler: Function) { if (name === 'session_start') starts.push(handler); },
+        registerCommand(name: string, command: any) { commands.set(name, command); },
+        registerTool(tool: any) { tools.set(tool.name, tool); },
+        appendEntry(customType: string, data: unknown) { entries.push({ type: 'custom', customType, data }); },
+        getAllTools: () => [],
+      };
+      for (const name of [workspacePolicyName, simpleTimeoutName]) {
+        const item = resources.extensionFactories.find(item => typeof item !== 'function' && item.name === name);
+        assert.ok(item && typeof item !== 'function');
+        await item.factory(pi as any);
+      }
+      const check = () => {
+        const bash = tools.get('bash');
+        assert.doesNotMatch(JSON.stringify([bash.parameters, bash.outputSchema, bash.description]), /background|job_id/i);
+        assert.ok(!commands.has('bg'));
+      };
+      check();
+      const ctx = { cwd: f.workspace, sessionManager: { getBranch: () => entries }, hasUI: true,
+        ui: { notify() {}, select(_title: string, choices: string[]) {
+          assert.ok(choices.every(choice => !/background/i.test(choice)));
+          return choices.find(choice => choice.startsWith('30s'));
+        } } };
+      for (const start of starts) await start({}, ctx);
+      assert.equal(entries.at(-1).data, false);
+      entries.at(-1).data = true; // A previous release recorded background support.
+      for (const start of starts) await start({}, ctx);
+      check();
+      assert.match(tools.get('bash').parameters.properties.timeout.description, /default 42s/);
+      await commands.get('timeout').handler('', ctx);
+      assert.match(tools.get('bash').parameters.properties.timeout.description, /default 30s/);
+      await commands.get('timeout').handler('off', ctx);
+      check();
+      assert.equal(JSON.parse(readFileSync(file, 'utf8')).backgroundEnabled, true);
+      await assert.rejects(tools.get('bash').execute('bg', { command: 'exit 0', background: true }, undefined, undefined, ctx), /disabled/);
+    }
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    f.close();
+  }
+});
+
 test('bundled web search defaults on for Planner/Node only, persists disable/enable and obeys exclusion flags', async () => {
   const f = fixture();
   try {
@@ -1023,6 +1084,7 @@ test('prepared native runtime includes continuity and respects the same removabl
     assert.ok(existsSync(join(runtime, 'node_modules/pi-goal-rail/lib/completion.ts')));
     assert.ok(existsSync(join(runtime, 'node_modules/pi-simple-timeout/extensions/index.ts')));
     assert.ok(existsSync(join(runtime, 'node_modules/pi-simple-timeout/lib/bash-timeout.ts')));
+    assert.ok(existsSync(join(runtime, 'node_modules/pi-simple-timeout/lib/background.ts')));
     assert.ok(existsSync(join(runtime, 'node_modules/pi-better-web-search/extensions/index.ts')));
     const result = join(f.base, 'native-commands.json');
     writeFileSync(f.extension, `import { writeFileSync } from 'node:fs';
@@ -1040,12 +1102,13 @@ export default function (pi) {
       const output = execFileSync(process.execPath, [join(runtime, 'engine/entrypoint.mjs'), '--mode', 'rpc', '--no-session', '--no-context-files'], {
         cwd: f.workspace, encoding: 'utf8', timeout: 20000, input: '{"id":"ready","type":"get_state"}\n',
         env: { ...process.env, PI_CODING_AGENT_DIR: f.own, PI_N_GLOBAL_PI_AGENT_DIR: f.global,
-          PI_N_MODE: 'node', PI_N_TEST_RESULT: result, PI_N_ISOLATED_PI_MODELS: '1', PI_OFFLINE: '1' },
+          PI_N_MODE: 'node', PI_N_AGENT_KIND: 'node', PI_N_TEST_RESULT: result, PI_N_ISOLATED_PI_MODELS: '1', PI_OFFLINE: '1' },
       });
       assert.ok(output.includes('"success":true'), output);
       const state = JSON.parse(readFileSync(result, 'utf8'));
       assert.equal(state.commands.includes('pi-continuity'), enabled);
       assert.equal(state.commands.includes('timeout'), enabled);
+      assert.equal(state.commands.includes('bg'), false, 'Compile nodes never register /bg');
       assert.ok(state.commands.includes('pi-trim'));
       assert.equal(state.tools.includes('web_search'), enabled, 'prepared runtime loads the bundled web search tool');
     }

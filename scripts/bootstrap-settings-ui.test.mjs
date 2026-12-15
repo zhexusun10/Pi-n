@@ -847,6 +847,35 @@ test("sidebar summaries seed live status and watchdogs without polling settled R
   } finally { await context.close(); }
 });
 
+test('sidebar pulse pauses only for a background Bash wait and returns on wake without a snapshot change', { timeout: 30_000 }, async () => {
+  const direct = { ...fast, runId: 'direct', planType: 'serial', phase: 'running',
+    executions: [{ id: 'current', node: 'task', status: 'running', output: '' }] };
+  let activity = [];
+  const { context, page, errors } = await app(async (route, command, body) => {
+    if (command === 'bootstrap') {
+      await route.fulfill({ headers: { 'x-pi-n-events': '1' }, json: { result: {
+        ...bootstrap, conversations: [summary(fast), summary(direct)], runs: ['fast', 'direct'],
+      } } });
+      return true;
+    }
+    if (command !== 'snapshot_if_changed' || body.runId !== 'direct') return false;
+    await route.fulfill({ json: { result: { version: 'same', snapshot: body.version ? null : direct, activity } } });
+    return true;
+  }, undefined, undefined, true);
+  try {
+    const pulse = page.locator('[data-run-id="direct"] .running-pulse');
+    await pulse.waitFor();
+    await page.clock.runFor(4500);
+    activity = [{ kind: 'bash_wait', nodes: ['current'] }];
+    await page.clock.runFor(4500);
+    await pulse.waitFor({ state: 'detached' });
+    activity = [];
+    await page.clock.runFor(4500);
+    await pulse.waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("sidebar keeps the live dot through planning, follow-ups and standalone Mergers", { timeout: 30_000 }, async () => {
   const running = { id: "merger", node: "merger", status: "running", output: "" };
   const snapshots = {

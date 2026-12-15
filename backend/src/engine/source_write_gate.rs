@@ -157,6 +157,7 @@ pub(crate) struct SourceWriteTracker {
     owner: OwnerKey,
     active_ids: HashSet<String>,
     unnamed_active: usize,
+    background: bool,
 }
 
 impl SourceWriteTracker {
@@ -170,6 +171,21 @@ impl SourceWriteTracker {
             owner,
             active_ids: HashSet::new(),
             unnamed_active: 0,
+            background: false,
+        }
+    }
+
+    // A launch receipt ends the tool call, not the write. Count the whole
+    // registry once, independently of agent_end/agent_settled and foreground IDs.
+    pub(super) fn background_bash(&mut self, active: bool) {
+        if self.background == active {
+            return;
+        }
+        self.background = active;
+        if active {
+            gate().add(&self.repo_key, &self.owner, 1);
+        } else {
+            gate().sub(&self.repo_key, &self.owner, 1);
         }
     }
 
@@ -218,13 +234,13 @@ impl SourceWriteTracker {
                 }
             }
             "agent_end" | "agent_settled" => {
-                self.release_all();
+                self.release_foreground();
             }
             _ => {}
         }
     }
 
-    fn release_all(&mut self) {
+    fn release_foreground(&mut self) {
         let remaining = self.active_ids.len().saturating_add(self.unnamed_active);
         self.active_ids.clear();
         self.unnamed_active = 0;
@@ -236,7 +252,8 @@ impl SourceWriteTracker {
 
 impl Drop for SourceWriteTracker {
     fn drop(&mut self) {
-        self.release_all();
+        self.release_foreground();
+        self.background_bash(false);
     }
 }
 
@@ -279,6 +296,23 @@ pub(crate) fn wait_for_source_writers_with_budget(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn background_bash_holds_writer_across_settlement_and_releases_on_exit_or_drop() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        let idle = || wait_for_source_writers_idle(repo, Duration::from_millis(5)).unwrap();
+        let mut tracker = SourceWriteTracker::new(repo, Some("direct-run"));
+        tracker.background_bash(true);
+        tracker.background_bash(true);
+        tracker.observe_event(&json!({"type":"agent_settled"}));
+        assert!(!idle());
+        tracker.background_bash(false);
+        assert!(idle());
+        tracker.background_bash(true);
+        drop(tracker);
+        assert!(idle());
+    }
 
     #[test]
     fn waits_for_other_runs_mutating_tool_and_wakes_on_end() {

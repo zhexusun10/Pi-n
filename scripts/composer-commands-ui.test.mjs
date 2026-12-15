@@ -441,6 +441,57 @@ test("web search login completes from a slash query or partial extension argumen
   } finally { await page.close(); }
 });
 
+test('background Bash commands never fall back to another job registry while working', async () => {
+  const page = await browser.newPage();
+  try {
+    let connected = false;
+    const commands = [{ name: 'bg', source: 'extension', description: 'Background jobs' }];
+    const executions = [];
+    let notices = [];
+    await page.route('**/api/*', async route => {
+      const request = route.request();
+      const body = request.postDataJSON();
+      const active = request.url().endsWith('/composer_command');
+      let result = [];
+      if (active || request.url().endsWith('/extension_command')) {
+        if (body.operation === 'catalog') result = active && !connected ? null : { instance: active ? 'original' : 'temporary', commands };
+        if (body.operation === 'execute') {
+          executions.push([body.instance, body.text]);
+          notices = [{ type: 'extension_ui_request', method: 'notify', message: 'job-list' }];
+        }
+        if (body.operation === 'poll') { result = notices; notices = []; }
+      }
+      await route.fulfill({ json: { result } });
+    });
+    const base = `http://127.0.0.1:${server.httpServer.address().port}/__commands?run=1&node=a&working`;
+    await page.goto(base);
+    const composer = page.locator('textarea').first();
+    await composer.fill('/bg on');
+    await composer.press('Escape');
+    await composer.press('Enter');
+    await expect(page.locator('.prompt-command-popover[role="alert"]')).toContainText('Direct');
+    assert.deepEqual(JSON.parse(await page.locator('output').textContent()).calls, []);
+    assert.deepEqual(executions, []);
+    await page.goto(`${base}&conversationModel`);
+    await composer.fill('/bg');
+    await composer.press('Escape');
+    await composer.press('Enter');
+    await expect(page.locator('.prompt-command-popover[role="alert"]')).toBeVisible();
+    assert.deepEqual(executions, []);
+    connected = true;
+    await composer.press('Enter');
+    await expect(page.locator('.prompt-command-popover[role="status"]')).toContainText('job-list');
+    assert.deepEqual(executions, [['original', '/bg']]);
+    commands.length = 0; // Disabled or unloaded while the Run is still active.
+    await composer.fill('/bg stop 1234567890abcdef');
+    await composer.press('Escape');
+    await composer.press('Enter');
+    await expect(page.locator('.prompt-command-popover[role="alert"]')).toBeVisible();
+    assert.deepEqual(executions, [['original', '/bg']]);
+    assert.deepEqual(JSON.parse(await page.locator('output').textContent()).calls, []);
+  } finally { await page.close(); }
+});
+
 test("standalone extension commands work before a conversation and follow the selected project", { timeout: 30_000 }, async () => {
   for (const suffix of ["", "?run=1"]) {
     const page = await browser.newPage();

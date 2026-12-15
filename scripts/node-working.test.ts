@@ -6,6 +6,78 @@ import { runHasActiveExecutions, runHasLiveWork } from "../src/lib/runPhase.ts";
 import { mergeSummaryIndicators } from "../src/services/runIndicators.ts";
 import { RunSnapshotStore } from "../src/services/runSnapshotStore.ts";
 import { emptySnapshot } from "../src/types.ts";
+import { backgroundBashStatusText } from "../src/components/views/workbench/workbenchLabels.ts";
+
+test('background Bash waiting labels are scoped to the execution or Planner', () => {
+  const activity = [{ kind: 'bash_wait', nodes: ['first', 'second'] }];
+  assert.match(backgroundBashStatusText(activity, { id: 'second' })!, /\/bg/);
+  assert.equal(backgroundBashStatusText(activity, { id: 'retry' }), undefined);
+  assert.equal(backgroundBashStatusText(activity, 'planner'), undefined);
+  activity.push({ kind: 'planner_bash_wait', nodes: [] });
+  assert.match(backgroundBashStatusText(activity, 'planner')!, /\/bg/);
+  assert.equal(backgroundBashStatusText(activity, undefined), undefined);
+});
+
+test('background Bash wait does not stop polling, announce completion or hide concurrent work', () => {
+  const store = new RunSnapshotStore(emptySnapshot);
+  const runId = 'planner';
+  const activity = [{ kind: 'planner_bash_wait', nodes: [] }];
+  const indicator = () => store.indicators.get()[runId];
+  const snapshot = { ...emptySnapshot, runId, phase: 'planning' };
+  store.indicators.beginLocalWork('draft', runId);
+  store.finishPoll(store.beginPoll(runId)!, { version: '1', snapshot, activity });
+  assert.equal(indicator().waitingForBash, true);
+  assert.equal(indicator().working, true);
+  assert.equal(indicator().completion, undefined);
+  const concurrent = { ...snapshot, activityFacts: { plannerRunning: true, nodeRunning: true, executionRunning: true,
+    mergerRunning: false, resultRunning: false, publishing: false } };
+  store.finishPoll(store.beginPoll(runId)!, { version: '2', snapshot: concurrent, activity });
+  assert.equal(indicator().waitingForBash, false);
+  store.finishPoll(store.beginPoll(runId)!, { version: '3', snapshot, activity });
+  assert.equal(indicator().waitingForBash, true);
+  store.finishPoll(store.beginPoll(runId)!, { version: '3', snapshot: null, activity: [] });
+  assert.equal(indicator().waitingForBash, false);
+  assert.equal(indicator().working, true);
+  assert.equal(indicator().completion, undefined);
+});
+
+test('a background Bash activity push during a read cannot be acknowledged by a later matching version', () => {
+  const store = new RunSnapshotStore(emptySnapshot);
+  const runId = 'direct';
+  const ticket = store.beginPoll(runId)!;
+  store.push(runId, ''); // The wait began after the server read the activity board.
+  store.push(runId, 'v1');
+  store.finishPoll(ticket, { version: 'v1', snapshot: { ...emptySnapshot, runId, phase: 'planning' }, activity: [] });
+  assert.ok(store.status(runId).pending, 'activity still needs an authoritative read');
+  const next = store.beginPoll(runId)!;
+  store.push(runId, 'v2');
+  store.finishPoll(next, { version: 'v2', snapshot: null, activity: [{ kind: 'planner_bash_wait', nodes: [] }] });
+  assert.equal(store.status(runId).pending, null, 'a subsequent matching read needs no extra retry');
+  assert.equal(store.indicators.get()[runId].waitingForBash, true);
+});
+
+test('background Bash activity survives snapshot eviction but not a replacement execution', () => {
+  const store = new RunSnapshotStore(emptySnapshot);
+  const runId = 'direct';
+  const snapshot = (id: string) => ({ ...emptySnapshot, runId, phase: 'running', planType: 'serial',
+    executions: [{ id, node: 'direct', status: 'running', output: '' }] } as typeof emptySnapshot);
+  const activity = [{ kind: 'bash_wait', nodes: ['first'] }];
+  const waiting = () => store.indicators.get()[runId].waitingForBash;
+  store.finishPoll(store.beginPoll(runId)!, { version: '1', snapshot: snapshot('first'), activity: [] });
+  for (let i = 0; i < 70; i++) store.commit({ ...emptySnapshot, runId: `other-${i}` });
+  assert.equal(store.latest(runId), undefined);
+  store.finishPoll(store.beginPoll(runId)!, { version: '1', snapshot: null, activity });
+  assert.equal(waiting(), true);
+  store.finishPoll(store.beginPoll(runId)!, { version: '1', snapshot: null, activity: [] });
+  assert.equal(waiting(), false);
+  store.finishPoll(store.beginPoll(runId)!, { version: '2', snapshot: snapshot('second'), activity });
+  assert.equal(waiting(), false);
+  store.finishPoll(store.beginPoll(runId)!, { version: '2', snapshot: null, activity: [{ kind: 'bash_wait', nodes: ['second'] }] });
+  assert.equal(waiting(), true);
+  store.suspend(runId);
+  store.seedSummaries([{ runId, phase: 'planning', title: 'new', repository: '/repo', plannerRunning: true }], store.capture());
+  assert.ok(!waiting(), 'a new Planner must not inherit the previous execution’s wait');
+});
 
 test("sidebar and snapshot agree on a Planner revision without a graph phase change", () => {
   for (const phase of ["completed", "paused", "awaiting_approval"]) {

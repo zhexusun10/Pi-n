@@ -13,9 +13,8 @@ import type { PlannerStreamState } from "../../../services/plannerStream";
 import { PromptBox, type PromptBoxSubmitOptions } from "../../ui/chatgpt-prompt-input";
 import { MarkdownRenderer } from "../../MarkdownRenderer";
 import { ConversationBranches } from "../../ReplyActions";
-import { EditableUserBubble, StreamingAssistantBubble } from "../ChatBubbles";
-import { ThinkingCard } from "../../ThinkingCard";
-import { ActivitySummaryRow, type CardsTransitionPhase } from "../../ActivitySummaryRow";
+import { EditableUserBubble } from "../ChatBubbles";
+import type { CardsTransitionPhase } from "../../ActivitySummaryRow";
 import { ExecutionTimeTookText, formatSessionStartTime } from "../../ExecutionTimeTook";
 import { SessionTokenUsage } from "../../SessionTokenUsage";
 import { AmbientHookArtifacts } from "../../ambient-hook/AmbientHookArtifacts";
@@ -31,7 +30,7 @@ import type { SteersForExecution } from "../../../features/workbench/selectors/t
 import { WorkspaceDetailsPanel } from "./WorkspaceDetailsPanel";
 import { PlannerSessionDetails } from "./PlannerSessionDetails";
 import { ExecutionOverview } from "./ExecutionOverview";
-import { nodeCompletionStatusText, plannerSteerLabel } from "./workbenchLabels";
+import { backgroundBashStatusText, nodeCompletionStatusText, plannerSteerLabel } from "./workbenchLabels";
 
 export interface MainConversationViewProps {
   state: Snapshot;
@@ -299,6 +298,19 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
   const openingTime = inherited?.opening_timestamp ?? firstEvent?.planning?.createdAt ??
     (firstEvent && ["planning_started", "created", "routed"].includes(firstEvent.type)
       ? firstEvent.timestamp : plannerTurnHistory[0]?.createdAt);
+  // Legacy planner updates without structured rows use the same reveal order.
+  let plannerRows = displayedLivePlannerItems;
+  if (renderLivePlanner && !livePlannerItems.length) {
+    plannerRows = [];
+    if (plannerStream.plannerThinking) plannerRows.push({
+      id: "live_planner_thinking", type: "thinking", role: "assistant", content: plannerStream.plannerThinking,
+      status: isPlanning && plannerStream.plannerThinkingActive ? "running" : "success",
+    });
+    if (plannerStream.plannerText) plannerRows.push({
+      id: "live_planner_text", type: "text", role: "assistant", content: plannerStream.plannerText,
+      status: isPlanning ? "running" : "success",
+    });
+  }
   const latestSerialTurn = serialTurns.at(-1);
   const latestFollowUp = latestSerialTurn && !latestSerialTurn.isInitial && latestSerialTurn.userMessage.delivery !== "steered"
     ? latestSerialTurn : undefined;
@@ -418,7 +430,8 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
               workingInPlace={Boolean(latestFollowUp)}
               holdWorkingForReply={holdWorkingForReply}
               compacting={isMainViewWorking && !!serialExecution?.id && !!compactingAttempts[serialExecution.id]}
-              workingLabel={nodeCompletionStatusText(activity, serialNode?.id) ?? publicationWorkingLabel}
+              workingLabel={backgroundBashStatusText(activity, serialExecution)
+                ?? nodeCompletionStatusText(activity, serialNode?.id) ?? publicationWorkingLabel}
               summaryAction={footerSummaryActions}
               scrollContainerRef={chatScrollRef}
               onBeforeToggle={handleWorkspaceDetailsBeforeToggle}
@@ -534,66 +547,14 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
             ))}
 
             {/* Planner 顺序流式记录：严格按实际发生时序呈现用户追加消息、工具调用、思维链与输出文字 */}
-            {renderLivePlanner && livePlannerItems.length > 0 ? (
-              <PlannerTranscript items={displayedLivePlannerItems} isPlanning={isPlanning} locked={locked}
+            {renderLivePlanner && plannerRows.length > 0 && (
+              <PlannerTranscript items={plannerRows} isPlanning={isPlanning} locked={locked}
                 cardsCollapsed={effectiveCardsCollapsed}
                 cardsTransition={cardsTransition}
                 editingMessage={editingMessage} draft={editPrefillText ?? ""}
                 onDraftChange={onEditPrefillTextChange ?? (() => { })} onEditMessage={onEditMessage}
                 onCancelEdit={onCancelEditMessage} onEditSubmit={onEditMessageSubmit}
                 onSendMessage={onSendMessage} onUserResize={handleExpandableContentChange} />
-            ) : (
-              renderLivePlanner && (plannerStream.plannerThinking || plannerStream.plannerText) && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {plannerStream.plannerThinking && (
-                    effectiveCardsCollapsed ? (
-                      <ActivitySummaryRow
-                        item={{
-                          id: "summary_live_planner_thinking",
-                          type: "activity_summary",
-                          role: "assistant",
-                          status: isPlanning && plannerStream.plannerThinkingActive ? "running" : "success",
-                          summaryOpen: isPlanning,
-                          summaryItems: [{
-                            id: "live_planner_thinking",
-                            type: "thinking",
-                            role: "assistant",
-                            content: plannerStream.plannerThinking,
-                            status: isPlanning && plannerStream.plannerThinkingActive ? "running" : "success",
-                          }],
-                        }}
-                        transitionPhase={cardsTransition}
-                        defaultThinkingExpanded={true}
-                        onExpandedChange={handleExpandableContentChange}
-                        onChildResize={handleExpandableContentChange}
-                      />
-                    ) : (
-                      <ThinkingCard
-                        item={{
-                          id: "live_planner_thinking",
-                          type: "thinking",
-                          role: "assistant",
-                          content: plannerStream.plannerThinking,
-                          status: isPlanning && plannerStream.plannerThinkingActive ? "running" : "success",
-                        }}
-                        isStreaming={isPlanning && plannerStream.plannerThinkingActive}
-                        title="Chain of Thought"
-                        defaultExpanded={true}
-                        autoExpandWhileStreaming={true}
-                        animateAppear={false}
-                        onExpandedChange={handleExpandableContentChange}
-                      />
-                    )
-                  )}
-                  {plannerStream.plannerText && (
-                    <div className="chat-message-row assistant">
-                      <div className="chat-bubble-assistant chat-message-assistant">
-                        <StreamingAssistantBubble content={plannerStream.plannerText} isStreaming={isPlanning} />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )
             )}
             {pendingPlannerSteers.length > 0 && (
               <div className="planner-steer-list" aria-label={t("Planner 待处理消息")} aria-live="polite">
@@ -626,7 +587,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
             showWorking={isMainViewWorking}
             workingInPlace={plannerStream.isContinuation && plannerStream.runId === state.runId}
             compacting={isMainViewCompacting}
-            workingLabel={publicationWorkingLabel}
+            workingLabel={backgroundBashStatusText(activity, 'planner') ?? publicationWorkingLabel}
             summaryAction={footerSummaryActions}
             scrollContainerRef={chatScrollRef}
             onBeforeToggle={handleWorkspaceDetailsBeforeToggle}

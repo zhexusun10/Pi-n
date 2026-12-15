@@ -2,6 +2,8 @@ use super::{argument, ApiError, ApiResult, Service};
 use crate::model::Snapshot;
 use std::{
     collections::BTreeSet,
+    fs,
+    io::Read,
     path::{Path, PathBuf},
     sync::Arc,
     thread,
@@ -144,6 +146,118 @@ pub(super) fn resolve_open_file_target(roots: &[PathBuf], path: &str) -> ApiResu
         }
     }
     Err(ApiError::missing("文件已不在当前 Run 的工作区或仓库中。"))
+}
+
+/// Markdown belongs to a particular execution, or to the Planner. Never use
+/// the active conversation as a default for a stale or unscoped preview.
+pub(super) fn preview_roots(
+    service: &Arc<Service>,
+    body: &serde_json::Value,
+) -> ApiResult<Vec<PathBuf>> {
+    let run_id: String = argument(body, "runId")?;
+    let execution_id: Option<String> = argument(body, "executionId")?;
+    let context = {
+        let runtime = service.runtime.lock()?;
+        if run_id.is_empty() || runtime.state.run_id != run_id {
+            return Err(ApiError::conflict("Run does not match service"));
+        }
+        open_file_context(&runtime.state)
+    };
+    let scope = execution_id.map(|id| vec![id]);
+    open_file_roots(&context, scope.as_deref(), &["planner".into()])
+}
+
+pub(super) fn open_regular_file_limited(
+    target: &Path,
+    max_bytes: u64,
+    limit_error: &str,
+) -> Result<fs::File, String> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(target).map_err(|error| error.to_string())?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("Workspace path must be a regular file".into());
+    }
+    if metadata.len() > max_bytes {
+        return Err(limit_error.into());
+    }
+    Ok(file)
+}
+
+fn preview_target(roots: &[PathBuf], raw: &str) -> ApiResult<(String, PathBuf)> {
+    use crate::file_changes::file_diff::validate_relative_diff_path;
+    // An absolute Markdown destination is only a spelling of a path inside
+    // this Run. Strip a trusted prefix, never canonicalize a supplied child.
+    let path = Path::new(raw);
+    let relative = if path.is_absolute() {
+        roots
+            .iter()
+            .filter_map(|root| {
+                path.strip_prefix(root)
+                    .ok()
+                    .or_else(|| path.strip_prefix(root.canonicalize().ok()?).ok())
+            })
+            .min_by_key(|rel| rel.as_os_str().len())
+            .ok_or("文件已不在当前 Run 的工作区或仓库中。")?
+    } else {
+        path.strip_prefix(".").unwrap_or(path)
+    };
+    let mut name = validate_relative_diff_path(relative.to_str().ok_or("Invalid workspace path")?)?;
+    if name.contains(':') || name.chars().any(char::is_control) {
+        return Err("Invalid workspace path".into());
+    }
+    let target = match resolve_open_file_target(roots, &name) {
+        Ok(target) => target,
+        Err(missing) if raw == name && !name.contains('/') => {
+            // Bare names in prose are useful only when unambiguous. Reuse the
+            // project file picker, but never trust its results as read targets.
+            let Some(root) = roots.iter().find(|root| root.is_dir()) else {
+                return Err(missing);
+            };
+            let mut matches = super::collect_files_from_dir(root)
+                .into_iter()
+                .filter(|entry| entry.rsplit('/').next() == Some(raw));
+            let Some(found) = matches.next() else {
+                return Err(missing);
+            };
+            if matches.next().is_some() {
+                return Err("工作区中有多个同名文件，请使用完整路径。".into());
+            }
+            name = validate_relative_diff_path(&found)?;
+            resolve_open_file_target(std::slice::from_ref(root), &name)?
+        }
+        Err(error) => return Err(error),
+    };
+    Ok((name, target))
+}
+
+pub(super) fn get_workspace_file_preview(
+    body: &serde_json::Value,
+    service: &Arc<Service>,
+) -> ApiResult<serde_json::Value> {
+    const MAX_BYTES: u64 = 2 * 1024 * 1024;
+    const TOO_LARGE: &str = "文件太大，无法预览。";
+    let raw: String = argument(body, "path")?;
+    let roots = preview_roots(service, body)?;
+    let (path, target) = preview_target(&roots, &raw)?;
+    let file = open_regular_file_limited(&target, MAX_BYTES, TOO_LARGE)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_BYTES || bytes.iter().filter(|&&b| b == b'\n').count() > 50_000 {
+        return Err(TOO_LARGE.into());
+    }
+    let content = std::str::from_utf8(&bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'));
+    Ok(serde_json::json!({ "path": path, "content": content }))
 }
 
 fn open_path_with_system(path: &Path) -> Result<(), String> {

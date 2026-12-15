@@ -60,6 +60,7 @@ export const COMMAND_POLICIES = {
   "get_planning_output": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},
   "get_planning_snapshot": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},
   "get_resident_processes": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},
+  "get_workspace_file_preview": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},
   "get_workspace_image": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},
   "history": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},
   "host_preflight": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},

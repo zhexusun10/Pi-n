@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { sanitizeHtml, StreamingMarkdownCache, visibleAssistantText } from "../src/services/streamingMarkdown.ts";
+import { fileReference, proseFileReferences } from "../src/services/markdownFileReferences.ts";
 
 // Run before any other view can initialize Marked's shared lexer.
 test("the first assistant delta renders bold without warming up another Markdown view", () => {
@@ -18,8 +19,11 @@ test("the first assistant delta renders bold without warming up another Markdown
 
 test("Assistant completion markers stay hidden during streaming and replay, except in examples", () => {
   const marker = "<promise>task_complete</promise>";
-  for (let n = 1; n <= marker.length; n++) {
-    assert.equal(visibleAssistantText(`Done\n\n${marker.slice(0, n)}`, true), "Done");
+  for (const signal of [marker, "<ACCEPT>", "<FEEDBACK>"]) {
+    for (let n = 1; n <= signal.length; n++) {
+      assert.equal(visibleAssistantText(`Done\n\n${signal.slice(0, n)}`, true), "Done");
+    }
+    assert.equal(visibleAssistantText(`Example: ${signal}`), `Example: ${signal}`);
   }
   assert.equal(visibleAssistantText(`Done\r\n  ${marker}\n`), "Done");
   assert.equal(visibleAssistantText(`Done\r${marker}`), "Done");
@@ -202,6 +206,30 @@ test("Markdown links open outside the app and cannot be retargeted by model HTML
   assert.match(output, /local\(\/workspace\/file\.md\)/);
   assert.equal(sanitizeHtml('<a href="https://example.com" target="_self" rel="opener">x</a>'),
     '<a href="https://example.com" target="_blank" rel="noopener noreferrer">x</a>');
+});
+
+test("assistant file previews retain inert targets, including streamed table rows, but not arbitrary hrefs", () => {
+  const cache = new StreamingMarkdownCache(true, true);
+  const table = "| File |\n|---|\n| [main](src/main.rs#L7) |\n";
+  cache.render(table, true);
+  const source = table + "| [`guide.md`](docs/%E4%B8%AD%E6%96%87%20guide.md:42) |";
+  const live = cache.render(source, true);
+  assert.equal(cache.stats.tailUpdates, 1);
+  assert.equal(live, cache.render(source, false));
+  assert.match(live, /data-file-ref="src\/main.rs#L7"/);
+  assert.match(live, /data-file-ref="docs\/%E4%B8%AD%E6%96%87%20guide.md:42"/);
+  assert.doesNotMatch(live, /href=/);
+  assert.equal(sanitizeHtml('<span data-file-ref="secret.ts">forged</span>'), '<span>forged</span>');
+  for (const target of ["//server/x.ts", "file://server/x.ts", "javascript:foo.ts", "..%2Fx.ts", "src/.git/config.ts",
+    "src/.pi-n/state.json", "src/app.ts#L0", "a%00b.ts", "https://example.org/a.ts", "shot.png"]) {
+    assert.doesNotMatch(cache.render(`[link](${target})`, false), /<span data-file-ref=/, target);
+  }
+  assert.deepEqual(fileReference("file:///C:/work/src/app.ts#L538C1-L541", true), { path: "C:/work/src/app.ts", line: 538 });
+  assert.deepEqual(fileReference("docs/%E4%B8%AD%E6%96%87%20guide.md:42:3", true), { path: "docs/中文 guide.md", line: 42 });
+  const text = "参考：src/foo.rs:7、App.tsx (line 538)，见 README.md。Node.js v1.2.3 https://a.test/b.ts ../foo.ts";
+  assert.deepEqual([...proseFileReferences(text)].map(match => match.reference), [
+    { path: "src/foo.rs", line: 7 }, { path: "App.tsx", line: 538 }, { path: "README.md" },
+  ]);
 });
 
 test("Workspace paths degrade to readable text and raw-HTML paths stay inert", () => {

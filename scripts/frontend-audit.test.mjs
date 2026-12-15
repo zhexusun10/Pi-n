@@ -767,10 +767,11 @@ for (const coalesced of [false, true]) {
       await page.locator(".markdown-content:not(.streaming) p").filter({ hasText: text }).waitFor();
       const frames = await page.evaluate(() => window.audit.revealFrames);
       const duration = frames.at(-1).time - frames[0].time;
-      assert.ok(duration > 1300 && duration < 6000, `expected a steady reveal, got ${duration} ms`);
+      assert.ok(duration > 900 && duration < 6000, `expected a steady reveal, got ${duration} ms`);
       for (const [i, frame] of frames.entries()) {
         const added = frame.length - (frames[i - 1]?.length ?? 0);
-        assert.ok(added > 0 && added <= 4, `burst of ${added} characters at commit ${i}`);
+        assert.ok(added >= 3 && added <= 10, `expected a phrase, got ${added} characters at commit ${i}`);
+        if (i) assert.ok(frame.time - frames[i - 1].time > 65, `accelerated reveal: ${JSON.stringify(frames)}`);
       }
       assert.deepEqual(errors, []);
     } finally { await context.close(); }

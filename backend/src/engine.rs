@@ -1795,6 +1795,9 @@ fn run_turn(
     let mut exited_at = None;
     let mut timed_out = false;
     let mut turn = host::TurnState::default();
+    let allow_background = rpc_agent && (request.role == PiRole::Planner
+        || (request.role == PiRole::NodeAgent && request_agent_kind(request) == Some("serial")));
+    let mut background = host::BackgroundBash::default();
     let mut allow_lru = false;
     let mut first_delta = None;
     let mut first_output_ms = None;
@@ -1815,8 +1818,10 @@ fn run_turn(
             }
         }
         output_buffer.flush_due(&mut *on_output)?;
-        // Planners and nodes need a brief steer handoff window after settling.
-        if rpc_agent && turn.can_release(context_stats.waiting())
+        background.show_wait(request, turn.settled() && agent_error.is_none());
+        if rpc_agent
+            && !background.holds_rpc(agent_error.is_some())
+            && turn.can_release(context_stats.waiting())
             && host::release_if_idle(rpc_guard, channels)
         {
             break;
@@ -1872,6 +1877,24 @@ fn run_turn(
                     }
                 }
                 if let Some(current) = event.as_ref() {
+                    if current["type"] == "pi_n_bash_jobs" {
+                        // A worker must never acquire a background lease, even
+                        // if an older session or extension emits a stale frame.
+                        if allow_background {
+                            background.update(current);
+                            if current["failed"] == true {
+                                agent_error = Some("Pi could not deliver the background Bash result".into());
+                            }
+                            if let Some(tracker) = source_write_tracker.as_mut() {
+                                tracker.background_bash(background.active);
+                            }
+                            if turn.settled() {
+                                // Restart the handoff window, including for /bg stop.
+                                turn.settle();
+                            }
+                        }
+                        continue;
+                    }
                     if current["type"] == "pi_n_trace" {
                         if let (Some(clock), Some(phase)) = (&mut timing, current["phase"].as_str()) {
                             clock.provider(phase);
@@ -1896,7 +1919,15 @@ fn run_turn(
                         tracker.observe_event(event);
                     }
                     match event["type"].as_str().unwrap_or_default() {
-                        "agent_start" | "turn_start" if rpc_agent => turn = host::TurnState::Running,
+                        "agent_start" if rpc_agent => {
+                            if background.waking {
+                                // A crash during the new turn must not succeed
+                                // with the answer that preceded the wake-up.
+                                final_text.clear();
+                            }
+                            turn = host::TurnState::Running;
+                        }
+                        "turn_start" if rpc_agent => turn = host::TurnState::Running,
                         "agent_settled" if rpc_agent => {
                             // The last settled turn can veto eviction for an in-process service.
                             // A missing hint is not permission to drop the agent.
@@ -2126,6 +2157,10 @@ fn run_turn(
     if let Some(clock) = timing {
         let first_text_delta = clock.first_text_ms;
         eprintln!("[Pi^n] [Turn] role={} first_model_delta_ms={first_delta:?} first_text_delta_ms={first_text_delta:?} pipe_peak_bytes={} pid={} stage={}", request.role.name(), channels.receiver.peak_bytes(), child.id(), binding.stage);
+    }
+    if !timed_out && agent_error.is_none() && background.holds_rpc(false) {
+        // An earlier successful answer must not mask a lost job or wake-up.
+        agent_error = Some("Pi exited before background Bash work finished".into());
     }
     Ok(TurnOutcome {
         final_text,

@@ -7,12 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Click a workspace file name in an assistant reply to preview its contents in the File changes sidebar, even if the file hasn't changed. References with line numbers open at the highlighted line.
+
 ### Fixed
 
+- Returning to a conversation shows replies completed in the background immediately. Foreground replies keep their usual typing pace.
+- Execution and Planner transcripts resume from their last byte after temporary read failures. If the Planner stream stops sending heartbeats, the app checks the original operation and follows its saved output without submitting the task again.
 - Scrolling up through long conversations no longer repeatedly repositions the history in a single frame as older short messages load.
 - Streaming no longer scrolls selected text or focused Markdown controls out of view. Growing web links and code copy buttons keep keyboard focus as the reply updates.
-- Streamed replies appear at a steadier pace and catch up after completion without leaving minutes of text queued. Previously loaded messages still appear immediately.
-- Assistant replies show HTML tags as text without turning their attributes into links. Streaming, replay, and copying hide the standalone trailing `/goal` completion marker but preserve it in code examples, including nested lists.
+- Replies wait for expanded reasoning cards to finish displaying their text. New text fades in at a steady rhythm, grouping long bursts into phrases or paragraphs instead of speeding up character by character. Collapsed cards and previously loaded messages do not delay replies.
+- Assistant replies show HTML tags as text without turning their attributes into links. Streaming, replay, and copying hide standalone trailing `/goal` completion and feedback markers but preserve them in code examples, including nested lists.
 - Sidebar scrollbars keep their rounded ends. In main and node conversations, hovering anywhere along the full height of the conversation’s right edge reveals the scrollbar without a click, even over the header or composer.
 - Workspace and conversation scrollbars now appear without a click near the sidebar’s right edge and hide when the pointer moves away. The resize handle leaves more room to scroll.
 - Failed dialog and graph downloads now offer a local retry without blanking the app or discarding the current composer. Escape can dismiss a loading dialog without closing Settings.
@@ -36,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Updated `pi-simple-timeout` to 0.3.0. Direct and Planner can run background Bash jobs that wake the agent on completion, including when results arrive during compaction. The sidebar pulse pauses while only background jobs remain and resumes when the agent wakes. `/bg on` and `/bg off` set the default for new sessions. Unavailable `/bg` commands show an error instead of being sent to the model. Node and Merger always use foreground Bash. All roles respect saved `/timeout` settings and default to 120 seconds.
 - Conversation text now fades over the bottom 20px of the workbench on all platforms while scrolling behind the floating composer.
 - The interface now uses the system font on macOS instead of Helvetica Neue. The composer model name matches the menu size: 13px by default and 12.5px in compact mode.
 - Streaming tables keep column widths steady. Growing tables and code blocks update their last rows or lines without rebuilding the whole block, and the typing pace adapts to rendering cost.

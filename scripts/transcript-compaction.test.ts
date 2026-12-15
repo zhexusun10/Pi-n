@@ -84,6 +84,9 @@ test('turn timing survives Direct settlement and live Planner, ignores replay an
     assert.equal(info.mock.callCount(), 1);
     const report = JSON.stringify(info.mock.calls[0].arguments);
     assert.match(report, /paintEstimateMs/);
+    const metrics = info.mock.calls[0].arguments[1];
+    assert.ok(metrics.textToDomMs >= 0 && metrics.textToPaintMs >= 0);
+    assert.equal(metrics.textToPaint.p95, metrics.textToPaintMs);
     assert.doesNotMatch(report, /private/);
   } finally {
     Reflect.deleteProperty(globalThis, 'document');

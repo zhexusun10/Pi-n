@@ -4,7 +4,8 @@ import { observeElementResize } from "../services/sharedResizeObserver";
 import { copyTextToClipboard } from "../services/externalLink";
 import { segmentMarkdownImageStacks } from "../services/markdownImageStack";
 import { t } from "../i18n";
-import { useWorkspaceImages } from "./WorkspaceImages";
+import { useWorkspaceFileScope, useWorkspaceImages } from "./WorkspaceImages";
+import { decorateFileLinks, FilePreviewContext } from "./markdownFileLinks";
 import { MarkdownImageStack } from "./MarkdownImageStack";
 import { decorateStatusIcons } from "./markdownStatusIcons";
 import { ImagePreviewModal, type PreviewImageItem } from "./modals/ImagePreviewModal";
@@ -103,20 +104,29 @@ function prepareReadingLayout(fragment: DocumentFragment): void {
 
 // Paint the incoming characters without wrapping text in spans (which would
 // change line breaks, selection offsets and the next DOM comparison).
-const streamShades = ["pi-stream-new", "pi-stream-mid", "pi-stream-end"];
+const streamShades = ["pi-stream-new", "pi-stream-early", "pi-stream-mid", "pi-stream-late", "pi-stream-end", "pi-stream-soft"];
+export const STREAM_FADE_MS = 180;
 let reducedMotion: MediaQueryList | undefined;
-function revealText(node: Text, start: number, end: number): void {
-  if (end - start > 80 || !CSS.highlights || typeof Highlight === "undefined" || typeof StaticRange === "undefined") return;
+function revealText(node: Node, start: number, end: number): void {
+  if (end <= start || !CSS.highlights || typeof Highlight === "undefined" || typeof StaticRange === "undefined") return;
   reducedMotion ??= window.matchMedia("(prefers-reduced-motion: reduce)");
   if (reducedMotion.matches) return;
   const range = new StaticRange({ startContainer: node, startOffset: start, endContainer: node, endOffset: end });
+  const started = performance.now();
   function paint(index: number) {
     if (index) CSS.highlights.get(streamShades[index - 1])?.delete(range);
     if (index === streamShades.length || !node.isConnected) return;
     const name = streamShades[index];
-    if (!CSS.highlights.has(name)) CSS.highlights.set(name, new Highlight());
+    if (!CSS.highlights.has(name)) {
+      const shade = new Highlight();
+      // A paragraph can receive another suffix before its own fade ends.
+      // The newer range must win wherever the two overlap.
+      shade.priority = streamShades.length - index;
+      CSS.highlights.set(name, shade);
+    }
     CSS.highlights.get(name)!.add(range);
-    setTimeout(() => paint(index + 1), 32);
+    const next = started + (index + 1) * STREAM_FADE_MS / streamShades.length;
+    setTimeout(() => paint(index + 1), Math.max(0, next - performance.now()));
   }
   paint(0);
 }
@@ -186,8 +196,9 @@ function patchMarkdownNode(current: Node, next: Node, streaming: boolean): boole
   return true;
 }
 
-function commitMarkdownTail(container: HTMLElement, keep: number, fragment: DocumentFragment, generated = false): void {
+function commitMarkdownTail(container: HTMLElement, keep: number, fragment: DocumentFragment, generated = false, reveal = false): void {
   prepareReadingLayout(fragment);
+  const oldCount = container.childNodes.length;
   // Raw HTML can span blocks. Only reuse its viewport, not arbitrary subtrees.
   const current = container.childNodes[keep];
   const next = fragment.firstChild;
@@ -197,13 +208,15 @@ function commitMarkdownTail(container: HTMLElement, keep: number, fragment: Docu
     current.replaceChildren(...next.childNodes);
     next.remove();
     keep++;
-  } else if (generated && current && next && patchMarkdownNode(current, next,
-    container.parentElement?.classList.contains("streaming") ?? false)) {
+  } else if (generated && current && next && patchMarkdownNode(current, next, reveal)) {
     next.remove();
     keep++;
   }
   while (container.childNodes.length > keep) container.removeChild(container.lastChild!);
   container.appendChild(fragment);
+  // One range for a whole batch of new blocks, even for a large backfill.
+  // Never re-shade an existing paragraph when its Markdown structure changes.
+  if (reveal) revealText(container, oldCount, container.childNodes.length);
 }
 
 function syncMarkdownDom(container: HTMLElement, html: string, prevKeys: string[]): string[] {
@@ -231,7 +244,7 @@ type DomSyncState =
 // Both strings are decorated, sanitized parser output. Avoid creating and
 // decorating a detached copy of hundreds of rows or a whole code listing for
 // each keystroke. Structural edits fall back to ordinary block reconciliation.
-function patchLiveTail(current: ChildNode | undefined, before: string, after: string, streaming: boolean): boolean {
+function patchLiveTail(current: ChildNode | undefined, before: string, after: string, streaming: boolean, fileLinks: boolean): boolean {
   if (!(current instanceof HTMLElement)) return false;
   if (current.classList.contains("markdown-table-scroll")) {
     const body = current.querySelector("tbody");
@@ -243,6 +256,7 @@ function patchLiveTail(current: ChildNode | undefined, before: string, after: st
     const template = document.createElement("template");
     template.innerHTML = after.slice(start, end);
     const fragment = template.content;
+    if (fileLinks) decorateFileLinks(fragment);
     prepareReadingLayout(fragment);
     const first = fragment.firstElementChild;
     if (!first || !patchMarkdownNode(last, first, streaming)) return false;
@@ -272,6 +286,8 @@ function syncMarkdownBlocks(
   container: HTMLElement,
   nextBlocks: string[],
   prev: DomSyncState,
+  reveal: boolean,
+  fileLinks: boolean,
 ): DomSyncState {
   const prevBlocks = prev.mode === "blocks" ? prev.blocks : [];
   const prevCounts = prev.mode === "blocks" ? prev.counts : [];
@@ -286,8 +302,7 @@ function syncMarkdownBlocks(
     prefix = 0;
     keepNodes = 0;
   }
-  if (prefix < maxPrefix && patchLiveTail(container.childNodes[keepNodes], prevBlocks[prefix], nextBlocks[prefix],
-      container.parentElement?.classList.contains("streaming") ?? false)) {
+  if (prefix < maxPrefix && patchLiveTail(container.childNodes[keepNodes], prevBlocks[prefix], nextBlocks[prefix], reveal, fileLinks)) {
     keepNodes += prevCounts[prefix++];
     if (prefix === nextBlocks.length && prefix === prevBlocks.length) {
       return { mode: "blocks", blocks: nextBlocks, counts: prevCounts };
@@ -303,7 +318,8 @@ function syncMarkdownBlocks(
       fragment.appendChild(template.content);
     }
   }
-  commitMarkdownTail(container, keepNodes, fragment, prev.mode === "blocks");
+  if (fileLinks) decorateFileLinks(fragment);
+  commitMarkdownTail(container, keepNodes, fragment, prev.mode === "blocks", reveal);
   return { mode: "blocks", blocks: nextBlocks, counts };
 }
 
@@ -361,12 +377,14 @@ interface MarkdownHtmlBlocksProps {
   blocks: string[] | null;
   html: string;
   streaming: boolean;
+  fileLinks: boolean;
 }
 
-const MarkdownHtmlBlocks: React.FC<MarkdownHtmlBlocksProps> = React.memo(({ blocks, html, streaming }) => {
+const MarkdownHtmlBlocks: React.FC<MarkdownHtmlBlocksProps> = React.memo(({ blocks, html, streaming, fileLinks }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const domSyncRef = useRef<DomSyncState>({ mode: "blocks", blocks: [], counts: [] });
   const lastContainerRef = useRef<HTMLDivElement | null>(null);
+  const wasStreaming = useRef(false);
   const hasScrollableBlocks = html.includes("code-block-wrapper") || html.includes("markdown-table-scroll");
 
   useLayoutEffect(() => {
@@ -376,14 +394,17 @@ const MarkdownHtmlBlocks: React.FC<MarkdownHtmlBlocksProps> = React.memo(({ bloc
       lastContainerRef.current = container;
       domSyncRef.current = { mode: "blocks", blocks: [], counts: [] };
     }
+    // Include the final batch, but never animate an initial history mount.
+    const reveal = wasStreaming.current;
+    wasStreaming.current = streaming;
     if (blocks !== null) {
-      domSyncRef.current = syncMarkdownBlocks(container, blocks, domSyncRef.current);
+      domSyncRef.current = syncMarkdownBlocks(container, blocks, domSyncRef.current, reveal, fileLinks);
     } else {
       const prevKeys = domSyncRef.current.mode === "raw" ? domSyncRef.current.keys : [];
       domSyncRef.current = { mode: "raw", keys: syncMarkdownDom(container, html, prevKeys) };
     }
     if (hasScrollableBlocks) syncBlockOverflow(container, streaming);
-  }, [blocks, html, hasScrollableBlocks, streaming]);
+  }, [blocks, html, hasScrollableBlocks, streaming, fileLinks]);
 
   useEffect(() => {
     if (!hasScrollableBlocks) return;
@@ -401,9 +422,12 @@ MarkdownHtmlBlocks.displayName = "MarkdownHtmlBlocks";
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
   ({ content, className = "", isStreaming = false, literalHtml = false, streamingCursor = false }) => {
     const root = useRef<HTMLDivElement>(null);
+    const previewFile = React.useContext(FilePreviewContext);
+    const scope = useWorkspaceFileScope();
+    const fileLinks = literalHtml && !!previewFile && !!scope?.runId && !scope.runId.startsWith("pending-");
     // Discard cached placeholder HTML once, without replacing settled DOM blocks.
     const [mathReady, setMathReady] = useState(false);
-    const cache = useMemo(() => new StreamingMarkdownCache(literalHtml), [mathReady, literalHtml]);
+    const cache = useMemo(() => new StreamingMarkdownCache(literalHtml, fileLinks), [mathReady, literalHtml, fileLinks]);
     const copyTimers = useRef(new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>());
     const copyLabel = t("复制到剪贴板");
     const decoratedBlocksRef = useRef<{ label: string; map: Map<string, string> }>({
@@ -520,7 +544,20 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
       }
     }, []);
 
+    const activateFile = (event: React.MouseEvent | React.KeyboardEvent) => {
+      if (!fileLinks || !scope || !previewFile || !(event.target instanceof Element)) return false;
+      const link = event.target.closest<HTMLElement>(".markdown-file-link");
+      if (!link?.dataset.filePath || !event.currentTarget.contains(link)) return false;
+      const selection = window.getSelection();
+      if (event.detail && selection && !selection.isCollapsed && selection.containsNode(link, true)) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      previewFile({ ...scope, path: link.dataset.filePath, line: Number(link.dataset.fileLine) || undefined });
+      return true;
+    };
+
     const handleClick = async (event: React.MouseEvent) => {
+      if (activateFile(event)) return;
       const target = event.target;
       const copyBtn = target instanceof Element ? target.closest<HTMLButtonElement>("button.code-copy-btn") : null;
       if (copyBtn && event.currentTarget.contains(copyBtn)) {
@@ -596,9 +633,10 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
 
     return (
       <>
-        <div key={imageScopeKey} ref={root}
+        <div key={`${imageScopeKey}:${fileLinks}`} ref={root}
           className={`markdown-content ${isStreaming ? "streaming" : ""} ${className}`}
           onClick={handleClick}
+          onKeyDown={event => { if (event.key === "Enter" && !event.repeat) activateFile(event); }}
           onContextMenu={handleContextMenu}
         >
           {segments ? (
@@ -616,6 +654,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
                   key={segment.key}
                   blocks={segment.blocks}
                   html={segment.html}
+                  fileLinks={fileLinks}
                   streaming={isStreaming}
                 />
               )
@@ -625,6 +664,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
               key="html-0"
               blocks={renderedResult.blocks}
               html={sanitizedHtml}
+              fileLinks={fileLinks}
               streaming={isStreaming}
             />
           )}

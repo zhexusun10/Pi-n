@@ -51,8 +51,13 @@ impl Pending {
         if self.overflow { return; }
         match signal {
             RuntimeSignal::SnapshotChanged { run_id, version } => {
-                let value = self.snapshots.entry(run_id).or_default();
-                if !version.is_empty() { *value = version; }
+                // An empty version invalidates transient activity even when
+                // the client already has the latest durable snapshot.
+                self.snapshots.entry(run_id)
+                    .and_modify(|value| {
+                        if !value.is_empty() { value.clone_from(&version); }
+                    })
+                    .or_insert(version);
             }
             RuntimeSignal::PlanningOutputAvailable { run_id, planning_id } => {
                 self.planning_outputs.insert((run_id, planning_id));
@@ -157,6 +162,21 @@ fn run_sse_coalescer(inbox: Arc<SignalInbox>) {
         if !payload.is_empty() {
             broadcast_sse_bytes(&payload);
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn sse_inbox_preserves_background_bash_activity_even_when_a_snapshot_version_is_known() {
+    for versions in [["v1", ""], ["", "v1"], ["v1", "v2"]] {
+        let mut pending = Pending::default();
+        for version in versions {
+            pending.merge(RuntimeSignal::SnapshotChanged {
+                run_id: "direct".into(), version: version.into(),
+            });
+        }
+        let expected = if versions.contains(&"") { "" } else { "v2" };
+        assert_eq!(pending.snapshots["direct"], expected);
     }
 }
 

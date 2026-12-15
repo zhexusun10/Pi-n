@@ -7,7 +7,6 @@ import { graphFeedbackEnabled } from "../../../hooks/useGraphElements";
 import { lazySurface } from "../../ui/lazySurface";
 import { WorkspaceChangesPane } from "../../changes/WorkspaceChangesPanel";
 import { ChangesOverlayPresence, FooterControlsGroup, FooterProgressLabel, FooterStatusLabel, GraphPanePresence } from "./PaneMotion";
-import type { useFileReviewPane } from "./useFileReviewPane";
 import { formatCacheHitRate, formatTokenCount, consumedTokenCount } from "../../../utils/tokenUsage";
 
 const GraphCanvas = lazySurface("GraphCanvas",
@@ -24,7 +23,7 @@ const phaseText: Record<string, string> = {
   needs_attention: t("需要介入"), rejected: t("已拒绝"),
 };
 
-type FileReviewPane = ReturnType<typeof useFileReviewPane>;
+type FileReviewPane = Omit<ComponentProps<typeof WorkspaceChangesPane>, "hasGraphPane" | "onSelectGraph" | "onClose">;
 
 type GraphRightPaneProps = {
   layout: {
@@ -123,7 +122,8 @@ export function GraphRightPane({
             role="separator"
             tabIndex={0}
             aria-orientation="vertical"
-            aria-label={showingChangesPane && !hasGraphPane ? t("调整文件变更面板宽度") : t("调整执行拓扑图宽度")}
+            aria-label={showingChangesPane && review.preview ? t("调整文件预览面板宽度")
+              : showingChangesPane && !hasGraphPane ? t("调整文件变更面板宽度") : t("调整执行拓扑图宽度")}
             aria-description={t("左右拖动调整宽度，继续向右拖动可收起；双击恢复默认，Enter 收起")}
             aria-valuenow={Math.round((1 - splitRatio) * 100)}
             onPointerDown={onStartResize}

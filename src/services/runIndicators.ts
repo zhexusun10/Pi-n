@@ -1,11 +1,38 @@
-import type { ConversationSummary, Execution, Snapshot } from "../types";
-import { runHasLiveWork, summaryHasWriter } from "../lib/runPhase";
+import type { ConversationSummary, Execution, RuntimeActivity, Snapshot } from "../types";
+import { plannerRunning, runHasActiveExecutions, runHasLiveWork, summaryHasWriter } from "../lib/runPhase";
 import { snapshotEventSequence } from "./snapshotOrdering";
 import { runCompletionEvidence, type RunCompletionEvidence } from "./runCompletion";
 
-export interface RunIndicator { unread: boolean; phase: string; working: boolean; completion?: string }
+export interface RunIndicator { unread: boolean; phase: string; working: boolean; waitingForBash?: boolean; completion?: string }
+
+// Activity can change after a snapshot falls out of the LRU. Retain only the
+// identity of a sole writer whose wait may pause the sidebar, never polling.
+const planner = Symbol('planner');
+type BashOwner = string | typeof planner | undefined;
+function soleBashOwner(snapshot: Snapshot): BashOwner {
+  const facts = snapshot.activityFacts;
+  if (facts?.publishing || ['publishing', 'merging', 'launching_result'].includes(snapshot.phase)) return;
+  if (plannerRunning(snapshot) || snapshot.phase === 'planning') {
+    return runHasActiveExecutions(snapshot) ? undefined : planner;
+  }
+  if (facts?.mergerRunning || facts?.resultRunning || facts?.executionRunning === false ||
+      snapshot.mergers?.some(e => e.status === 'running') || snapshot.resultExecution?.status === 'running') return;
+  let owner: string | undefined;
+  for (const execution of snapshot.executions ?? []) {
+    if (execution.status !== 'running') continue;
+    if (owner !== undefined) return;
+    owner = execution.id;
+  }
+  return owner;
+}
+function onlyWaitingForBash(owner: BashOwner, activity: RuntimeActivity[]) {
+  if (owner === undefined || activity.length !== 1) return false;
+  const wait = activity[0];
+  return owner === planner ? wait.kind === 'planner_bash_wait' : wait.kind === 'bash_wait' && wait.nodes.includes(owner);
+}
 interface Entry extends RunIndicator {
   durableWorking: boolean;
+  bashOwner?: BashOwner;
   latestCompletion?: RunCompletionEvidence;
   observedSequence?: number;
 }
@@ -20,9 +47,12 @@ export function mergeSummaryIndicators(previous: Entries, summaries: Iterable<Su
     const durableWorking = runHasLiveWork(phase) || summaryHasWriter(summary);
     const working = durableWorking || local.has(runId);
     const current = next[runId];
-    if (current?.phase === phase && current.durableWorking === durableWorking && current.working === working) continue;
+    const resetWait = current?.bashOwner !== undefined && (current.phase !== phase || !durableWorking ||
+      (current.bashOwner === planner ? summary.hasActiveExecutions : summary.plannerRunning));
+    if (!resetWait && current?.phase === phase && current.durableWorking === durableWorking && current.working === working) continue;
     if (next === previous) next = { ...previous };
-    next[runId] = { ...current, unread: current?.unread ?? false, phase, durableWorking, working };
+    next[runId] = { ...current, unread: current?.unread ?? false, phase, durableWorking, working,
+      ...(resetWait ? { bashOwner: undefined, waitingForBash: false } : {}) };
   }
   return next;
 }
@@ -54,7 +84,16 @@ export class RunIndicators {
     for (const owner of this.local.values()) if (owner === id) return true;
     return false;
   }
-  observe(snapshot: Snapshot, viewed: boolean) {
+  // Activity-only polls need not carry a new snapshot or change its version.
+  updateActivity(id: string, activity: RuntimeActivity[]) {
+    const prev = this.entries[id];
+    if (!prev) return;
+    const waitingForBash = onlyWaitingForBash(prev.bashOwner, activity);
+    if (!!prev.waitingForBash !== waitingForBash) {
+      this.set({ ...this.entries, [id]: { ...prev, waitingForBash } });
+    }
+  }
+  observe(snapshot: Snapshot, viewed: boolean, activity: RuntimeActivity[] = []) {
     const id = snapshot.runId;
     if (!id) return;
     const priorKey = this.activity.get(id), key = activityKey(snapshot);
@@ -62,6 +101,8 @@ export class RunIndicators {
     const prev = this.entries[id];
     const unread = !viewed && Boolean(prev?.unread || (priorKey !== undefined && priorKey !== key));
     const local = this.hasLocal(id), durableWorking = runHasLiveWork(snapshot.phase, snapshot), working = durableWorking || local;
+    const bashOwner = soleBashOwner(snapshot);
+    const waitingForBash = onlyWaitingForBash(bashOwner, activity);
     const evidence = durableWorking ? undefined : runCompletionEvidence(snapshot);
     const priorCompletion = prev?.latestCompletion;
     // Superseding a result can expose an older success in the event log. Do
@@ -77,9 +118,10 @@ export class RunIndicators {
     const completion = advanced && (prev?.durableWorking || priorCompletion || fastLocalTurn)
       ? evidence.key : prev?.completion;
     if (prev?.phase === snapshot.phase && prev.working === working && prev.durableWorking === durableWorking &&
+      prev.bashOwner === bashOwner && !!prev.waitingForBash === waitingForBash &&
       prev.unread === unread && prev.observedSequence === observedSequence &&
       prev.latestCompletion === latestCompletion && prev.completion === completion) return;
-    this.set({ ...this.entries, [id]: { phase: snapshot.phase, unread, durableWorking, working, latestCompletion, completion, observedSequence } });
+    this.set({ ...this.entries, [id]: { phase: snapshot.phase, unread, durableWorking, working, bashOwner, waitingForBash, latestCompletion, completion, observedSequence } });
   }
   clearRunUnread = (id: string) => {
     if (this.entries[id]?.unread) this.set({ ...this.entries, [id]: { ...this.entries[id], unread: false } });

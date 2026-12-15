@@ -677,7 +677,7 @@ test('bundled web search loads its provider-native tool against the pinned Pi pu
   }
 });
 
-test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without bash tool conflicts', async () => {
+test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without bash tool conflicts', { timeout: 15_000 }, async () => {
   const standalone = await loadExtensions([bundledSimpleTimeout], process.cwd());
   assert.deepEqual(standalone.errors, []);
   assert.equal(standalone.extensions.length, 1);
@@ -692,11 +692,11 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
     delete process.env.PI_TIMEOUT_SETTINGS;
     configureAgentDir();
 
-    // Non-serial role: pi-n-workspace-policy owns `bash`, pi-simple-timeout bridges schema/default timeout & /timeout live updates.
-    process.env.PI_N_MODE = 'node';
-    process.env.PI_N_AGENT_KIND = 'node';
+    // Planner owns `bash` through the workspace policy and allows background jobs.
+    process.env.PI_N_MODE = 'planner';
+    delete process.env.PI_N_AGENT_KIND;
     process.env.PI_N_EXECUTION_KIND = 'source';
-    const bridge = createBashTimeoutBridge();
+    const bridge = createBashTimeoutBridge('planner');
     const loader = new DefaultResourceLoader({
       cwd: dir,
       agentDir: dir,
@@ -721,12 +721,16 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
       (policyExt.tools.get('bash')!.definition.parameters as any).properties.timeout.description,
       /default 120s/,
     );
-    assert.equal(bridge.getPolicy()?.getDefaultTimeoutSeconds(), 120);
+    assert.ok(timeoutExt.commands.has('bg'));
+    assert.ok((policyExt.tools.get('bash')!.definition.parameters as any).properties.background);
+    assert.match(JSON.stringify(policyExt.tools.get('bash')!.definition.outputSchema), /"job_id"/);
 
     // Live /timeout update refreshes pi-n-workspace-policy's bash schema and applies default timeout + prefix.
     const timeoutCmd = timeoutExt.commands.get('timeout')!;
     const notices: string[] = [];
-    await timeoutCmd.handler('0.2s', { hasUI: false, ui: { notify: (msg: string) => notices.push(msg) } } as any);
+    const ctx = { cwd: dir, sessionManager: SessionManager.inMemory(dir), hasUI: false,
+      ui: { notify: (msg: string) => notices.push(msg) } } as any;
+    await timeoutCmd.handler('0.2s', ctx);
     assert.match(notices[0] ?? '', /0\.2s/);
     assert.match(
       (policyExt.tools.get('bash')!.definition.parameters as any).properties.timeout.description,
@@ -738,22 +742,87 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
         { command: `"${process.execPath}" -e "setTimeout(() => {}, 5000)"` },
         undefined,
         undefined,
-        { cwd: dir, sessionManager: SessionManager.inMemory(dir) } as any,
+        ctx,
       ),
       /Default timeout: Command timed out after 0\.2 seconds/,
     );
 
+    // The workspace owner must actually run background calls through the plugin,
+    // not just advertise its schema. A job can outlive the foreground default.
+    const bg = timeoutExt.commands.get('bg')!;
+    const completion = Promise.withResolvers<Parameters<typeof loaded.runtime.sendMessage>>();
+    let deliveries = 0;
+    loaded.runtime.sendMessage = (...args) => { deliveries++; completion.resolve(args); };
+    const launch = async (command: string, timeout?: number) => {
+      const result = await policyExt.tools.get('bash')!.definition.execute(
+        'background', { command, background: true, timeout }, undefined, undefined, ctx);
+      const receipt = result.structuredContent as any;
+      assert.ok(receipt.job_id);
+      assert.equal(receipt.exit_code, null);
+      assert.equal((result.details as any).jobId, receipt.job_id);
+      assert.match(receipt.output, /resumed automatically/);
+      return receipt;
+    };
+    const job = await launch('sleep 0.4; printf "managed:%s" "${PI_N_MODE-unset}"');
+    try {
+      const [message, options] = await completion.promise;
+      assert.equal((message.details as any).jobId, job.job_id);
+      assert.match(String(message.content), /managed:unset/);
+      assert.equal(readFileSync(job.full_output_path, 'utf8'), 'managed:unset');
+      assert.equal(options?.deliverAs, 'followUp');
+      assert.equal(options?.triggerTurn, true, 'an idle agent must resume for a completed job');
+    } finally {
+      await bg.handler(`stop ${job.job_id}`, ctx);
+      rmSync(job.full_output_path, { force: true });
+    }
+    const running = await launch('sleep 10');
+    try {
+      await timeoutCmd.handler('reset', ctx);
+      assert.match((policyExt.tools.get('bash')!.definition.parameters as any).properties.timeout.description, /default 120s/);
+      await bg.handler('', ctx);
+      assert.ok(notices.at(-1)?.includes(running.job_id), 'reset must keep the session job registry');
+    } finally {
+      await bg.handler(`stop ${running.job_id}`, ctx);
+      rmSync(running.full_output_path, { force: true });
+    }
+    assert.match(notices.at(-1)!, /Stopped background bash job/);
+    await bg.handler(`stop ${running.job_id}`, ctx);
+    assert.match(notices.at(-1)!, /No running background bash job/);
+    assert.equal(deliveries, 1, 'intentional stop does not wake the agent');
+
     // Disabling via /timeout off updates the schema back to no default timeout.
-    await timeoutCmd.handler('off', { hasUI: false, ui: { notify: (msg: string) => notices.push(msg) } } as any);
+    await timeoutCmd.handler('off', ctx);
     assert.match(
       (policyExt.tools.get('bash')!.definition.parameters as any).properties.timeout.description,
       /no default timeout/,
     );
 
+    // Explicit timeouts and nonzero exits still deliver, in either order, even
+    // with the foreground timeout off. Rejected launches have no result.
+    const results = new Map<string, string>();
+    const done = Promise.withResolvers<void>();
+    loaded.runtime.sendMessage = message => {
+      deliveries++;
+      results.set((message.details as any).jobId, String(message.content));
+      if (results.size === 2) done.resolve();
+    };
+    await assert.rejects(launch('exit 0', -1), /Invalid timeout/);
+    const [failed, timed] = await Promise.all([launch('exit 7'), launch('sleep 5', 0.2)]);
+    try {
+      await done.promise;
+      assert.match(results.get(failed.job_id)!, /exit_code="7"/);
+      assert.match(results.get(timed.job_id)!, /Command timed out after 0\.2 seconds/);
+      assert.doesNotMatch(results.get(timed.job_id)!, /Default timeout/);
+      assert.equal(deliveries, 3);
+    } finally {
+      for (const receipt of [failed, timed]) rmSync(receipt.full_output_path, { force: true });
+    }
+
     // Serial role: pi-n-workspace-policy does not register bash, so pi-simple-timeout registers bash directly.
+    process.env.PI_N_MODE = 'node';
     process.env.PI_N_AGENT_KIND = 'serial';
     configureAgentDir();
-    const serialBridge = createBashTimeoutBridge();
+    const serialBridge = createBashTimeoutBridge('direct');
     const serialLoader = new DefaultResourceLoader({
       cwd: dir,
       agentDir: dir,
@@ -770,15 +839,92 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
     const serialLoaded = serialLoader.getExtensions();
     assert.deepEqual(serialLoaded.errors, []);
     assert.equal(serialLoaded.extensions.find(ext => ext.path.includes(workspacePolicyName))!.tools.has('bash'), false);
-    const serialBash = serialLoaded.extensions.find(ext => ext.path.includes(simpleTimeoutName))!.tools.get('bash')!;
+    const serialTimeout = serialLoaded.extensions.find(ext => ext.path.includes(simpleTimeoutName))!;
+    const serialBash = serialTimeout.tools.get('bash')!;
+    assert.ok((serialBash.definition.parameters as any).properties.background);
     assert.match((serialBash.definition.parameters as any).properties.timeout.description, /no default timeout/,
       'restarting Pi^n preserves /timeout off');
+    await serialTimeout.commands.get('bg')!.handler('off', ctx);
+    assert.equal(JSON.parse(readFileSync(join(dir, 'pi-timeout.json'), 'utf8')).backgroundEnabled, false);
+    assert.equal(serialTimeout.tools.get('bash'), serialBash, '/bg off only affects new sessions');
+    serialLoaded.runtime.sendMessage = () => { deliveries++; };
+    const serialJob = await serialBash.definition.execute(
+      'serial-background', { command: 'sleep 10', background: true, timeout: 5 }, undefined, undefined, ctx);
+    try {
+      await serialTimeout.handlers.get('session_shutdown')![0]({ type: 'session_shutdown', reason: 'reload' }, ctx);
+      await serialTimeout.commands.get('bg')!.handler('', ctx);
+      assert.match(notices.at(-1)!, /No running background bash jobs/);
+      assert.equal(deliveries, 3, 'session shutdown stops jobs quietly');
+    } finally {
+      rmSync((serialJob.details as any).fullOutputPath, { force: true });
+    }
+    await serialLoader.reload();
+    const next = serialLoader.getExtensions().extensions.find(ext => ext.path.includes(simpleTimeoutName))!;
+    assert.doesNotMatch(JSON.stringify(next.tools.get('bash')!.definition), /background|job_id/i);
+    assert.ok(next.commands.has('bg'), 'Direct can re-enable background jobs for future sessions');
   } finally {
     for (const key of envKeys) {
       if (previous[key] === undefined) delete process.env[key];
       else process.env[key] = previous[key];
     }
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('background Bash waits for compaction and the end of settlement before waking the original session', { timeout: 10_000 }, async t => {
+  const { createHarness } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage } = await import('../pi/packages/ai/src/index.ts');
+  t.after(installQueueIdentity());
+  const prior = process.env.PI_TIMEOUT_SETTINGS;
+  const dir = mkdtempSync(join(tmpdir(), 'pi-n-wake-'));
+  process.env.PI_TIMEOUT_SETTINGS = join(dir, 'timeout.json');
+  t.after(() => {
+    if (prior === undefined) delete process.env.PI_TIMEOUT_SETTINGS; else process.env.PI_TIMEOUT_SETTINGS = prior;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const settling = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const harness = await createHarness({ extensionFactories: [
+    { path: bundledSimpleTimeout, factory: await loadBundledSimpleTimeout(createBashTimeoutBridge('direct')) },
+    pi => pi.on('agent_settled', async () => { settling.resolve(); await release.promise; }),
+  ] });
+  t.after(() => harness.cleanup());
+  const { session } = harness;
+  await session.bindExtensions({ mode: 'rpc' });
+  harness.setResponses([fauxAssistantMessage('waiting'), fauxAssistantMessage('resumed'), fauxAssistantMessage('both received')]);
+  const opening = session.prompt('work', { source: 'rpc' });
+  await settling.promise;
+  const compacting = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  const resumed = Promise.withResolvers<void>();
+  Object.defineProperty(session, 'isCompacting', { configurable: true, value: true });
+  let waiters = 0;
+  session.waitForIdle = () => { if (++waiters === 2) waiting.resolve(); return compacting.promise; };
+  const send = session.sendCustomMessage.bind(session);
+  const boundaries: number[] = [];
+  session.sendCustomMessage = async (message, options) => {
+    boundaries.push(harness.eventsOfType('agent_settled').length);
+    await send(message, options);
+    if (!session.isStreaming) resumed.resolve();
+  };
+  const results = await Promise.all(['one', 'two'].map(id => session.getToolDefinition('bash')!.execute(id,
+    { command: `printf ${id}`, background: true }, undefined, undefined, { cwd: dir, sessionManager: session.sessionManager } as any)));
+  try {
+    await waiting.promise;
+    delete (session as any).isCompacting;
+    compacting.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(boundaries, [], 'no delivery during settlement');
+    release.resolve();
+    await Promise.all([opening, resumed.promise]);
+    assert.deepEqual(boundaries, [1, 1]);
+    assert.equal(harness.eventsOfType('agent_start').length, 2);
+    const delivered = harness.eventsOfType('message_end').filter(event => event.message.role === 'custom');
+    assert.equal(delivered.length, 2);
+  } finally {
+    compacting.resolve();
+    release.resolve();
+    for (const result of results) rmSync((result.details as any).fullOutputPath, { force: true });
   }
 });
 

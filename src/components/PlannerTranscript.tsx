@@ -9,9 +9,9 @@ import { CompactedCard } from "./CompactedCard";
 import { TranscriptErrorCard } from "./TranscriptErrorCard";
 import { ActivitySummaryRow, NoticeTransitionRow, type CardsTransitionPhase } from "./ActivitySummaryRow";
 import { markCardsPresented, useCardAppear } from "../services/cardAnimations";
-import { EditableUserBubble, StreamingAssistantBubble } from "./views/ChatBubbles";
+import { EditableUserBubble } from "./views/ChatBubbles";
 import { AnimatedUserTurn } from "./AnimatedUserTurn";
-import { ReplyActions } from "./ReplyActions";
+import { AssistantReplyRow, TranscriptStreamOrder } from "./TranscriptStreamOrder";
 
 type Props = {
   items: TranscriptItem[]; isPlanning: boolean; locked: boolean;
@@ -76,12 +76,7 @@ const PlannerRow = memo(function PlannerRow({ item, streaming, locked, editing, 
         </div>
       </div>;
     }
-    return <div className="chat-message-row assistant">
-      <div className="chat-bubble-assistant chat-message-assistant">
-        <StreamingAssistantBubble content={item.content || ""} isStreaming={streaming} revealInitial={revealInitial} timing={item.piNTiming} />
-        {item.reply && <ReplyActions reply={item.reply} />}
-      </div>
-    </div>;
+    return <AssistantReplyRow item={item} streaming={streaming} revealInitial={revealInitial} />;
   }
   return null;
 });
@@ -200,5 +195,9 @@ export const PlannerTranscript = memo(function PlannerTranscript(props: Props) {
     onChildExpandedChange={handleChildExpandedChange}
     onDraftChange={props.onDraftChange || noop} onEditMessage={props.onEditMessage} onCancelEdit={props.onCancelEdit}
     onEditSubmit={props.onEditSubmit} onSendMessage={props.onSendMessage} />;
-  return <div className="planner-transcript"><VirtualizedList items={items} renderRow={renderRow} gap={10} overscan={props.cardsCollapsed ? 36 : 16} transitionPhase={props.cardsTransition} /></div>;
+  return <div className="planner-transcript">
+    <TranscriptStreamOrder items={items}>
+      <VirtualizedList items={items} renderRow={renderRow} gap={10} overscan={props.cardsCollapsed ? 36 : 16} transitionPhase={props.cardsTransition} />
+    </TranscriptStreamOrder>
+  </div>;
 });

@@ -231,12 +231,12 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
     const toolCallExitCodes = new Map<string, { exitCode: number | null; command: string; truncated?: boolean }>();
     const localOps = createLocalBashOperations(launch ? { shellPath: launch.shell } : undefined);
     const baseBashTool = createBashToolDefinition(cwd);
-    let activeBashTimeout: BashTimeoutPolicy | undefined = bashTimeoutBridge?.getPolicy();
     const registerBashTool = (timeoutPolicy?: BashTimeoutPolicy) => {
-      activeBashTimeout = timeoutPolicy;
+      const definition = timeoutPolicy?.definition ?? baseBashTool;
       pi.registerTool({
-        ...baseBashTool,
-        ...(timeoutPolicy ? { parameters: timeoutPolicy.parameters } : {}),
+        ...definition,
+        // Activation belongs to the workspace, not the plugin's Serial override.
+        defaultActive: baseBashTool.defaultActive,
         async execute(
           toolCallId: string,
           rawParams: unknown,
@@ -248,8 +248,6 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
           // explicitly; injecting them changes otherwise valid shell programs.
           const params = rawParams as { command: string; timeout?: number; [key: string]: unknown };
           const rawCmd = params.command;
-          const configuredDefault = activeBashTimeout?.getDefaultTimeoutSeconds() ?? null;
-          const usedDefaultTimeout = params.timeout === undefined && configuredDefault !== null;
 
           let callExitCode: number | null = null;
           const scopedOps: BashOperations = {
@@ -265,13 +263,13 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
             },
           };
 
-          const scopedBashTool = createBashToolDefinition(cwd, { operations: scopedOps });
+          const scopedBashTool = timeoutPolicy?.createScopedTool(cwd, scopedOps)
+            ?? createBashToolDefinition(cwd, { operations: scopedOps });
           let result: any;
           let execError: any;
           try {
             const mapped = {
               ...params,
-              ...(usedDefaultTimeout ? { timeout: configuredDefault } : {}),
               command: activePaths ? activePaths.command(rawCmd) : rawCmd,
             };
             const toolContext = activePaths && ctx ? { ...ctx, cwd: activePaths.root } : ctx;
@@ -290,12 +288,6 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
           toolCallExitCodes.set(toolCallId, { exitCode, command: rawCmd, truncated: isTruncated });
 
           if (execError) {
-            if (usedDefaultTimeout && execError instanceof Error && activeBashTimeout) {
-              const rewritten = activeBashTimeout.prefixDefaultTimeoutMessage(execError.message);
-              if (rewritten !== execError.message) {
-                execError = new Error(rewritten, { cause: execError });
-              }
-            }
             if (execError instanceof Error && activePaths) execError.message = view(execError.message);
             throw execError;
           }
@@ -312,8 +304,8 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
         },
       } as any);
     };
-    registerBashTool(activeBashTimeout);
-    bashTimeoutBridge?.setBashHost(policy => registerBashTool(policy));
+    registerBashTool(bashTimeoutBridge?.getPolicy());
+    bashTimeoutBridge?.setBashHost(registerBashTool);
 
     pi.on("tool_result", async event => {
       if (event.toolName !== "bash") return;

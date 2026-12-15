@@ -63,6 +63,10 @@ export function createPlannerEventHandler(target: PlannerEventTarget, revisionId
         target.fail(event.summary, event.planningId);
         break;
       }
+      case "planning_recovery":
+        if (event.runId !== owner || !event.planningId) throw new Error(t("执行记录与请求不匹配"));
+        target.updateStream(prev => ({ ...prev, recoveringPlanningId: event.planningId }));
+        break;
       case "route_decision":
         if (event.planType) target.setRoute(event.planType);
         if (event.planType === "graph") target.updateStream(prev => ({ ...prev, stage: "planning" }));

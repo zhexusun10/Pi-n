@@ -92,6 +92,28 @@ test("streaming Markdown appends in place and shades only fresh text without mov
   } finally { await context.close(); }
 });
 
+test("a final batch of paragraphs fades as one range without recoloring earlier text", async () => {
+  const { context, page, errors } = await fixture("markdownCopy", undefined, "no-preference");
+  try {
+    await page.evaluate(() => window.audit.setMarkdown("Earlier text", true));
+    const paragraph = page.getByText("Earlier text", { exact: true });
+    const state = await paragraph.evaluate(async first => {
+      const host = first.closest(".markdown-blocks-host");
+      const blocks = host.childNodes.length;
+      window.audit.setMarkdown("Earlier text\n\nNext paragraph\n\nLast paragraph", false);
+      for (let i = 0; i < 30 && !host.textContent.includes("Last paragraph"); i++) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+      const ranges = [...CSS.highlights].flatMap(([name, ranges]) => name.startsWith("pi-stream-") ? [...ranges] : []);
+      return { retained: first.isConnected, count: ranges.length, onlyNew: ranges.every(range =>
+        range.startContainer === host && range.startOffset === blocks && range.endOffset === host.childNodes.length) };
+    });
+    assert.deepEqual(state, { retained: true, count: 1, onlyNew: true });
+    await page.waitForFunction(() => [...CSS.highlights].every(([name, ranges]) => !name.startsWith("pi-stream-") || !ranges.size));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("recognizing a streamed URL keeps the selection in the unchanged paragraph prefix", async () => {
   const { context, page, errors } = await fixture("markdownCopy");
   try {

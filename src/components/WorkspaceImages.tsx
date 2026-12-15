@@ -67,6 +67,11 @@ function sizeBeforeDecode(image: HTMLImageElement, probe: HTMLImageElement) {
 type ImageScope = { runId: string; executionId?: string };
 const WorkspaceImageScope = createContext<ImageScope | null>(null);
 
+/** Text and image references must resolve against the same transcript attempt. */
+export function useWorkspaceFileScope() {
+  return useContext(WorkspaceImageScope);
+}
+
 export function useWorkspaceImageRunId(): string | undefined {
   const runId = useContext(WorkspaceImageScope)?.runId;
   return runId && !runId.startsWith("pending-") ? runId : undefined;

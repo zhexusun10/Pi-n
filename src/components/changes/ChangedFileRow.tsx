@@ -52,28 +52,47 @@ function renderHighlightedText(text: string, spans: SyntaxSpan[]): React.ReactNo
   return nodes;
 }
 
-const DiffLinesView = React.memo(function DiffLinesView({
+export const DiffLinesView = React.memo(function DiffLinesView({
   path,
   lines: savedLines,
   truncated,
   hiddenLines,
+  preview,
 }: {
   path: string;
   lines: FileDiffLine[];
-  truncated: boolean;
-  hiddenLines: number;
+  truncated?: boolean;
+  hiddenLines?: number;
+  preview?: { line?: number };
 }) {
   // Older saved previews include a CRLF annotation after each changed line.
   const lines = useMemo(() => savedLines.filter(line => line.kind !== "note" || line.text !== "CRLF line ending"), [savedLines]);
-  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_DIFF_LINES);
-  // A refreshed patch for the same file must not fold lines the reader has
-  // already revealed and clamp their scroll position back to the first page.
-  useEffect(() => {
-    setVisibleCount(INITIAL_VISIBLE_DIFF_LINES);
-  }, [path]);
+  // Open a bounded window around a deep citation, not every line before it.
+  const target = preview?.line && preview.line <= lines.length ? preview.line : undefined;
+  const initialStart = Math.max(0, Math.min(lines.length - INITIAL_VISIBLE_DIFF_LINES,
+    (target ?? 1) - 1 - INITIAL_VISIBLE_DIFF_LINES / 2));
+  const [start, setStart] = useState(initialStart);
+  const [end, setEnd] = useState(initialStart + INITIAL_VISIBLE_DIFF_LINES);
+  const box = useRef<HTMLDivElement>(null);
+  const selected = useRef<HTMLDivElement>(null);
+  const heightBeforePrepend = useRef(0);
+  // Keep revealed lines during a refresh of the same diff.
+  useLayoutEffect(() => {
+    setStart(initialStart);
+    setEnd(initialStart + INITIAL_VISIBLE_DIFF_LINES);
+    if (box.current && selected.current) {
+      box.current.scrollTop = selected.current.offsetTop - (box.current.clientHeight - selected.current.offsetHeight) / 2;
+    }
+  }, [path, target, initialStart]);
+  useLayoutEffect(() => {
+    if (box.current && heightBeforePrepend.current) {
+      box.current.scrollTop += box.current.scrollHeight - heightBeforePrepend.current;
+      heightBeforePrepend.current = 0;
+    }
+  }, [start]);
 
-  const shownLines = lines.length > visibleCount ? lines.slice(0, visibleCount) : lines;
-  const remainingLocal = Math.max(0, lines.length - shownLines.length);
+  const shownLines = useMemo(() => lines.slice(start, end), [lines, start, end]);
+  const remainingLocal = Math.max(0, lines.length - end);
 
   const { texts, highlights } = useMemo(() => {
     const expandedTexts = shownLines.map((line) => line.text.replace(/\t/g, "    "));
@@ -84,7 +103,17 @@ const DiffLinesView = React.memo(function DiffLinesView({
   }, [path, shownLines]);
 
   return (
-    <div className="changed-file-diff-box" data-testid="changed-file-diff">
+    <div ref={box} className="changed-file-diff-box" data-testid="changed-file-diff">
+      {start > 0 && (
+        <div className="changed-file-diff-more">
+          <button type="button" className="changed-file-diff-more-btn" onClick={() => {
+            heightBeforePrepend.current = box.current!.scrollHeight;
+            setStart(Math.max(0, start - DIFF_LINE_PAGE_SIZE));
+          }}>
+            {t("展开前 {0} 行", Math.min(start, DIFF_LINE_PAGE_SIZE))}
+          </button>
+        </div>
+      )}
       <div className="changed-file-diff-lines">
         {shownLines.map((line, index) => {
           const sign =
@@ -94,9 +123,12 @@ const DiffLinesView = React.memo(function DiffLinesView({
                   : "";
           let text = texts[index];
           if (line.kind === "note" && text === "No newline at end of file") text = t("文件末尾没有换行符");
+          const number = start + index + 1;
+          const active = number === target;
           return (
-            <div key={index} className={`diff-line diff-line-${line.kind}`}>
-              <span className="diff-line-sign" aria-hidden="true">{sign}</span>
+            <div key={number} ref={active ? selected : undefined} className={`diff-line diff-line-${line.kind}`}
+              data-line={preview ? number : undefined} aria-current={active ? "location" : undefined}>
+              <span className="diff-line-sign" aria-hidden="true">{preview ? number : sign}</span>
               <span className="diff-line-code">
                 {line.kind === "hunk" || line.kind === "note"
                   ? (text || " ")
@@ -111,7 +143,7 @@ const DiffLinesView = React.memo(function DiffLinesView({
           <button
             type="button"
             className="changed-file-diff-more-btn"
-            onClick={() => setVisibleCount((count) => count + DIFF_LINE_PAGE_SIZE)}
+            onClick={() => setEnd((count) => count + DIFF_LINE_PAGE_SIZE)}
           >
             {t("展开更多 {0} 行", Math.min(DIFF_LINE_PAGE_SIZE, remainingLocal))}
           </button>
@@ -120,7 +152,7 @@ const DiffLinesView = React.memo(function DiffLinesView({
           </span>
         </div>
       )}
-      {remainingLocal === 0 && truncated && hiddenLines > 0 && (
+      {remainingLocal === 0 && truncated && hiddenLines !== undefined && hiddenLines > 0 && (
         <div className="changed-file-diff-truncated">
           {t("还有 {0} 行未显示", hiddenLines)}
         </div>

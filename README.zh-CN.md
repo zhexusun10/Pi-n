@@ -127,7 +127,7 @@
 </p>
 
 - **随时可用的停靠终端** — 从输入框一键打开当前项目目录（未绑定项目时默认主目录）的真实 Shell（`xterm.js` PTY），支持多会话、左右分屏和拖拽调高，最小化或切换工作区时开发服务器与测试监听继续运行。
-- **输入框模型切换与斜杠指令（`/`）** — 直接在输入框切换模型与思维等级（也支持 `/model`、`/thinking`），通过 `/scoped-models` 精简模型选择器，使用 `/compact`、`/session`、`/copy`、`/name` 管理会话，以及 `/timeout`、`/pi-trim`、`/mcp` 与 `/skill:...`。
+- **输入框模型切换与斜杠指令（`/`）** — 直接在输入框切换模型与思维等级（也支持 `/model`、`/thinking`），通过 `/scoped-models` 精简模型选择器，使用 `/compact`、`/session`、`/copy`、`/name` 管理会话，以及 `/timeout`、`/bg`、`/pi-trim`、`/mcp` 与 `/skill:...`。
 - **细腻的桌面端打磨** — 支持**三色格子**、**动态线条**与**自定义背景**（图片、静态 HTML、CSS、SVG 或 GLSL 着色器），以及**蓝色（默认）**、**黑色**与**自定义 Hex** 重点色（支持主色与消息气泡次色）、中英文双语界面、后台完成通知（含可选提示音）、登录自启与签名校验的应用内更新。
 
 <details>
@@ -166,7 +166,7 @@
 | **[`pi-trim`](https://github.com/zhexusun10/pi-trim)** | 始终启用 | 系统提示词重复工具描述和 Pi 自身文档索引 | *"Less Pi in Pi."* `aggressive` 模式将 Pi 1.9.0 默认系统文本从 **459 降至 124 tokens（−73.0%）**，保留工具 Schema、`<rules>` 与你的指令。 |
 | **[`pi-continuity`](https://github.com/zhexusun10/pi-continuity)** | 默认启用 | 触及 output limit、流式中断或瞬时失败时直接报错，无法优雅断点续跑 | 通过 Pi 公共会话边界自动恢复输出截断、流式断连、冷却等待、额度轮询、空回复与工具调用尾挂，绝不注入伪造的 `"Continue"` 提示词。 |
 | **[`pi-goal-rail`](https://github.com/zhexusun10/pi-goal-rail)** | 默认启用 | 模型可能在验证结果之前就停下 | `/goal <任务>` 让模型在首次声明完成后，对照原始目标复查。默认连续确认两次或达到 6 轮时结束。作用于 Direct 和 Compile Planner。 |
-| **[`pi-simple-timeout`](https://github.com/zhexusun10/pi-timeout)** | 默认启用 | 模型漏写超时参数时，测试或命令行可能无限挂起卡死整个任务 | 为内置 `bash` 工具配置默认 **120 秒**超时（支持 `/timeout` 实时调整），杜绝阻塞命令拖死运行。 |
+| **[`pi-simple-timeout`](https://github.com/zhexusun10/pi-timeout)** | 默认启用 | 模型漏写超时参数时，测试或命令行可能无限挂起卡死整个任务 | 前台 `bash` 命令默认 **120 秒**超时，可用 `/timeout` 调整。仅 Direct 和 Planner 支持后台任务。用 `/bg` 查看、`/bg stop <id>` 停止，`/bg on` 和 `/bg off` 设置新会话的默认值。 |
 | **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | 默认启用 | 出厂不带 `web_search`，无法检索最新文档、规范与报错信息 | 统一的 `web_search` 与网页抓取工具，支持 **Parallel、Octen、Keenable、Exa、Perplexity、DeepSeek**；Parallel 和 Octen 使用独立 schema 且不跨源回退，其他路由支持自动回退。在**设置 → 扩展 → pi-better-web-search → 配置**中管理 Key、为搜索与抓取选择同一个首选服务商，或在 Keenable 行授权使用免费公共端点。 |
 | **`pi-n-fast`** | 默认不挂载 | 按会话切换 OpenAI 加速档位 | 对支持加速的 OpenAI 模型（含 Codex 接入），点击模型名左侧的闪电切换 Fast，或用 `/fast`、`/ultra` 切换服务档位。选择「全局」后，新会话默认开启 Fast。 |
 

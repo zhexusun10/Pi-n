@@ -241,3 +241,18 @@ test("detached receipts can confirm and commit in the background but cannot rend
   deleted.send({ type: "complete", snapshot });
   assert.deepEqual(deleted.effects, ["confirm:run", "start:run"]);
 });
+
+test("Planner recovery switches only the current owner to its saved log", () => {
+  const run = request("run");
+  const recovery = { type: "planning_recovery" as const, runId: "run", planningId: "plan" };
+  assert.throws(() => run.send({ ...recovery, runId: "other" }));
+  run.flags.current = false;
+  run.send(recovery);
+  assert.equal(run.stream().recoveringPlanningId, undefined);
+  run.flags.current = true;
+  run.send(recovery);
+  assert.equal(run.stream().recoveringPlanningId, "plan");
+  run.send({ type: "complete", snapshot });
+  run.send({ ...recovery, planningId: "late" });
+  assert.equal(run.stream().recoveringPlanningId, "plan");
+});

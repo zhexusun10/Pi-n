@@ -11,7 +11,7 @@ const noActivity: RuntimeActivity[] = [];
 const failedPollDelay = (attempt: number) => Math.min(8_000, 750 * 2 ** Math.min(attempt - 1, 4));
 const newShard = () => ({
   revision: 0, sequence: -1, summarySequence: -1, phase: "", writer: false, activity: noActivity,
-  suspended: false, version: null as string | null, pending: null as { version?: string } | null,
+  suspended: false, version: null as string | null, pending: null as { version?: string; activity?: symbol } | null,
   ticket: null as symbol | null, retryAt: 0, failedPolls: 0,
   // Start the first watchdog when the Run becomes known. Only a successful
   // read moves it; navigation and aborted or superseded tickets do not.
@@ -130,7 +130,7 @@ export class RunSnapshotStore {
       bytes: projectionBytes(snapshot, poll?.ticket.base, poll?.result.delta) };
     this.projections.set(snapshot.runId, base);
     this.display(base, options);
-    this.indicators.observe(snapshot, this.view.runId === snapshot.runId);
+    this.indicators.observe(snapshot, this.view.runId === snapshot.runId, poll ? poll.result.activity : shard.activity);
     this.commitListeners.forEach(listener => listener(snapshot));
     return true;
   }
@@ -179,6 +179,7 @@ export class RunSnapshotStore {
     const shard = this.shard(id);
     Object.assign(shard, { suspended: true, phase: "", writer: false, activity: noActivity, version: null, ticket: null, pending: null,
       retryAt: 0, failedPolls: 0, revision: ++this.clock });
+    this.indicators.updateActivity(id, noActivity);
     if (id === this.view.runId) this.viewListeners.forEach(listener => listener());
   };
   remove = (id: string) => {
@@ -194,7 +195,9 @@ export class RunSnapshotStore {
     if (this.isDeleted(id)) return;
     const shard = this.shard(id);
     if (shard.suspended || (version && shard.version === version && !held)) return;
-    shard.pending = { version };
+    // An activity change has no durable version. Only a read started after
+    // that push may acknowledge it, even if a versioned push follows it.
+    shard.pending = { version, activity: version === '' ? Symbol('activity') : shard.pending?.activity };
     this.wakeListeners.forEach(listener => listener(id));
   };
   beginPoll(id: string, now = performance.now()): PollTicket | null {
@@ -254,7 +257,8 @@ export class RunSnapshotStore {
     shard.retryAt = shard.failedPolls = 0;
     shard.watchdogBase = now;
     shard.version = held ? null : result.version;
-    if (shard.pending === ticket.pending || shard.pending?.version === result.version) shard.pending = null;
+    if (shard.pending === ticket.pending || (result.version && shard.pending?.version === result.version &&
+      shard.pending.activity === ticket.pending?.activity)) shard.pending = null;
     this.setActivity(snapshot?.runId || id, result.activity);
   }
   private setActivity(id: string, incoming: RuntimeActivity[] = noActivity) {
@@ -263,6 +267,7 @@ export class RunSnapshotStore {
     const activity = shareJson(shard.activity, incoming);
     if (activity === shard.activity) return;
     shard.activity = activity;
+    this.indicators.updateActivity(id, activity);
     if (this.view.runId === id) this.viewListeners.forEach(listener => listener());
   }
 }

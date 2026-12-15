@@ -121,6 +121,65 @@ pub(super) fn release_if_idle(
     true
 }
 
+/// Pi can be idle while a background command still owns the next turn. Keep
+/// the same RPC registration and output reader through that idle interval and
+/// through preflight of the triggered turn, not just through process exit.
+#[derive(Default)]
+pub(super) struct BackgroundBash {
+    pub(super) active: bool,
+    pub(super) waking: bool,
+    notice: Option<crate::activity::ActivityGuard>,
+}
+
+impl BackgroundBash {
+    pub(super) fn holds_rpc(&self, failed: bool) -> bool {
+        // Failed turns shut down remaining commands, but never detach in the
+        // middle of an already requested wake, even if the prior turn failed.
+        self.waking || (self.active && !failed)
+    }
+
+    pub(super) fn update(&mut self, event: &Value) {
+        if let Some(count) = event["pending"].as_u64() {
+            self.active = count != 0;
+            // Absolute state makes repeated frames idempotent. Only the
+            // owning extension can acknowledge its own delivery.
+            self.waking = event["waking"] == true;
+        }
+    }
+
+    pub(super) fn show_wait(&mut self, request: &PiRequest<'_>, settled: bool) {
+        // Keep the wait visible through wake preflight or quiet stop handoff.
+        // Only a new turn (or teardown) ends an existing idle interval.
+        if !settled {
+            self.notice = None;
+        } else if self.active && self.notice.is_none() {
+            let env = |name| {
+                request
+                    .environment
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.as_str())
+            };
+            let Some(run) = env("PI_N_ACTIVE_RUN_ID") else {
+                return;
+            };
+            // Use the current attempt, not the original resident's session ID.
+            let (kind, target) = if request.role == PiRole::Planner {
+                ("planner_bash_wait", "")
+            } else {
+                let execution = env("PI_N_NODE_EXECUTION_ID").or(request.session_id);
+                ("bash_wait", execution.unwrap_or_default())
+            };
+            self.notice = Some(crate::activity::ActivityGuard::begin(
+                run,
+                &format!("{kind}:{target}"),
+                kind,
+                target,
+            ));
+        }
+    }
+}
+
 /// The handoff window is restarted by command-only extensions and cancelled by
 /// a newly accepted turn. Pending requests are fenced separately by NODE_RPC.
 #[derive(Default)]

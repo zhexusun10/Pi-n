@@ -90,10 +90,6 @@ export function configureAgentDir() {
   const directory = resolveAgentDir();
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   ensureAgentFile(join(directory, 'models.json'), EMPTY_MODELS_CONFIG);
-  // Seed the same settings as `/timeout 120s` without overwriting later /timeout choices.
-  if (!process.env.PI_TIMEOUT_SETTINGS?.trim()) {
-    ensureAgentFile(join(directory, 'pi-timeout.json'), '{\n  "version": 1,\n  "defaultTimeoutSeconds": 120\n}\n');
-  }
   process.env.PI_CODING_AGENT_DIR = directory;
 
   reuseManagedTools(directory, join(homedir(), '.pi', 'agent'));

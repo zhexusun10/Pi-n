@@ -1048,7 +1048,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       else entranceMode = "stagger";
     }
     const indicator = runIndicators[id];
-    const isThisRunActive = Boolean(indicator?.working);
+    const isThisRunActive = Boolean(indicator?.working && !indicator.waitingForBash);
     const pinColor = !showArchivedRuns ? pinnedRuns[id] : undefined;
     const canOpenMenu = !selection || (!showArchivedRuns && selection.has(id));
     const isChosen = (loadingRunId ?? currentRunId) === id;

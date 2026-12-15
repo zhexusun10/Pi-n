@@ -3,7 +3,10 @@ import { createUuid } from '../lib/uuid';
 import { DesktopBackendError, fetchApi, getApiTransportGeneration, isCurrentApiResponse, isTauriDesktop } from './apiBase';
 import { COMMAND_POLICIES, type ApiCommand, type ApiErrorInfo, type OperationStatus, type RequestPolicy } from './apiContract.generated';
 import { enableRuntimeEvents } from './runtimeEvents';
-import { withRequestTimeout } from './requestTimeout';
+import { RequestTimeoutError, withRequestTimeout } from './requestTimeout';
+
+// Distinguish transport failures from invalid envelopes and cursor mismatches.
+export class ReadTransportError extends Error {}
 
 export class ApiRequestError extends Error {
   readonly code: ApiErrorInfo['code'];
@@ -23,6 +26,17 @@ export class ApiRequestError extends Error {
   override toString(): string {
     return this.message ? `Error: ${this.message}` : 'Error';
   }
+}
+
+export function isTransientReadError(error: unknown) {
+  if (error instanceof ApiRequestError) {
+    return error.code !== "RUN_NOT_FOUND" && error.code !== "NOT_FOUND" &&
+      (error.retryable || error.status === 408 || error.status === 429 || error.status >= 500);
+  }
+  if (error instanceof DesktopBackendError) {
+    return ["not_ready", "readiness_timeout", "disconnected"].includes(error.kind);
+  }
+  return error instanceof RequestTimeoutError || error instanceof ReadTransportError;
 }
 
 // The empty key is the command default. Only literal string operations can
@@ -107,7 +121,7 @@ export function responseError(body: unknown, httpStatus: number | undefined, req
     requestId: typeof raw?.requestId === 'string' ? raw.requestId : requestId }, status, operationId, displayMessage);
 }
 
-function waitForLookup(delay: number, signal?: AbortSignal): Promise<void> {
+function waitForRetry(delay: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const cancel = () => { clearTimeout(timer); reject(signal?.reason ?? new DOMException('Cancelled', 'AbortError')); };
     const timer = setTimeout(() => { signal?.removeEventListener('abort', cancel); resolve(); }, delay);
@@ -123,7 +137,7 @@ export async function retryLookupRead<T>(send: () => Promise<T>, signal?: AbortS
     catch (error) {
       if (attempt >= 2 || !(error instanceof ApiRequestError) ||
           error.code !== 'RUN_LOOKUP_BUSY' || !error.retryable) throw error;
-      await waitForLookup(100 * (attempt + 1), signal);
+      await waitForRetry(100 * (attempt + 1), signal);
     }
   }
 }
@@ -143,8 +157,8 @@ export async function jsonRequest<T>(command: ApiCommand, body: Record<string, u
       if (recovered) response = recovered;
       else {
         if (error instanceof DesktopBackendError) throw error;
-        throw new Error(read ? t('无法连接后端，请在终端运行 npm run backend。') :
-          t('请求连接中断，操作结果尚未确认，请刷新检查后再重试。'), { cause: error });
+        if (read) throw new ReadTransportError(t('无法连接后端，请在终端运行 npm run backend。'), { cause: error });
+        throw new Error(t('请求连接中断，操作结果尚未确认，请刷新检查后再重试。'), { cause: error });
       }
     }
     observeApiResponse(response);
@@ -155,6 +169,8 @@ export async function jsonRequest<T>(command: ApiCommand, body: Record<string, u
       const recovered = !read && operationId ? await recoverOperationResponse(operationId, signal) : null;
       if (signal?.aborted) throw signal.reason ?? error;
       if (recovered) { response = recovered; data = await response.json(); }
+      else if (read && !response.ok) throw responseError(null, response.status, requestId);
+      else if (read && error instanceof TypeError) throw new ReadTransportError(t('无法连接后端，请在终端运行 npm run backend。'), { cause: error });
       else throw new Error(isTauriDesktop()
         ? t('桌面后端未返回有效响应 ({0})，请重试或重启应用。', response.status)
         : t('后端未返回有效响应 ({0})，请确认终端中的后端已启动。', response.status));
@@ -183,13 +199,34 @@ export async function jsonRequest<T>(command: ApiCommand, body: Record<string, u
 }
 
 /** A missing/expired receipt proves nothing about whether a write committed. */
-export async function recoverOperationResponse(operationId: string, signal?: AbortSignal): Promise<Response | null> {
-  try {
-    const receipt = await jsonRequest<OperationStatus>(
-      'operation_status', { operationId }, { signal, timeoutMs: 2_000 });
+export async function recoverOperationResponse(
+  operationId: string, signal?: AbortSignal, whilePending?: () => Promise<void>,
+): Promise<Response | null> {
+  let failures = 0;
+  for (;;) {
+    let receipt: OperationStatus;
+    try {
+      receipt = await jsonRequest<OperationStatus>(
+        'operation_status', { operationId }, { signal, timeoutMs: 2_000 });
+    } catch (error) {
+      // The same brief outage can affect both the stream and its receipt read.
+      // Only the Planner follows pending work. Other writes still probe once.
+      if (!whilePending || signal?.aborted || !isTransientReadError(error) || failures >= 2) return null;
+      await waitForRetry(250 * 2 ** failures++, signal);
+      continue;
+    }
+    failures = 0;
+    if (signal?.aborted || (receipt?.operationId && receipt.operationId !== operationId)) return null;
+    if (receipt?.state === 'pending' && whilePending) {
+      await whilePending();
+      await waitForRetry(1500, signal);
+      continue;
+    }
     if (receipt?.state !== 'completed' || !receipt.response ||
         !Number.isInteger(receipt.response.status) || receipt.response.status < 200 || receipt.response.status > 599) return null;
-    return new Response(JSON.stringify(receipt.response.body), { status: receipt.response.status,
-      headers: { 'Content-Type': 'application/json', 'X-Pi-N-Replayed': '1' } });
-  } catch { return null; }
+    try {
+      return new Response(JSON.stringify(receipt.response.body), { status: receipt.response.status,
+        headers: { 'Content-Type': 'application/json', 'X-Pi-N-Replayed': '1' } });
+    } catch { return null; }
+  }
 }

@@ -5,6 +5,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { TranscriptItem } from "../types";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { useSmoothStreamText } from "../hooks/useSmoothStreamText";
+import { useThinkingProgress } from "./TranscriptStreamOrder";
 import { CollapsibleCardBody } from "./CollapsibleCardBody";
 import { CardReveal } from "./CardReveal";
 import { useCardAppear } from "../services/cardAnimations";
@@ -56,7 +57,7 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
     // upgrading a running summary projection to full output) so the card never
     // shrinks from shimmer to one line and grows across seconds while expanding.
     const smoothContent = useSmoothStreamText(rawContent, isStreaming, {
-      enabled: isExpanded, initialBackfillSnapChars: 48, streamKey: item?.id,
+      enabled: isExpanded, thinking: true, initialBackfillSnapChars: 48, streamKey: item?.id,
     });
     const hasRenderedContent = Boolean(smoothContent.trim());
     // Sync continuous pulse keyframes to wall-clock phase on mount so remounting
@@ -85,10 +86,9 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
     // Auto-scroll within the thinking box while text is still being revealed if
     // the user hasn't scrolled up. `smoothContent` trails `rawContent` during the
     // post-stream drain too, so keep following until it catches up.
-    const stillTyping = isStreaming || smoothContent.length < rawContent.length;
-    // Keep the card's streaming glow, status pill, and typing cursor active
-    // while an expanded CoT card is still draining queued typewriter characters.
-    const isVisuallyStreaming = isStreaming || (isExpanded && hasVisibleContent && smoothContent.length < rawContent.length);
+    const stillTyping = isStreaming || smoothContent !== rawContent;
+    const isVisuallyStreaming = isStreaming || (isExpanded && hasVisibleContent && stillTyping);
+    useThinkingProgress(item?.id, isExpanded, isVisuallyStreaming, smoothContent);
     isStreamingRef.current = isStreaming;
     stillTypingRef.current = stillTyping;
     const pinBodyToBottom = () => {

@@ -15,6 +15,7 @@ import { Terminal } from "lucide-react";
 import { shareJson } from "../services/structuralSharing";
 import { VirtualizedList } from "./VirtualizedList";
 import { TranscriptRow, type EditTranscriptUser } from "./TranscriptRow";
+import { TranscriptStreamOrder } from "./TranscriptStreamOrder";
 import type { CardsTransitionPhase } from "./ActivitySummaryRow";
 import { markCardsPresented } from "../services/cardAnimations";
 import { TRANSCRIPT_VIEWPORT_BUFFER } from "../services/transcriptPaging";
@@ -1351,11 +1352,13 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
         style={{ overflowAnchor: "none", minHeight: inline || compact ? 0 : 200 }}
       >
         {!awaitingOutput && !output && items.length === 0 && emptyText && <div className="transcript-empty-state"><Terminal size={22} /><p>{emptyText}</p></div>}
-        {sharedViewport ? <VirtualizedList items={items} renderRow={renderRow} gap={10} overscan={cardsCollapsed ? 36 : 16} transitionPhase={cardsTransition} sourceStarts={sourceStarts} rowHeights={rowHeights}
-          restoreAnchor={restoreAnchor} onRestoreScroll={onRestoreScroll} onDeferredReveal={onDeferredReveal} /> :
-          <div style={{ flexShrink: 0, paddingTop: `${paddingTop}px`, paddingBottom: `${paddingBottom}px` }}>
-            {visibleItems.map(item => <MeasuredRow key={item.id} id={item.id} measure={measure}>{renderRow(item)}</MeasuredRow>)}
-          </div>}
+        <TranscriptStreamOrder items={items}>
+          {sharedViewport ? <VirtualizedList items={items} renderRow={renderRow} gap={10} overscan={cardsCollapsed ? 36 : 16} transitionPhase={cardsTransition} sourceStarts={sourceStarts} rowHeights={rowHeights}
+            restoreAnchor={restoreAnchor} onRestoreScroll={onRestoreScroll} onDeferredReveal={onDeferredReveal} /> :
+            <div style={{ flexShrink: 0, paddingTop: `${paddingTop}px`, paddingBottom: `${paddingBottom}px` }}>
+              {visibleItems.map(item => <MeasuredRow key={item.id} id={item.id} measure={measure}>{renderRow(item)}</MeasuredRow>)}
+            </div>}
+        </TranscriptStreamOrder>
       </div>
     </div>
   );

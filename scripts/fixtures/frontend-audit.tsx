@@ -347,7 +347,7 @@ function PlannerRouteFixture() {
   audit.setRoute = value => setRoute(value);
   const [messages] = React.useState([{ id: "msg-goal", role: "user" as const, text: "ROUTE_FLIP_GOAL" }]);
   const longThinking = new URLSearchParams(location.search).get("longThinking") === "1";
-  const items = React.useMemo(() => longThinking ? [
+  const [items, setItems] = React.useState<TranscriptItem[]>(() => longThinking ? [
     ...Array.from({ length: 60 }, (_, index): TranscriptItem => ({
       id: `planner-history-${index}`, type: "text", role: "assistant", content: `Planner history ${index}`, status: "success",
     })),
@@ -356,7 +356,10 @@ function PlannerRouteFixture() {
   ] : Array.from({ length: 60 }, (_, index): TranscriptItem => ({
     id: `flip-${index}`, type: index % 2 ? "thinking" : "text", role: "assistant",
     content: `LIVE_FLIP_ROW_${index} ` + "reasoning detail ".repeat(6), status: "running",
-  })), [longThinking]);
+  })));
+  audit.setPlannerRows = setItems;
+  const [recoveringPlanningId, setRecoveringPlanningId] = React.useState<string>();
+  audit.recoverPlanner = setRecoveringPlanningId;
   const state = { ...emptySnapshot, runId: "planner-route", config, phase: "planning", paused: false, approved: true,
     planning: { planningId: "route-plan", status: "running", createdAt: 1, repository: "/mock", runId: "planner-route",
       roles: { planner: { sessionId: "route-session", sessionStart: 1 } } },
@@ -365,7 +368,7 @@ function PlannerRouteFixture() {
       planning: { planningId: "route-plan", status: "running", createdAt: 1 } }] } as Snapshot;
   return <div style={{ height: 800, display: "flex" }}>
     <GraphWorkbench state={state} routeType={route} selected="" setSelected={noop} selectedMergerId="" setSelectedMergerId={noop}
-      effectiveMessages={messages} isPlanning plannerStream={{ runId: "planner-route", stage: "planning", items }}
+      effectiveMessages={messages} isPlanning plannerStream={{ runId: "planner-route", stage: "planning", items, recoveringPlanningId }}
       onSendMessage={noop} onRequestConfirmation={noop} onControl={noop} onOpenEditor={noop}
       onOpenApproval={noop} onOpenFile={noop} repoInfo={null} config={config} active locked={false} pendingRequest={false}
       publishing={false} publicationFailed={false} nodes={[]} edges={[]} nodeTypes={{}} edgeTypes={{}} tokens={tokens} />

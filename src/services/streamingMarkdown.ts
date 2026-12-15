@@ -3,19 +3,20 @@ import { marked, type Token, type Tokens, type TokenizerAndRendererExtension } f
 import sanitize from "sanitize-html";
 import { shareJson } from "./structuralSharing";
 import { rememberLiveTail, renderLiveTail } from "./markdownLiveTail";
+import { fileReference } from "./markdownFileReferences";
 import { retryModuleUrl } from "./moduleRetry";
 import { isSafeInlineImageDataUrl, workspaceImagePath } from "./workspaceImages";
 
 // Model output and replayed transcripts are untrusted HTML. Parse with an
 // allowlist rather than trying to recognize executable markup with regexes.
-export function sanitizeHtml(html: string): string {
+export function sanitizeHtml(html: string, fileLinks = false): string {
   const clean = sanitize(html, {
     allowedTags: [...sanitize.defaults.allowedTags, "img", "details", "summary", "input"],
     allowedAttributes: {
       a: ["href", "title", "target", "rel"],
       img: ["src", "alt", "title", "width", "height", "data-workspace-path", "loading", "decoding", "referrerpolicy"],
       code: ["class"],
-      span: ["class"],
+      span: fileLinks ? ["class", "data-file-ref"] : ["class"],
       div: ["class"],
       th: ["align"],
       td: ["align"],
@@ -678,7 +679,7 @@ export function repairStreamingMarkdown(text: string): string {
   return preview === last ? normalized : normalized.slice(0, normalized.length - last.length) + preview;
 }
 
-function markdownOptions(literalHtml: boolean) {
+function markdownOptions(literalHtml: boolean, fileLinks = false) {
   const options = { ...marked.defaults, gfm: true, breaks: true };
   if (!literalHtml) return options;
   // Keep assistant parsing local: marked.use binds methods to a shared
@@ -699,20 +700,35 @@ function markdownOptions(literalHtml: boolean) {
       (/^<[a-z][\w-]*[ \t][^<>\n]*$/i.test(src) && src.includes("=") ? src : undefined);
     if (raw) return { type: "escape", raw, text: raw };
   }, ...(extensions.inline ?? [])] };
+  // Only assistant Markdown with literal HTML can emit this marker. Never
+  // give a workspace reference an href, even before the DOM is mounted.
+  if (fileLinks) {
+    options.extensions.renderers = {
+      ...extensions.renderers,
+      link(token) {
+        if (token.type !== "link" || !token.tokens || isNavigableHref(token.href) || !fileReference(token.href, true)) return false;
+        const label = this.parser.parseInline(token.tokens);
+        if (label.includes("<img")) return false;
+        return `<span data-file-ref="${escapeLinkText(token.href)}">${label}</span>`;
+      },
+    };
+  }
   return options;
 }
 
-// pi-goal-rail reads the original reply. Filter only the presentation/copy,
-// never the stored transcript or a literal example inside a code block.
-const completionMarker = "<promise>task_complete</promise>";
+// Filter goal and feedback signals only for presentation/copy, never in
+// the stored transcript or a literal example inside a code block.
+const completionMarkers = ["<promise>task_complete</promise>", "<ACCEPT>", "<FEEDBACK>"];
+const maxMarkerLineLength = Math.max(...completionMarkers.map(marker => marker.length)) + 3;
 
 export function visibleAssistantText(text: string, streaming = false): string {
   const end = text.trimEnd();
-  const suffix = end.slice(-completionMarker.length - 4);
+  const suffix = end.slice(-maxMarkerLineLength - 1);
   const line = suffix.slice(Math.max(suffix.lastIndexOf("\n"), suffix.lastIndexOf("\r")) + 1);
-  if (!line || line.length > completionMarker.length + 3) return text;
+  if (!line || line.length > maxMarkerLineLength) return text;
   const candidate = line.replace(/^ {0,3}/, "");
-  if (candidate !== completionMarker && !(streaming && end === text && completionMarker.startsWith(candidate))) return text;
+  const allowPartial = streaming && end === text;
+  if (!completionMarkers.some(marker => allowPartial ? marker.startsWith(candidate) : marker === candidate)) return text;
   // Use the same block grammar as the assistant, including fences inside
   // list items and fences following literal HTML. No inline parsing needed.
   const lexer = new marked.Lexer(markdownOptions(true));
@@ -743,7 +759,7 @@ function tokenContainsRawHtml(value: unknown): boolean {
  * source prefix. The result stays byte-for-byte equivalent to a full marked parse.
  */
 export class StreamingMarkdownCache {
-  constructor(private readonly literalHtml = false) {}
+  constructor(private readonly literalHtml = false, private readonly fileLinks = false) {}
   private inline = new Map<string, InlineEntry[]>();
   private blocks = new Map<string, BlockEntry>();
   private links = "";
@@ -756,15 +772,16 @@ export class StreamingMarkdownCache {
     const tail = streaming && this.tail && content.startsWith(this.previous) ? this.tail : undefined;
     this.previous = streaming ? content : "";
     this.tail = undefined;
+    const options = markdownOptions(this.literalHtml, this.fileLinks);
+    const clean = this.fileLinks && this.literalHtml ? (html: string) => sanitizeHtml(html, true) : sanitizeHtml;
     if (tail) {
-      const next = renderLiveTail(tail, source, sanitizeHtml);
+      const next = renderLiveTail(tail, source, clean, options);
       if (next) {
         this.tail = next.tail;
         this.stats.tailUpdates++;
         return { html: next.blocks.join(""), blocks: next.blocks };
       }
     }
-    const options = markdownOptions(this.literalHtml);
     const lexer = new marked.Lexer(options);
     lexer.blockTokens(source, lexer.tokens);
     const links = JSON.stringify(lexer.tokens.links);
@@ -803,7 +820,7 @@ export class StreamingMarkdownCache {
         const rendered = parser.parse(group);
         this.stats.parsedBlocks++;
         if (hasRawHtml) rawHtmlParts.push(rendered);
-        else sanitizedParts.push(sanitizeHtml(rendered));
+        else sanitizedParts.push(clean(rendered));
         continue;
       }
       const key = `${token.type}\0${token.raw}`;
@@ -813,7 +830,7 @@ export class StreamingMarkdownCache {
       if (!same) this.stats.parsedBlocks++;
       let sanitized = same ? cached.sanitized : undefined;
       if (!hasRawHtml && sanitized === undefined) {
-        sanitized = sanitizeHtml(rendered);
+        sanitized = clean(rendered);
       }
       nextBlocks.set(key, { token: same ? cached.token : token, html: rendered, sanitized });
       if (hasRawHtml) rawHtmlParts.push(rendered);

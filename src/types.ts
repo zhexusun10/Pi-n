@@ -394,6 +394,7 @@ export type PlannerAgentEvent =
 
 export type PlanStreamEvent =
   | { type: "run_started"; runId: string }
+  | { type: "planning_recovery"; runId: string; planningId: string }
   | { type: "route_decision"; planType: PlanMode }
   | { type: "graph_preview"; graph: Graph }
   | { type: "planner"; raw?: string; event?: PlannerAgentEvent }

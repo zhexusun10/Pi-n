@@ -8,6 +8,7 @@ import { runtimeService } from "../services/runtime";
 import { combineAbortSignals } from "../services/requestTimeout";
 import { VirtualizedTranscript } from "./VirtualizedTranscript";
 import { WorkspaceImageProvider } from "./WorkspaceImages";
+import { transcriptRetry } from "../services/transcriptRetry";
 import { liveOutputDelay, startVisibilityPolling } from "../services/visibilityPolling";
 import { isRuntimeEventsConnected, notifyExecutionSettled, RUNTIME_EVENTS_OUTPUT_WATCHDOG_MS, subscribeExecutionOutput, subscribeRuntimeEventsStatus } from "../services/runtimeEvents";
 import { cacheTranscriptWindow, executionTranscriptCache, executionTranscriptKey, transcriptFromCache } from "../services/transcriptCache";
@@ -20,6 +21,7 @@ import { collectHydrationRanges, extractHydratedCardPatches, hydrationKeyForItem
 import type { TranscriptItem } from "../types";
 import { TranscriptHistoryStatus } from "./TranscriptHistoryStatus";
 import { useStableCallback } from "../hooks/useStableCallback";
+import { TranscriptCatchUp, useTranscriptCatchUp } from "../hooks/useTranscriptCatchUp";
 import { useTranscriptReader } from "../hooks/useTranscriptReader";
 import { useAutoTranscriptHistory } from "../hooks/useAutoTranscriptHistory";
 import type { InlineSteerAttachment, LiveSteerMarker } from "../lib/pendingSteers";
@@ -253,6 +255,7 @@ function ExecutionHistory({
   // an entrance animation on entry; later live chunks still animate in.
   const [suppressInitialAppear] = useState(() => window !== null || (execution.outputBytes ?? 0) > 0);
   const windowRef = useRef(window);
+  const { catchingUp, recordPage } = useTranscriptCatchUp(suppressInitialAppear || settled);
   const [error, setError] = useState("");
   const failedOlder = useRef(false);
   const [retry, setRetry] = useState(0);
@@ -535,16 +538,19 @@ function ExecutionHistory({
       setReady(true);
       return () => abort.abort();
     }
-    let lastPullAt = 0;
+    let lastPullAt = -Infinity;
     let pendingTotalBytes = 0;
     let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+    const backoff = transcriptRetry();
     const stop = startVisibilityPolling(async () => {
+      const remaining = backoff.remaining();
+      if (remaining > 0) return remaining;
       const currentWin = windowRef.current;
       const currentProj = normalizeTranscriptProjection(currentWin);
       const before = currentWin && (currentProj === targetProjection || (targetProjection === "cards" && currentProj === undefined))
         ? currentWin : null;
       const offset = before?.end ?? 0;
-      lastPullAt = Date.now();
+      lastPullAt = performance.now();
       try {
         const upgradingFromSummary = !before && targetProjection !== "summary" && currentProj === "summary";
         const upgradeFullRange = upgradingFromSummary && targetProjection === undefined && settled && currentWin!.start === 0 && currentWin!.end <= 4 * 1024 * 1024;
@@ -586,6 +592,8 @@ function ExecutionHistory({
           const scroller = transcriptScrollParent(wrapperRef.current);
           if (scroller) transcriptAutoFillBudget(scroller).charge(normalizeTranscriptProjection(next) ? utf8Bytes(next.text) : (next.end - next.start));
         }
+        if (backoff.recovered() && !failedOlder.current) setError("");
+        recordPage(page.complete);
         publish(next); // Empty terminal pages still update settled/total.
         setReady(true);
         emptyPages = page.content ? 0 : emptyPages + 1;
@@ -598,8 +606,14 @@ function ExecutionHistory({
         // must degrade to timer reads instead of stalling the transcript.
         return isRuntimeEventsConnected() ? RUNTIME_EVENTS_OUTPUT_WATCHDOG_MS : liveOutputDelay(emptyPages);
       } catch (caught) {
-        if (!signal.aborted) { failedOlder.current = false; setError(String(caught)); setReady(true); }
-        return null;
+        if (signal.aborted) return null;
+        const delay = backoff.failed(caught, !settled);
+        // Keep the manual retry available for history and persistent outages.
+        if (delay === null || delay >= 1000 || settled) {
+          failedOlder.current = false;
+          setError(String(caught)); setReady(true);
+        }
+        return delay;
       }
     });
     const unsubscribeOutput = settled ? () => {} : subscribeExecutionOutput(runId, execution.id, event => {
@@ -611,7 +625,7 @@ function ExecutionHistory({
         return;
       }
       pendingTotalBytes = Math.max(pendingTotalBytes, event.totalBytes);
-      const wait = LIVE_OUTPUT_COALESCE_MS - (Date.now() - lastPullAt);
+      const wait = LIVE_OUTPUT_COALESCE_MS - (performance.now() - lastPullAt);
       if (wait <= 0) {
         if (coalesceTimer !== null) { clearTimeout(coalesceTimer); coalesceTimer = null; }
         stop.wake();
@@ -634,7 +648,7 @@ function ExecutionHistory({
       abort.abort();
       stop();
     };
-  }, [runId, execution.id, execution.status, settled, retry, publish, lifetime, endOffset, targetProjection, fullCacheKey]);
+  }, [runId, execution.id, execution.status, settled, retry, publish, lifetime, endOffset, targetProjection, fullCacheKey, recordPage]);
 
   const requestFullTranscript = useCallback(() => setFullRequested(true), []);
 
@@ -708,6 +722,7 @@ function ExecutionHistory({
       <Loader2 size={14} className="spin" aria-hidden="true" />
     </div> : <div key="output" className="execution-transcript-content" style={{ opacity: showOutput ? 1 : 0 }}>
       <ExecutionEnd.Provider value={inherited || endOffset !== undefined ? null : execution.completedAt}>
+      <TranscriptCatchUp.Provider value={catchingUp}>
       <VirtualizedTranscript compact output={displayedText} startOffset={window?.start ?? 0} settled={settled} awaitingOutput={awaitingOutput}
       suppressInitialAppear={suppressInitialAppear} onDeferredReveal={onDeferredReveal}
       parseCacheKey={`${runId}:execution:${execution.id}:${endOffset ?? "full"}${activeProjection ? `:${activeProjection}` : ""}`}
@@ -733,6 +748,7 @@ function ExecutionHistory({
       onUserResize={onUserResize}
       onCompactingChange={onCompactingChange ? notifyCompacting : undefined}
       emptyText={execution.status === "running" || execution.status === "paused" ? "" : t("该节点没有产生日志输出")} />
+      </TranscriptCatchUp.Provider>
       </ExecutionEnd.Provider>
     </div>}
     {inherited && endOffset === undefined && <BranchDivider />}

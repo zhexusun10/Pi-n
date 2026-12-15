@@ -462,6 +462,9 @@ static COMMANDS: &[Command] = &[
     json("get_file_diff", DurableOrActive, READ, |r| {
         get_file_diff(&r.body, r.service)
     }),
+    json("get_workspace_file_preview", Run, READ, |r| {
+        get_workspace_file_preview(&r.body, r.service)
+    }),
     json("open_workspace_file", RunOrActive, BOUNDED, |r| {
         open_workspace_file(&r.body, r.service)
     }),

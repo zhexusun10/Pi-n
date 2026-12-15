@@ -1,0 +1,59 @@
+export interface FileReference {
+  path: string;
+  line?: number;
+}
+
+// Be conservative in prose: a dotted identifier, domain or version is not a
+// file. Explicit Markdown destinations can name less common file types.
+const sourceExtension = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|rs|go|pyi?|rb|php|java|kts?|swift|[ch](?:pp|xx)?|cc|cs|mm?|dart|scala|lua|r|sql|sh|bash|zsh|fish|ps1|bat|css|scss|sass|less|html?|xml|mdx?|txt|rst|json[c5l]?|ya?ml|toml|ini|cfg|conf|lock|csv|tsv|graphql|proto|gradle|diff|patch|log)$/i;
+const specialName = /^(?:Dockerfile|Makefile|Gemfile|Rakefile|LICENSE|README|CHANGELOG|\.gitignore|\.gitattributes|\.editorconfig|\.env(?:\.[\w.-]+)?)$/;
+const location = /(?:#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:(\d+)(?::\d+)?(?:-\d+)?|[(（](?:line\s+|第\s*)(\d+)(?:\s*行)?[)）])/;
+const trailingLocation = new RegExp(`${location.source}$`, "i");
+const followingLocation = new RegExp(`^[ \\t]*${location.source}(?!\\w)`, "i");
+
+export function fileLocation(text: string, following = false) {
+  const match = (following ? followingLocation : trailingLocation).exec(text);
+  if (!match) return;
+  const line = Number(match[1] || match[2] || match[3]);
+  if (Number.isSafeInteger(line) && line > 0) return { line, index: match.index, text: match[0] };
+}
+
+export function fileReference(source: string, explicit = false): FileReference | undefined {
+  if (!source || source.length > 4096) return;
+  let value = source;
+  if (explicit) {
+    try { value = decodeURIComponent(value); } catch { return; }
+    value = value.replace(/^file:\/\/(?:localhost)?(?=\/)/i, "").replace(/^\/([a-z]:\/)/i, "$1");
+  }
+  const suffix = fileLocation(value);
+  const path = value.slice(0, suffix?.index).trimEnd().replace(/\\/g, "/").replace(/^\.\//, "");
+  const relative = path.replace(/^(?:[a-z]:)?\//i, "");
+  if (!relative || /[\x00-\x1f\x7f:?#<>"|*`]/.test(relative) || path.startsWith("~/") ||
+      relative.split("/").some(part => !part || /^(?:\.{1,2}|\.git|\.pi-n.*)$/i.test(part))) return;
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  if (explicit) {
+    if (/\.(?:png|jpe?g|gif|webp|bmp|avif|ico|svg)$/i.test(name)) return;
+    if (!/\.[\w-]+$/.test(name) && !specialName.test(name)) return;
+  } else {
+    if (!sourceExtension.test(name) && !specialName.test(name)) return;
+    if (path === "console.log" || /^(?:node|vue|next|nuxt|express|react|three|d3)\.js$/i.test(path)) return;
+    // Permit spaces inside a path in a code span, but not a command followed
+    // by a filename (e.g. `npm test src/app.ts` or `cat README.md`).
+    if (path.split("/", 1)[0].includes(" ") || !/^[\p{L}\p{N}_.@/+ -]+$/u.test(relative)) return;
+  }
+  return suffix ? { path, line: suffix.line } : { path };
+}
+
+// Consume a whole candidate once. In particular, never restart halfway
+// through a rejected URL or traversal and turn its last segment into a link.
+const proseCandidate = /(?:^|[\s(（【「，。：；、\p{Script=Han}])([a-z0-9_./@+\\:#-]+(?:[ \t]*[(（](?:line\s+|第\s*)\d+(?:\s*行)?[)）])?)(?=$|[\s)）】」，。：；、,;!?\p{Script=Han}]|\.(?:\s|$))/giu;
+
+export function* proseFileReferences(text: string) {
+  if (!/\.|Dockerfile|Makefile|Gemfile|Rakefile|LICENSE|README|CHANGELOG/.test(text)) return;
+  for (const match of text.matchAll(proseCandidate)) {
+    if (!match[1].includes(".") && !specialName.test(match[1])) continue;
+    const value = match[1].replace(/[.:]$/, "");
+    const reference = fileReference(value);
+    if (reference) yield { reference, value, index: match.index + match[0].length - match[1].length };
+  }
+}

@@ -1,7 +1,7 @@
 //! Read-only image previews for conversation workspaces and local filesystem paths.
 //! All files are validated as regular files (<= 20 MiB) and verified by content
 //! header/structure rather than trusting model-supplied extensions.
-use super::{argument, open_file_context, open_file_roots, resolve_open_file_target, ApiError, ApiResult, Service};
+use super::{argument, open_regular_file_limited, preview_roots, resolve_open_file_target, ApiError, ApiResult, Service};
 use std::{
     fs,
     io::Read,
@@ -165,25 +165,6 @@ fn resolve_image_target(
         }
     }
     resolve_from_roots_allowing_outside(workspace_roots, &validated)
-}
-
-fn open_regular_file_limited(target: &Path, max_bytes: u64, limit_error: &str) -> Result<fs::File, String> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(target).map_err(|error| error.to_string())?;
-    let metadata = file.metadata().map_err(|error| error.to_string())?;
-    if !metadata.is_file() {
-        return Err("Workspace image must be a regular file".into());
-    }
-    if metadata.len() > max_bytes {
-        return Err(limit_error.into());
-    }
-    Ok(file)
 }
 
 fn open_regular_image_file(target: &Path) -> Result<fs::File, String> {
@@ -506,21 +487,8 @@ pub(super) fn get_workspace_image(
     service: &Arc<Service>,
     body: &serde_json::Value,
 ) -> ApiResult<(Vec<u8>, &'static str)> {
-    let run_id: String = argument(body, "runId")?;
-    if run_id.is_empty() {
-        return Err("A Run ID is required for workspace images".into());
-    }
     let path: String = argument(body, "path")?;
-    let execution_id: Option<String> = argument(body, "executionId")?;
-    let context = {
-        let runtime = service.runtime.lock()?;
-        if runtime.state.run_id != run_id {
-            return Err(ApiError::conflict("Run does not match service"));
-        }
-        open_file_context(&runtime.state)
-    };
-    let scope = execution_id.map(|id| vec![id]);
-    let roots = open_file_roots(&context, scope.as_deref(), &["planner".into()])?;
+    let roots = preview_roots(service, body)?;
     let temp_roots = system_temp_image_roots();
     Ok(read_image(&roots, &temp_roots, &path)?)
 }
