@@ -1309,7 +1309,7 @@ test("accent color stages with Settings, keeps sidebar cards gray and updates bu
     });
     const bluePreview = await readPreview("blue");
     const blackPreview = await readPreview("black");
-    assert.equal(bluePreview.sidebarBg, "rgb(244, 244, 244)");
+    assert.equal(bluePreview.sidebarBg, "rgb(242, 242, 242)");
     assert.equal(blackPreview.sidebarBg, bluePreview.sidebarBg);
     assert.equal(bluePreview.bubbleBg, "rgb(239, 246, 255)");
     await blackOption.check();
@@ -1519,7 +1519,7 @@ test("custom hex accent color validates input, updates preview, applies on save,
       "rgb(225, 29, 72)",
       "preview updates live while editing primary hex",
     );
-    const sidebarBg = "rgb(244, 244, 244)";
+    const sidebarBg = "rgb(242, 242, 242)";
     const customPreview = accentGroup.locator(".settings-accent-preview.is-custom");
     const previewColor = selector => customPreview.locator(selector).evaluate(el => getComputedStyle(el).backgroundColor);
     assert.equal(await previewColor(".settings-accent-preview-bubble"), "rgb(253, 237, 240)", "auto-derived bubble tint");

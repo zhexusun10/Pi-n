@@ -8,7 +8,7 @@ import { ThinkingCard } from "./ThinkingCard";
 import { CompactedCard } from "./CompactedCard";
 import { TranscriptErrorCard } from "./TranscriptErrorCard";
 import { ActivitySummaryRow, NoticeTransitionRow, type CardsTransitionPhase } from "./ActivitySummaryRow";
-import { markCardsPresented } from "../services/cardAnimations";
+import { markCardsPresented, useCardAppear } from "../services/cardAnimations";
 import { EditableUserBubble, StreamingAssistantBubble } from "./views/ChatBubbles";
 import { AnimatedUserTurn } from "./AnimatedUserTurn";
 import { ReplyActions } from "./ReplyActions";
@@ -38,6 +38,8 @@ const PlannerRow = memo(function PlannerRow({ item, streaming, locked, editing, 
   onChildExpandedChange?: (child: TranscriptItem, expanded: boolean, card?: HTMLElement) => void;
 }) {
   const expand = useCallback((value: boolean, card?: HTMLElement) => onExpandedChange(item.id, value, card), [item.id, onExpandedChange]);
+  // Virtualization can remount a still-running reply after a scrollback.
+  const revealInitial = useCardAppear(streaming && item.type === "text" ? item.id : undefined, streaming);
   if (item.role === "user") return <AnimatedUserTurn id={item.id} animateAppear={item.animateAppear}
     className="chat-message-row user planner-user-turn">
     <EditableUserBubble text={stripPlannerContext(item.content || "")} timestamp={item.timestamp} images={item.images} files={item.files}
@@ -76,7 +78,7 @@ const PlannerRow = memo(function PlannerRow({ item, streaming, locked, editing, 
     }
     return <div className="chat-message-row assistant">
       <div className="chat-bubble-assistant chat-message-assistant">
-        <StreamingAssistantBubble content={item.content || ""} isStreaming={streaming} timing={item.piNTiming} />
+        <StreamingAssistantBubble content={item.content || ""} isStreaming={streaming} revealInitial={revealInitial} timing={item.piNTiming} />
         {item.reply && <ReplyActions reply={item.reply} />}
       </div>
     </div>;

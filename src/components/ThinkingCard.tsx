@@ -9,7 +9,7 @@ import { CollapsibleCardBody } from "./CollapsibleCardBody";
 import { CardReveal } from "./CardReveal";
 import { useCardAppear } from "../services/cardAnimations";
 import { useAutoExpandCot } from "../services/displayPreferences";
-import { notifyTranscriptContentGrowth, syncOverscrollContainment } from "../services/transcriptScroll";
+import { notifyTranscriptContentGrowth, syncOverscrollContainment, transcriptReadingTarget } from "../services/transcriptScroll";
 import { observeElementResize } from "../services/sharedResizeObserver";
 import { copyTextToClipboard } from "../services/externalLink";
 
@@ -55,7 +55,9 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
     // backlog after reasoning ended. Snap large backfills from empty (such as
     // upgrading a running summary projection to full output) so the card never
     // shrinks from shimmer to one line and grows across seconds while expanding.
-    const smoothContent = useSmoothStreamText(rawContent, isStreaming, isExpanded, 48, item?.id);
+    const smoothContent = useSmoothStreamText(rawContent, isStreaming, {
+      enabled: isExpanded, initialBackfillSnapChars: 48, streamKey: item?.id,
+    });
     const hasRenderedContent = Boolean(smoothContent.trim());
     // Sync continuous pulse keyframes to wall-clock phase on mount so remounting
     // across collapse/expand card transitions never flashes the icon back to 0%.
@@ -93,7 +95,14 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
       const body = bodyRef.current;
       if (!body) return;
       const target = body.scrollHeight - body.clientHeight;
-      if (body.scrollTop < target - 1) body.scrollTop = target;
+      if (body.scrollTop < target - 1) {
+        // Selection can start at the bottom without a wheel/scroll event.
+        if (transcriptReadingTarget(body)) {
+          userScrolledUpRef.current = true;
+          return;
+        }
+        body.scrollTop = target;
+      }
       lastScrollTopRef.current = body.scrollTop;
     };
 

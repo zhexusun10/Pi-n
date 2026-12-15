@@ -33,9 +33,9 @@ export type EditTranscriptUser = (
   text: string, replacement: string, userTurnOffset?: number, images?: ImageAttachment[], piMessageTimestamp?: number, editedImages?: ImageAttachment[],
 ) => boolean | void | Promise<unknown>;
 
-export const TranscriptRow = memo(function TranscriptRow({ item, expanded, cardsTransition, animateNotices, showNotices = false, getChildExpanded, onExpandedChange, onChildResize, onChildExpandedChange, editing, draft,
+export const TranscriptRow = memo(function TranscriptRow({ item, streamingText = false, revealInitial = false, expanded, cardsTransition, animateNotices, showNotices = false, getChildExpanded, onExpandedChange, onChildResize, onChildExpandedChange, editing, draft,
   onDraftChange, onStartEdit, onCancelEdit, onEditUser, steerAttachments }: {
-  item: TranscriptItem; expanded?: boolean;
+  item: TranscriptItem; streamingText?: boolean; revealInitial?: boolean; expanded?: boolean;
   cardsTransition?: CardsTransitionPhase;
   animateNotices?: boolean;
   showNotices?: boolean;
@@ -92,7 +92,8 @@ export const TranscriptRow = memo(function TranscriptRow({ item, expanded, cards
   }
   return <div className="chat-message-row assistant">
     <div className="chat-bubble-assistant chat-message-assistant">
-      <StreamingAssistantBubble content={item.content || ""} isStreaming={item.status === "running"} timing={item.piNTiming} />
+      <StreamingAssistantBubble content={item.content || ""} isStreaming={streamingText || item.status === "running"}
+        revealInitial={revealInitial} timing={item.piNTiming} />
       {item.reply ? <ReplyActions reply={item.reply} /> : item.finalResponseCopy && item.content?.trim() && (
         <ReplyActions reply={{ text: item.content.trim() }} />
       )}

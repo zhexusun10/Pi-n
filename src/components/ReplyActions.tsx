@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { Check, Copy, Split } from "lucide-react";
 import { t } from "../i18n";
 import { copyTextToClipboard } from "../services/externalLink";
+import { visibleAssistantText } from "../services/streamingMarkdown";
 import type { GraphEvent, ReplyCheckpoint, TranscriptItem } from "../types";
 import { MessageTime } from "./MessageTime";
 
@@ -40,7 +41,7 @@ export function ReplyActions({ reply }: { reply: NonNullable<TranscriptItem["rep
     <div className="chat-bubble-tools reply-actions">
       <MessageTime timestamp={reply.completedAt ?? executionEnd} />
       <button type="button" className={`chat-message-copy-btn${copied ? " copied" : ""}`}
-        aria-label={label} title={label} onClick={async () => setCopied(await copyTextToClipboard(reply.text))}>
+        aria-label={label} title={label} onClick={async () => setCopied(await copyTextToClipboard(visibleAssistantText(reply.text)))}>
         {copied ? <Check size={13} /> : <Copy size={13} />}
       </button>
       {checkpoint && conversation?.runId && !conversation.runId.startsWith("pending-") && (

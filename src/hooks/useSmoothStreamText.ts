@@ -19,27 +19,80 @@ export function appendStreamDelta(queue: string[], start: number, delta: string)
 }
 
 const word = /^[a-zA-Z0-9_]+$/;
-const closing = /^[，。、；：？！）》」』】…,.!?;:)]$/;
+const closing = /^[，。、；：？！）》」』】…”’,.!?;:)]$/;
+const opening = /^[（《「『【“‘(]$/;
 export function streamBatchEnd(queue: string[], start: number, count: number) {
   let end = Math.min(queue.length, start + count);
+  if (end < queue.length && opening.test(queue[end - 1])) end++;
   // If a whole word is available, commit it on one line rather than showing
   // its prefix against the right edge and moving it down a frame later.
   if (end < queue.length && word.test(queue[end - 1]) && word.test(queue[end])) {
     let boundary = end;
-    while (boundary < queue.length && boundary - end < 20 && word.test(queue[boundary])) boundary++;
+    while (boundary < queue.length && boundary - end < 8 && word.test(queue[boundary])) boundary++;
     if (boundary === queue.length || !word.test(queue[boundary])) end = boundary;
   }
-  for (let i = 0; i < 3 && end < queue.length && closing.test(queue[end]); i++) end++;
+  // In `**重点**。` the punctuation belongs to the last visible glyph. Don't
+  // paint it a frame later and push that glyph onto the next line.
+  for (let i = 0; i < 6 && end < queue.length; i++) {
+    const char = queue[end];
+    const paired = (char === "*" || char === "_") && (queue[end - 1] === char || queue[end + 1] === char);
+    if (!paired && !closing.test(char)) break;
+    end++;
+  }
   return end;
 }
-// 小增量保持逐字感；大段突发按剩余量追赶，避免排队时间随回复长度线性增长。
-// 慢帧最多补一帧，恢复可见或重新启动时不补偿空闲时间。
-function revealCount(pending: number, visible: number, elapsed: number, streaming: boolean): number {
-  const ticks = Number.isFinite(elapsed) ? Math.min(2, elapsed / FRAME_INTERVAL_MS) : 1;
-  const base = streaming ? Math.min(12, 1 + pending / 6) : 40;
-  // 短消息先按正常速度展开，避免第一批积压把卡片瞬间撑满。
-  const catchUp = Math.min(visible / 8, pending / (streaming ? 16 : 5));
-  return Math.ceil(Math.max(base, catchUp) * ticks);
+
+// Budget in approximate full-width characters, not events or frames. A short
+// word may borrow from the next tick, but a network stall never earns credit.
+const READING_RATE = 32;
+const LIVE_RATE_LIMIT = 66;
+const FINISH_RATE_LIMIT = 280;
+const WIDE_FINISH_LIMIT = 120;
+const FINISH_BUDGET_MS = 18_000;
+
+export function createStreamPace() {
+  return { rate: READING_RATE, credit: 0, finishRate: 0, finishElapsed: 0 };
+}
+
+export function nextStreamBatch(pace: ReturnType<typeof createStreamPace>, queue: string[], start: number,
+  elapsed: number, streaming: boolean): number {
+  const pending = queue.length - start;
+  const dt = Number.isFinite(elapsed) ? Math.min(elapsed, 48) : FRAME_INTERVAL_MS;
+  const liveRate = Math.min(LIVE_RATE_LIMIT, READING_RATE + pending / 10);
+  // A long final backfill can take several seconds. Ease toward a steady
+  // finishing pace instead of jumping to 40+ glyphs when message_end arrives.
+  if (!streaming) pace.finishRate = Math.max(pace.finishRate, Math.min(FINISH_RATE_LIMIT, pending / 7));
+  const target = Math.max(liveRate, pace.finishRate);
+  pace.rate += (target - pace.rate) * dt / 450;
+  // Keep ordinary replies below a line of Chinese per frame.
+  const wideCost = Math.max(1, pace.rate / WIDE_FINISH_LIMIT);
+  const glyphCost = (glyph: string) => glyph.charCodeAt(0) < 128 ? 0.5 : wideCost;
+  pace.credit += pace.rate * dt / 1000;
+  let end = start;
+  while (end < queue.length) {
+    const cost = glyphCost(queue[end]);
+    if (pace.credit < cost) break;
+    pace.credit -= cost;
+    end++;
+  }
+  // A fixed glyph cap alone can leave minutes of text queued after completion.
+  // Ease in a minimum progress rate for oversized backfills. Count only active
+  // frame time, never a hidden tab or a single long stall.
+  if (streaming) pace.finishElapsed = 0;
+  else {
+    const remaining = Math.max(dt, FINISH_BUDGET_MS - pace.finishElapsed);
+    pace.finishElapsed += dt;
+    const ramp = Math.min(1, pace.finishElapsed / 2000);
+    end = Math.max(end, start + Math.floor(pending * dt / remaining * ramp));
+  }
+  if (end === start) return start;
+  const boundary = streamBatchEnd(queue, start, end - start);
+  while (end < boundary) pace.credit -= glyphCost(queue[end++]);
+  if (/[。！？\n]/.test(queue[end - 1])) pace.credit -= 1;
+  // Slow single-token deliveries must not bank a burst for the next chunk.
+  if (end === queue.length) pace.credit = Math.min(0, pace.credit);
+  pace.credit = Math.max(-3, pace.credit);
+  return end;
 }
 
 /**
@@ -80,9 +133,12 @@ function saveSmoothStreamProgress(key: string, text: string) {
 export function useSmoothStreamText(
   targetText: string,
   isStreaming: boolean,
-  enabled = true,
-  initialBackfillSnapChars = 0,
-  streamKey?: string,
+  { enabled = true, initialBackfillSnapChars = 0, streamKey, revealInitial = false }: {
+    enabled?: boolean;
+    initialBackfillSnapChars?: number;
+    streamKey?: string;
+    revealInitial?: boolean;
+  } = {},
 ): string {
   const reduceMotion = useReducedMotion();
   const initialDisplayedRef = useRef<string | null>(null);
@@ -102,7 +158,8 @@ export function useSmoothStreamText(
       targetText.startsWith(cached.text) &&
       cached.text.length < targetText.length
         ? cached.text
-        : targetText;
+        : revealInitial && enabled && !reduceMotion && typeof document !== "undefined" && !document.hidden
+          ? "" : targetText;
   }
   const initialDisplayed = initialDisplayedRef.current;
   const [displayedText, setDisplayedText] = useState(initialDisplayed);
@@ -125,7 +182,7 @@ export function useSmoothStreamText(
   const wasEnabledRef = useRef(enabled);
   const reduceMotionRef = useRef(Boolean(reduceMotion));
   const streamKeyRef = useRef(streamKey);
-  const initialBackfillSnapCharsRef = useRef(initialBackfillSnapChars);
+  const paceRef = useRef(createStreamPace());
   const rafRef = useRef<number | null>(null);
   const lastTickRef = useRef(-Infinity);
   const commitStart = useRef<number | null>(null);
@@ -147,7 +204,6 @@ export function useSmoothStreamText(
   enabledRef.current = enabled;
   reduceMotionRef.current = Boolean(reduceMotion);
   streamKeyRef.current = streamKey;
-  initialBackfillSnapCharsRef.current = initialBackfillSnapChars;
 
   const stopLoop = useCallback(() => {
     if (rafRef.current !== null) {
@@ -163,6 +219,7 @@ export function useSmoothStreamText(
     displayedRef.current = target;
     commitStart.current = null;
     commitCost.current = 0;
+    paceRef.current = createStreamPace();
     waitForCluster.current = false;
     lastTickRef.current = -Infinity;
     stopLoop();
@@ -182,9 +239,10 @@ export function useSmoothStreamText(
     const elapsed = now - lastTickRef.current;
     const interval = Math.max(FRAME_INTERVAL_MS, Math.min(80, commitCost.current * 2.5));
     if (elapsed >= interval) {
-      const charsToPop = revealCount(pending, displayedRef.current.length, elapsed, streamingRef.current);
+      lastTickRef.current = now;
       const start = queueIndexRef.current;
-      let end = streamBatchEnd(queue, start, charsToPop);
+      let end = nextStreamBatch(paceRef.current, queue, start, elapsed, streamingRef.current);
+      if (end === start) { rafRef.current = requestAnimationFrame(tick); return; }
       // A trailing emoji may receive a joiner or modifier in the next event.
       // Give it one frame of lookahead. A dangling joiner or high surrogate
       // waits for the producer or stream end, without spinning rAF while idle.
@@ -196,7 +254,6 @@ export function useSmoothStreamText(
         waitForCluster.current = !incomplete;
         if (--end === start) { rafRef.current = requestAnimationFrame(tick); return; }
       } else waitForCluster.current = false;
-      lastTickRef.current = now;
       displayedRef.current += queue.slice(start, end).join("");
       queueIndexRef.current = end;
       pending = queue.length - end;
@@ -225,7 +282,10 @@ export function useSmoothStreamText(
     if (queueRef.current.length <= queueIndexRef.current) return;
     // Do not bypass the commit budget when a fast producer sends one token
     // per frame, or count an idle gap toward catch-up speed.
-    if (nowMs() - lastTickRef.current > 100) lastTickRef.current = -Infinity;
+    if (nowMs() - lastTickRef.current > 100) {
+      lastTickRef.current = -Infinity;
+      paceRef.current = createStreamPace();
+    }
     rafRef.current = requestAnimationFrame(tick);
   }, [tick]);
 
@@ -291,7 +351,7 @@ export function useSmoothStreamText(
       if (streamKeyRef.current) smoothStreamCache.delete(streamKeyRef.current);
       if (!enabledRef.current) {
         snapToTarget(targetRef.current, false);
-      } else if (typeof document !== "undefined" && document.hidden && initialBackfillSnapCharsRef.current > 0) {
+      } else if (typeof document !== "undefined" && document.hidden) {
         snapToTarget(targetRef.current, true);
       } else if (queueRef.current.length > queueIndexRef.current) {
         ensureLoop();
@@ -308,7 +368,7 @@ export function useSmoothStreamText(
     if (enabled) ensureLoop();
   }, [enabled, reduceMotion, ensureLoop, snapToTarget]);
 
-  // 页面隐藏时暂停打字循环，恢复可见时继续排空积压字符（已结束的思维链直接对齐完整内容）。
+  // 页面隐藏时暂停打字循环，已结束的内容在返回时直接展示，不补播动画。
   useEffect(() => {
     if (typeof document === "undefined") return;
     const onVisibility = () => {
@@ -316,7 +376,6 @@ export function useSmoothStreamText(
         stopLoop();
       } else if (
         !streamingRef.current &&
-        initialBackfillSnapCharsRef.current > 0 &&
         queueRef.current.length > queueIndexRef.current
       ) {
         snapToTarget(targetRef.current, true);

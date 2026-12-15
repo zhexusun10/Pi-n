@@ -5,6 +5,7 @@ import { isMacosPlatform } from "../../services/apiBase";
 import type { QueuedMessageAction } from "../../services/composerDrafts";
 import type { ChatMessageVersion, ImageAttachment, FileAttachment } from "../../types";
 import { MarkdownRenderer } from "../MarkdownRenderer";
+import { visibleAssistantText } from "../../services/streamingMarkdown";
 import { MessageTime } from "../MessageTime";
 import { useSmoothStreamText } from "../../hooks/useSmoothStreamText";
 import { markTextPaint, type TurnTiming } from "../../services/turnTiming";
@@ -20,7 +21,7 @@ import {
   resolveOriginalImagePath,
   unregisterImageBlobUrl,
 } from "../../services/originalImagePreview";
-import { notifyTranscriptContentGrowth, notifyTranscriptFinalOutput, transcriptScrollParent } from "../../services/transcriptScroll";
+import { notifyTranscriptContentGrowth, notifyTranscriptFinalOutput } from "../../services/transcriptScroll";
 import { copyTextToClipboard } from "../../services/externalLink";
 import { ambientHookSummary, HOOK_MESSAGE_PREFIX } from "../../services/ambientHookMessage";
 import { createUuid } from "../../lib/uuid";
@@ -69,10 +70,13 @@ function revokeEditableImageUrls(items: readonly EditableImageItem[]): void {
   }
 }
 
-export const StreamingAssistantBubble: React.FC<{ content: string; isStreaming: boolean; timing?: TurnTiming }> = React.memo(
-  ({ content, isStreaming, timing }) => {
-    const smoothText = useSmoothStreamText(content, isStreaming);
-    const stillTyping = isStreaming || smoothText.length < content.length;
+export const StreamingAssistantBubble: React.FC<{
+  content: string; isStreaming: boolean; revealInitial?: boolean; timing?: TurnTiming;
+}> = React.memo(
+  ({ content, isStreaming, revealInitial = isStreaming, timing }) => {
+    const revealed = useSmoothStreamText(content, isStreaming, { revealInitial });
+    const stillTyping = isStreaming || revealed.length < content.length;
+    const smoothText = visibleAssistantText(revealed, stillTyping);
     const bubbleRef = useRef<HTMLDivElement>(null);
     const previousTextRef = useRef(smoothText);
     // Pin synchronously before paint (after MarkdownRenderer's child layout
@@ -87,15 +91,13 @@ export const StreamingAssistantBubble: React.FC<{ content: string; isStreaming: 
       // Treat those actual changes as output, but not the initial mount of an
       // old row when the user scrolls through virtualized history.
       if (isStreaming || textChanged) notifyTranscriptFinalOutput(bubbleRef.current);
-      else {
-        const scroller = transcriptScrollParent(bubbleRef.current);
-        if (scroller && (scroller.dataset.transcriptFollowing === "true" || scroller.dataset.transcriptPreparing === "true")) {
-          notifyTranscriptContentGrowth(bubbleRef.current);
-        }
+      else if (bubbleRef.current?.closest('[data-transcript-following="true"], [data-transcript-preparing="true"]')) {
+        // Skip computed-style walks while mounting older rows above a reader.
+        notifyTranscriptContentGrowth(bubbleRef.current);
       }
     }, [smoothText, isStreaming, timing]);
     return <div ref={bubbleRef} style={{ display: "contents" }}>
-      <MarkdownRenderer content={smoothText} isStreaming={stillTyping} />
+      <MarkdownRenderer content={smoothText} isStreaming={stillTyping} literalHtml />
     </div>;
   }
 );

@@ -92,6 +92,68 @@ test("streaming Markdown appends in place and shades only fresh text without mov
   } finally { await context.close(); }
 });
 
+test("recognizing a streamed URL keeps the selection in the unchanged paragraph prefix", async () => {
+  const { context, page, errors } = await fixture("markdownCopy");
+  try {
+    await page.evaluate(() => window.audit.setMarkdown("请选中这一段 https://", true));
+    const paragraph = page.locator(".markdown-content.streaming p");
+    await paragraph.evaluate(el => {
+      getSelection().setBaseAndExtent(el.firstChild, 3, el.firstChild, 0);
+      window.audit.setMarkdown("请选中这一段 https://example.com", true);
+    });
+    await paragraph.locator("a").waitFor();
+    assert.deepEqual(await page.evaluate(() => {
+      const s = getSelection();
+      return [s.toString(), s.anchorOffset, s.focusOffset];
+    }), ["请选中", 3, 0]);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("a second streamed bold label at the wrap edge never flashes a line or shifts the first label", async () => {
+  const { context, page, errors } = await fixture("markdownCopy", undefined, "no-preference");
+  try {
+    await page.evaluate(() => {
+      const root = document.querySelector("#root");
+      root.className = "chat-message-assistant";
+      root.style.cssText = "width:360px;padding:0";
+      window.audit.setMarkdown("**结论", true);
+    });
+    const first = page.locator(".markdown-content strong").first();
+    await first.waitFor();
+    const result = await first.evaluate(async label => {
+      const p = label.parentElement;
+      const root = document.querySelector("#root");
+      const render = async (text, live = true) => {
+        window.audit.setMarkdown(text, live);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      };
+      const top = element => element.getBoundingClientRect().top - p.getBoundingClientRect().top;
+      const firstTop = top(label);
+      const base = "**结论：**建议保留，";
+      await render(base);
+      // Fit the first line exactly, so even one transient asterisk wraps.
+      const range = new Range();
+      range.selectNodeContents(p);
+      root.style.width = `${Math.ceil(range.getBoundingClientRect().width) + 1}px`;
+      const line = p.offsetHeight;
+      const frames = [];
+      for (const suffix of ["*", "**", "**风", "**风险", "**风险*", "**风险**", "**风险**需", "**风险**需确认"]) {
+        await render(base + suffix, !suffix.endsWith("确认"));
+        const second = p.querySelectorAll("strong")[1];
+        frames.push({ height: p.offsetHeight, text: p.textContent, top: top(label), second: second && top(second) });
+      }
+      return { line, firstTop, frames, retained: label.isConnected };
+    });
+    assert.ok(result.retained);
+    const { line, firstTop, frames } = result;
+    assert.deepEqual(frames.map(f => f.height), [line, line, ...Array(6).fill(2 * line)]);
+    assert.ok(frames.every(f => !f.text.includes("*") && f.top === firstTop), JSON.stringify(frames));
+    assert.ok(frames.slice(2).every(f => f.second === firstTop + line), JSON.stringify(frames));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("streaming mixed prose keeps earlier glyphs on the same line as a path grows and prose resumes", async () => {
   const { context, page, errors } = await fixture("markdownCopy", undefined, "no-preference");
   try {
@@ -926,9 +988,11 @@ test("Markdown block copy controls copy only their current code and recover from
     await buttons.first().click();
     await page.waitForFunction(() => window.audit.copies.length === 3);
     assert.equal(await page.evaluate(() => window.audit.copies.at(-1)), "echo streaming\n");
-    await page.evaluate(() => window.audit.setMarkdown("```sh\necho streaming updated", true));
+    await buttons.first().focus();
+    await page.evaluate(() => window.audit.setMarkdown("```sh\necho streaming updated\n```\n\nNext paragraph", true));
     await page.waitForFunction(() => document.querySelector("pre code")?.textContent === "echo streaming updated\n");
-    await buttons.first().click();
+    assert.ok(await buttons.first().evaluate(el => el === document.activeElement), "finishing the block must keep copy focus");
+    await page.keyboard.press("Enter");
     await page.waitForFunction(() => window.audit.copies.length === 4);
     assert.equal(await page.evaluate(() => window.audit.copies.at(-1)), "echo streaming updated\n");
 

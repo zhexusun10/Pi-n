@@ -310,7 +310,7 @@ test("branch from a sidebar card or an exact reply and copy only its final text"
   const answer = (id, timestamp, text) => ({ type: "message", id, message: { role: "assistant", timestamp, stopReason: "stop",
     content: [{ type: "thinking", thinking: "private" }, { type: "text", text }] } });
   const started = Date.UTC(2026, 0, 1, 9, 59, 30);
-  const first = answer("entry1", started, "**First** answer");
+  const first = answer("entry1", started, "**First** answer\n<promise>task_complete</promise>");
   first.message.durationMs = 61_000;
   const log = [first, { type: "message", id: "user2", message: { role: "user", content: "Follow up" } },
     answer("entry2", 21, "Second answer")].map(JSON.stringify).join("\n") + "\n";
@@ -337,6 +337,7 @@ test("branch from a sidebar card or an exact reply and copy only its final text"
     const stream = page.locator(".serial-turns-container");
     await expect(stream).toContainText(/Opening.*First answer.*Follow up.*Second answer.*从这里开始被分支的新对话/s);
     const row = stream.locator(".chat-bubble-assistant").filter({ hasText: "First answer" });
+    await expect(row.locator(".markdown-content")).toHaveText("First answer");
     const copy = row.getByRole("button", { name: "复制", exact: true });
     const time = row.locator(".reply-actions time");
     const branch = row.getByRole("button", { name: "分支", exact: true });
@@ -980,7 +981,7 @@ test("sidebar cards have rounder corners and sent bubbles match the conversation
         const style = getComputedStyle(element);
         return [style.backgroundColor, style.borderColor, style.boxShadow];
       });
-      assert.deepEqual(colors, [card === other ? "rgb(248, 248, 248)" : "rgb(244, 244, 244)", "rgba(0, 0, 0, 0)", "none"],
+      assert.deepEqual(colors, [card === other ? "rgb(246, 246, 246)" : "rgb(242, 242, 242)", "rgba(0, 0, 0, 0)", "none"],
         "hovered and selected card backgrounds stay neutral without borders or shadows");
     }
   } finally { await context.close(); }

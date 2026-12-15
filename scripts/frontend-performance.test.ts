@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { marked } from "marked";
 import { appendItemDelta } from "../src/services/transcriptUpdates.ts";
-import { appendStreamDelta, streamBatchEnd } from "../src/hooks/useSmoothStreamText.ts";
+import { appendStreamDelta, createStreamPace, nextStreamBatch, streamBatchEnd } from "../src/hooks/useSmoothStreamText.ts";
 import { closeThinkingItems, updateThinkingItems, finalizeThinkingItems } from "../src/services/thinkingTranscript.ts";
 import { shareById, shareJson } from "../src/services/structuralSharing.ts";
 import { StreamingMarkdownCache, repairStreamingMarkdown, sanitizeHtml } from "../src/services/streamingMarkdown.ts";
@@ -283,6 +283,49 @@ test("stream batches keep pending graphemes, words and closing punctuation toget
   assert.equal(streamBatchEnd(queue, 1, 4), 6);
   assert.equal(streamBatchEnd(queue, 6, 2), queue.length);
   assert.equal(streamBatchEnd(Array(100).fill("a"), 0, 5), 5, "do not drain an entire ID in one frame");
+  const bold = Array.from("**重点**。下一段");
+  for (const end of [4, 5, 6]) assert.equal(streamBatchEnd(bold, 0, end), 7, "keep closing punctuation with bold text");
+  assert.equal(streamBatchEnd(Array.from("风险（高）**，注意"), 0, 3), 8, "keep brackets and closing markers together");
+});
+
+test("stream pace stays steady across frame rates, stalls and end-of-message bursts", () => {
+  const queue = Array(1800).fill("文");
+  const sparse = createStreamPace();
+  for (let tick = 0; tick < 20; tick++) nextStreamBatch(sparse, ["字"], 0, 75, true);
+  assert.ok(nextStreamBatch(sparse, queue, 0, 33, true) <= 2, "slow deltas cannot bank a later burst");
+  for (const interval of [32, 40, 48]) {
+    const pace = createStreamPace();
+    let shown = 0;
+    for (let time = 0; time < 1000; time += interval) {
+      const next = nextStreamBatch(pace, queue, shown, interval, true);
+      assert.ok(next - shown <= 4, "a large queue cannot force a jump");
+      shown = next;
+    }
+    assert.ok(shown >= 45 && shown <= 60, `first second at ${interval}ms: ${shown}`);
+    const resumed = nextStreamBatch(pace, queue, shown, 3000, false);
+    assert.ok(resumed - shown <= 4, "no catch-up burst after a long frame or message_end");
+    shown = resumed;
+    for (let frame = 0; frame < 600 && shown < queue.length; frame++) {
+      const next = nextStreamBatch(pace, queue, shown, interval, false);
+      assert.ok(next - shown <= 6, "even the fastest drain reveals only a few wide glyphs");
+      shown = next;
+    }
+    assert.equal(shown, queue.length);
+  }
+});
+
+test("very long completed answers do not keep typing for minutes", () => {
+  for (const glyph of ["文", "a"]) {
+    const queue = Array(20_000).fill(glyph);
+    const pace = createStreamPace();
+    let shown = 0;
+    for (let ms = 0; ms < 20_000 && shown < queue.length; ms += 40) {
+      const next = nextStreamBatch(pace, queue, shown, 40, false);
+      if (ms < 400) assert.ok(next - shown <= 20, "ease in, even for a large terminal backfill");
+      shown = next;
+    }
+    assert.equal(shown, queue.length);
+  }
 });
 
 test("growing Markdown tables and fences reparse only the live suffix and safely exit on structural edits", () => {

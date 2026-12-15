@@ -1,6 +1,62 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { sanitizeHtml, StreamingMarkdownCache } from "../src/services/streamingMarkdown.ts";
+import { sanitizeHtml, StreamingMarkdownCache, visibleAssistantText } from "../src/services/streamingMarkdown.ts";
+
+// Run before any other view can initialize Marked's shared lexer.
+test("the first assistant delta renders bold without warming up another Markdown view", () => {
+  const cache = new StreamingMarkdownCache(true);
+  const label = "<p>这是<strong>结论：</strong>";
+  for (const suffix of ["", "*", "**"]) {
+    assert.equal(cache.render("这是**结论：" + suffix, true), label + "</p>\n");
+  }
+  const source = "这是**结论：**建议查看 https://example.org/a。";
+  const live = cache.render(source, true);
+  assert.ok(live.startsWith(label + "建议查看 "));
+  assert.match(live, /href="https:\/\/example.org\/a"/);
+  assert.equal(live, cache.render(source, false));
+});
+
+test("Assistant completion markers stay hidden during streaming and replay, except in examples", () => {
+  const marker = "<promise>task_complete</promise>";
+  for (let n = 1; n <= marker.length; n++) {
+    assert.equal(visibleAssistantText(`Done\n\n${marker.slice(0, n)}`, true), "Done");
+  }
+  assert.equal(visibleAssistantText(`Done\r\n  ${marker}\n`), "Done");
+  assert.equal(visibleAssistantText(`Done\r${marker}`), "Done");
+  for (const prefix of ["- ```html\n  ", "1. Example\n   ~~~\n   ", "<div>\n```html\n"]) {
+    assert.equal(visibleAssistantText(prefix + marker.slice(0, 8), true), prefix + marker.slice(0, 8));
+    assert.equal(visibleAssistantText(prefix + marker), prefix + marker);
+  }
+  assert.equal(visibleAssistantText(`- \`\`\`\n  example\n  \`\`\`\n${marker}`), "- ```\n  example\n  ```");
+  assert.equal(visibleAssistantText(marker), "");
+  assert.equal(visibleAssistantText("<promise>"), "<promise>");
+  for (const text of [`Example: ${marker}`, `${marker}\nMore`, `~~~html\n${marker}`, "```\n" + marker, `    ${marker}`, "<promise>other</promise>"]) {
+    assert.equal(visibleAssistantText(text, true), text);
+    assert.equal(visibleAssistantText(text), text);
+  }
+});
+
+test("Assistant HTML is literal without disabling Markdown or changing other views", () => {
+  const cache = new StreamingMarkdownCache(true);
+  const attributes = '<a href="https://example.org/">x</a> <span title="![x](chart.png)">';
+  for (let n = 1; n <= attributes.length; n++) {
+    assert.doesNotMatch(cache.render(attributes.slice(0, n), true), /<(?:a|img)\b/);
+  }
+  const source = '<div>Hello</div>\n\n**示例** <button>提交</button>\n\n<script>alert(1)</script>';
+  for (let n = 1; n <= source.length; n++) {
+    assert.doesNotMatch(cache.render(source.slice(0, n), true), /<(?:script|div|button)\b/);
+  }
+  for (const streaming of [true, false]) {
+    const html = cache.render(source, streaming);
+    assert.match(html, /&lt;div&gt;Hello&lt;\/div&gt;/);
+    assert.match(html, /<strong>示例<\/strong> &lt;button&gt;提交&lt;\/button&gt;/);
+    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    const tags = cache.render('<a href="https://example.org/">x</a> <span title="**label**">y</span>', streaming);
+    assert.equal(tags, '<p>&lt;a href="https://example.org/"&gt;x&lt;/a&gt; &lt;span title="**label**"&gt;y&lt;/span&gt;</p>\n');
+    assert.match(cache.render("<https://example.org/>", streaming), /<a href="https:\/\/example.org\/"/);
+  }
+  assert.match(new StreamingMarkdownCache().render('<div>Hello</div>', false), /<div>Hello<\/div>/);
+});
 
 const attacks = [
   '<img src="x" onerror="window.pwned=1">',
@@ -185,7 +241,7 @@ test("Chinese bold punctuation survives streaming, nested formatting and adjacen
 test("Chinese emphasis does not rewrite escapes, code, link targets or Latin punctuation", () => {
   const cache = new StreamingMarkdownCache();
   const source = [String.raw`\*\*结论：\*\*建议`, "`**结论：**建议`", "```md\n**结论：**建议\n```",
-    "中文 **Note:**word", "x**(test)**y", "a__b__c, 匹配*.ts和*.js。", "[文档](https://example.org/**a**)", "**未结束：\n"].join("\n\n");
+    "中文 **Note:**word", "x**(test)**y", "a__b__c, 匹配*.ts和*.js。", "[文档](https://example.org/**a**)", "**未结束：\n\n"].join("\n\n");
   for (const streaming of [true, false]) {
     const html = cache.render(source, streaming);
     assert.doesNotMatch(html, /<(?:strong|em)>/);
@@ -194,6 +250,37 @@ test("Chinese emphasis does not rewrite escapes, code, link targets or Latin pun
     assert.ok(html.includes("<code class=\"language-md\">**结论：**建议\n</code>"));
     assert.ok(html.includes('href="https://example.org/**a**"'));
   }
+});
+
+test("bold runs never expose a partial marker or lose their weight between streaming deltas", () => {
+  const cache = new StreamingMarkdownCache();
+  for (const source of [
+    "**结论：**建议保留，**风险（高）**需要确认。",
+    "**第一行\n第二行**和**后续**", "**加粗**\n**另一段**",
+    "- **处理**\n  - **第一项**，**第二项**。", "* **重点**\n* **结论**",
+    "**包含 *斜体* 的文字**", "**价格 < 3 元**，**请确认**。",
+    "***重要***：请看 __说明__ 和 __结论__。",
+  ]) {
+    let prefix = "", previous = "";
+    for (const char of source) {
+      prefix += char;
+      const html = cache.render(prefix, true);
+      assert.doesNotMatch(html, /[*_]/, prefix);
+      const bold = Array.from(html.matchAll(/<strong>([\s\S]*?)<\/strong>/g), m => m[1]).join("").replace(/<[^>]+>|\s/g, "");
+      assert.ok(bold.startsWith(previous), `${prefix}: ${previous} became ${bold}`);
+      previous = bold;
+    }
+    assert.equal(cache.render(source, true), cache.render(source, false), source);
+  }
+  for (const literal of ["__foo_bar__ next", "**a*b**", "x__y__z", "`**example**`", String.raw`\*\*text\*\*`,
+    "这是*斜体*", "**重点**还有*斜体*", "abc*def*", "***bold** italic*", "**a*b***"]) {
+    assert.equal(cache.render(literal, true), cache.render(literal, false), literal);
+  }
+  // A single newline can still continue a span. A paragraph break or the
+  // end of the stream must restore the literal unfinished source.
+  assert.equal(cache.render("**未结束：\n", true), "<p><strong>未结束：</strong></p>\n");
+  assert.equal(cache.render("**未结束：\n\n", true), "<p>**未结束：</p>\n");
+  assert.equal(cache.render("**未结束：\n", false), "<p>**未结束：</p>\n");
 });
 
 test("only live Markdown tails preview unfinished bold and code or hide a pending URL", () => {

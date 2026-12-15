@@ -122,14 +122,18 @@ function revealText(node: Text, start: number, end: number): void {
 }
 
 // Reconcile generated Markdown, including the cells of a growing GFM table.
-// Math, links, status icons and changes of structure use the parsed fragment.
+// Math, status icons and changes of structure use the parsed fragment.
 const flowTags = /^(?:P|H[1-6]|BLOCKQUOTE|UL|OL|LI|STRONG|EM|DEL|PRE|CODE|TABLE|THEAD|TBODY|TR|TH|TD)$/;
 function patchMarkdownNode(current: Node, next: Node, streaming: boolean): boolean {
   if (current.isEqualNode(next)) return true;
   if (current instanceof Text && next instanceof Text) {
-    // An authoritative replacement can remove a trailing blank line. It is
-    // not an append, even if the prefix before the final newline matches.
-    if (next.length < current.length) return false;
+    // A URL becoming a link moves the suffix into its own node. Truncate
+    // in place so a selection earlier in the paragraph survives that split.
+    if (next.length < current.length) {
+      if (!current.data.startsWith(next.data)) return false;
+      current.deleteData(next.length, current.length - next.length);
+      return true;
+    }
     // Marked adds a terminal newline to fenced code even mid-line.
     const newline = current.data.endsWith("\n") && next.data.endsWith("\n") ? 1 : 0;
     const start = current.length - newline;
@@ -145,10 +149,22 @@ function patchMarkdownNode(current: Node, next: Node, streaming: boolean): boole
     return current.dataset.workspacePath === path && (path !== undefined || current.getAttribute("src") === next.getAttribute("src")) &&
       ["alt", "title", "width", "height"].every(attr => current.getAttribute(attr) === next.getAttribute(attr));
   }
+  // Copy feedback changes the generated button's class and accessible name,
+  // not its identity. Replacing it on a code update would blur the button.
+  if (current instanceof HTMLButtonElement && current.matches(".code-copy-btn.copied") && next.classList.contains("code-copy-btn")) return true;
   if (current.classList.contains("code-block-wrapper") && next.classList.contains("code-block-wrapper")) {
     // Keep the scroller (including its measured overflow state) while code grows.
     const before = current.querySelector("code")?.textContent ?? "";
     if (!next.querySelector("code")?.textContent.startsWith(before.replace(/\n$/, ""))) return false;
+  } else if (current instanceof HTMLAnchorElement && next instanceof HTMLAnchorElement) {
+    // An autolink grows with the stream. Keep its keyboard focus and text
+    // node, using only the already sanitized destination from the new block.
+    const href = current.getAttribute("href");
+    const updated = next.getAttribute("href");
+    if (!href || !updated?.startsWith(href) || !next.textContent.startsWith(current.textContent) ||
+        current.attributes.length !== next.attributes.length || Array.from(next.attributes).some(attr =>
+          attr.name !== "href" && current.getAttribute(attr.name) !== attr.value)) return false;
+    if (updated !== href) current.setAttribute("href", updated);
   } else if (flowTags.test(current.tagName)) {
     if (current.attributes.length !== next.attributes.length ||
         Array.from(next.attributes).some(attr => current.getAttribute(attr.name) !== attr.value)) return false;
@@ -315,6 +331,7 @@ interface MarkdownRendererProps {
   content: string;
   className?: string;
   isStreaming?: boolean;
+  literalHtml?: boolean;
   streamingCursor?: boolean;
 }
 
@@ -382,11 +399,11 @@ const MarkdownHtmlBlocks: React.FC<MarkdownHtmlBlocksProps> = React.memo(({ bloc
 MarkdownHtmlBlocks.displayName = "MarkdownHtmlBlocks";
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
-  ({ content, className = "", isStreaming = false, streamingCursor = false }) => {
+  ({ content, className = "", isStreaming = false, literalHtml = false, streamingCursor = false }) => {
     const root = useRef<HTMLDivElement>(null);
     // Discard cached placeholder HTML once, without replacing settled DOM blocks.
     const [mathReady, setMathReady] = useState(false);
-    const cache = useMemo(() => new StreamingMarkdownCache(), [mathReady]);
+    const cache = useMemo(() => new StreamingMarkdownCache(literalHtml), [mathReady, literalHtml]);
     const copyTimers = useRef(new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>());
     const copyLabel = t("复制到剪贴板");
     const decoratedBlocksRef = useRef<{ label: string; map: Map<string, string> }>({

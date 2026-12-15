@@ -174,6 +174,16 @@ function cloneSegmentTail(items: TranscriptItem[]): TranscriptItem[] {
     (item.type === "tool_call" && item.status === "running") ? { ...item } : item);
 }
 
+// Execution logs don't attach a running status to text deltas. Keep just the
+// open message's tail in preview mode until message_end advances the boundary,
+// even if the typewriter catches up between two network chunks.
+function openTextId(items: TranscriptItem[], messageStart: number): string | undefined {
+  const last = items.length > messageStart ? items.at(-1) : undefined;
+  if (last?.type === "text" && last.role === "assistant" && !last.reply && !last.rawOutput && !last.finalResponseCopy) {
+    return last.id;
+  }
+}
+
 /** Detect output arriving in a forward read, including a delta and message_end
  * in the same chunk. Historical mounts and prepends must not reclaim follow. */
 function hasNewAssistantText(previous: TranscriptItem[], current: TranscriptItem[]): boolean {
@@ -840,6 +850,24 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
   }, [liveTextVersion]);
 
   const parsedItems = itemsRef.current;
+  const liveSegment = liveSource === undefined ? undefined : segmentStatesRef.current.get(liveSource);
+  const streamingTextId = settled ? undefined : !segmentedRef.current
+    ? openTextId(parsedItems, assistantStartIndexRef.current)
+    : liveSegment && openTextId(liveSegment.items, liveSegment.assistantStartIndex);
+  // A forward read can contain both the first delta and message_end, even
+  // just after the execution settles. Only pace a newly appended row, never
+  // the first fetch of persisted history or a remount of an existing reply.
+  const tail = (segmentedRef.current ? liveSegment?.items : parsedItems)?.at(-1);
+  const tailId = tail?.type === "text" && tail.role === "assistant" &&
+    !tail.rawOutput && !tail.finalResponseCopy && !tail.isError ? tail.id : undefined;
+  // The first output of an empty live execution has no parse cursor to advance.
+  const version = !output && !suppressInitialAppear ? -1 : liveTextVersion;
+  const presented = useRef({ version, tailId, live: !settled });
+  const revealInitialId = presented.current.live && presented.current.version !== version &&
+    presented.current.tailId !== tailId ? tailId : undefined;
+  useLayoutEffect(() => {
+    presented.current = { version, tailId, live: !settled || (awaitingOutput && presented.current.live) };
+  }, [version, tailId, settled, awaitingOutput]);
   // A local prompt whose durable revision has not loaded must not appear at
   // the end of the conversation. If that revision starts at byte zero but its
   // log omitted the user row, insert the fallback at the revision boundary,
@@ -1301,13 +1329,14 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
   const cancelEdit = useCallback(() => setEditingUser(null), []);
   const getChildExpanded = useCallback((id: string) => expandedRows.current.get(id), []);
   const renderRow = useCallback((item: TranscriptItem, _index?: number, allowTransition = true) => <TranscriptRow item={item}
+    streamingText={item.id === streamingTextId} revealInitial={item.id === revealInitialId}
     expanded={expandedRows.current.get(item.id)} cardsTransition={allowTransition ? cardsTransition : "idle"} animateNotices={animateNotices}
     showNotices={effectiveShowNotices} getChildExpanded={getChildExpanded} onExpandedChange={handleExpandedChange} onChildResize={onUserResize}
     onChildExpandedChange={handleChildExpandedChange}
     editing={editingUser === item.id} draft={editingUser === item.id ? userDraft : ""}
     onDraftChange={setUserDraft} onStartEdit={startEdit} onCancelEdit={cancelEdit} onEditUser={onEditUser}
     steerAttachments={steerRowAttachments.get(item.id)} />,
-    [cardsTransition, animateNotices, effectiveShowNotices, getChildExpanded, handleExpandedChange, handleChildExpandedChange, onUserResize, editingUser, userDraft, startEdit, cancelEdit, onEditUser, steerRowAttachments]);
+    [streamingTextId, revealInitialId, cardsTransition, animateNotices, effectiveShowNotices, getChildExpanded, handleExpandedChange, handleChildExpandedChange, onUserResize, editingUser, userDraft, startEdit, cancelEdit, onEditUser, steerRowAttachments]);
 
   const isEmptyTranscript = settled && items.length === 0 && !awaitingOutput;
 

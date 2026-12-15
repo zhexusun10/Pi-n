@@ -368,16 +368,16 @@ function localImagePreviews(tokens: Token[]): string {
   return [...previews.values()].join("");
 }
 
+function tokenizeEmStrong(this: InstanceType<typeof marked.Tokenizer<string, string>>, src: string, maskedSrc: string, prevChar?: string) {
+  // Treat the CJK boundary as a word break for an opening **. Delegate
+  // nesting and matching to Marked; leave identifiers and single * alone.
+  const cjkBoundary = prevChar && src.startsWith("**") && cjkText.test(prevChar + src.slice(2, 3));
+  return marked.Tokenizer.prototype.emStrong.call(this, src, maskedSrc, cjkBoundary ? "" : prevChar);
+}
+
 marked.use({
   hooks: { emStrongMask: maskCjkStrongEnd },
-  tokenizer: {
-    emStrong(src, maskedSrc, prevChar) {
-      if (!prevChar || !src.startsWith("**") || !cjkText.test(prevChar + src.slice(2, 3))) return false;
-      // Treat the CJK boundary as a word break for an opening **. Delegate
-      // nesting and matching to Marked; leave identifiers and single * alone.
-      return marked.Tokenizer.prototype.emStrong.call(this, src, maskedSrc, "");
-    },
-  },
+  tokenizer: { emStrong: tokenizeEmStrong },
   renderer: {
     paragraph({ tokens }) {
       const previews = localImagePreviews(tokens);
@@ -459,13 +459,13 @@ function tokenizeBareLink(this: InstanceType<typeof marked.Tokenizer<string, str
 
 marked.use({ tokenizer: { url: tokenizeBareLink } });
 
-// Preview only the active line. Never invent a link/image destination: until
+// Preview only the active inline tail. Never invent a link/image destination: until
 // its closing parenthesis arrives the label is enough. The preview still goes
 // through the same Markdown parser and HTML allowlist as the final source.
 function previewInlineTail(line: string): string {
-  if (!/[*`\[$]/.test(line) || /^(?: {4}|\t)/.test(line)) return line;
+  if (!/[*_`\[$]/.test(line) || /^(?: {4}|\t)/.test(line)) return line;
   if (/^ {0,3}(?:\*|``)$/.test(line)) return "";
-  let strong = -1;
+  const emphasis: { marker: string; start: number }[] = [];
   let code = -1;
   let label = -1;
   let destination = -1;
@@ -499,8 +499,8 @@ function previewInlineTail(line: string): string {
       }
       continue;
     }
-    // Leave raw HTML and ambiguous delimiter runs to Marked.
-    if (char === "<") return line;
+    // A comparison such as `x < 5` must not turn off the bold preview.
+    if (char === "<" && /[a-z!?/]/i.test(line[i + 1] ?? "")) return line;
     if (char === "`") {
       if (line[i + 1] === "`") return line;
       code = i;
@@ -512,14 +512,40 @@ function previewInlineTail(line: string): string {
         depth = 1;
         i++;
       } else label = -1;
-    } else if (char === "*" && line[i + 1] === "*") {
-      if (line[i + 2] === "*") return line;
-      if (strong >= 0) strong = -1;
-      else if (!/\s/.test(line[i + 2] ?? "")) strong = i;
-      i++;
-    } else if (char === "*" && i === line.length - 1) {
-      if (strong >= 0) return line + "*";
-      if (line.indexOf("*") === i) return line.slice(0, i);
+    } else if (char === "*" || char === "_") {
+      const start = i;
+      while (line[i + 1] === char) i++;
+      const marker = line.slice(start, i + 1);
+      if (marker.length > 3) return line;
+      const open = emphasis.at(-1);
+      const afterWord = /[\p{L}\p{N}]/u.test(line[start - 1] ?? "");
+      // Don't invent nested emphasis inside a filename or a product like x*y.
+      if (marker.length === 1 && afterWord && /[\p{L}\p{N}]/u.test(line[i + 1] ?? "")) continue;
+      if (marker === open?.marker) {
+        emphasis.pop();
+      } else if (marker.length === 3 && emphasis.length === 2 && marker === emphasis[1].marker + emphasis[0].marker) {
+        emphasis.length = 0;
+      } else if (char === "_" && !open?.marker.startsWith("_") && afterWord) {
+        continue; // An identifier, not a new emphasis run.
+      } else if (i === line.length - 1) {
+        // An ambiguous intraword star or a split triple run may actually
+        // close valid emphasis. Keep it unless Marked left the outer opener
+        // behind (e.g. **label* parses as a literal star and an italic run).
+        if (line.indexOf(char) < start) {
+          const tail = marked.Lexer.lexInline(line).at(-1);
+          const outer = emphasis.find(run => run.marker.length >= 2);
+          if (tail && (tail.type === "em" || tail.type === "strong") &&
+              (!outer || line.length - tail.raw.length <= outer.start)) return line;
+        }
+        // A half opener must not flash as a literal star (or a list bullet),
+        // even after an earlier bold run. A half closer is completed below.
+        line = line.slice(0, start);
+        break;
+      } else if (!/\s/.test(line[i + 1])) {
+        // Leave more complex nesting to Marked rather than guessing its tree.
+        if (emphasis.length >= 2) return line;
+        emphasis.push({ marker, start });
+      }
     }
   }
   if (depth) {
@@ -528,7 +554,16 @@ function previewInlineTail(line: string): string {
     line = line.slice(0, start) + line.slice(label, destination + 1) + "()";
   }
   if (code >= 0) line = code === line.length - 1 ? line.slice(0, code) : line + "`";
-  if (strong >= 0) return line.length === strong + 2 ? line.slice(0, strong) : line.trimEnd() + "**";
+  // Preserve the outer weight while a nested italic span is still arriving.
+  // Single markers alone are too ambiguous to invent emphasis for.
+  const bold = emphasis.findIndex(({ marker }) => marker.length >= 2);
+  if (bold >= 0) {
+    line = line.trimEnd();
+    for (let i = emphasis.length - 1; i >= bold; i--) {
+      const { marker, start } = emphasis[i];
+      line = line.length === start + marker.length ? line.slice(0, start).trimEnd() : line + marker;
+    }
+  }
   return line;
 }
 
@@ -559,10 +594,15 @@ export function repairStreamingMarkdown(text: string): string {
   let fenceLen = 0;
   let fenceIndent = "";
   let paragraphStart = 0;
+  let priorStrong = -1;
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
     if (!close) {
-      if (!line.trim() || /^ {0,3}\|/.test(line)) paragraphStart = index + 1;
+      // One trailing newline may be a soft wrap. A blank line, new list item,
+      // heading or table row must not inherit a previous block's emphasis.
+      if ((!line.trim() && index < lines.length - 1) || /^ {0,3}(?:\||#{1,6}(?:\s|$))/.test(line)) paragraphStart = index + 1;
+      else if (/^ {0,3}(?:[-+*]|\d{1,9}[.)])\s/.test(line)) paragraphStart = index;
+      if (index < lines.length - 1 && (line.includes("**") || line.includes("__"))) priorStrong = index;
       const math = /^ {0,3}\$\$/.exec(line);
       if (math && findUnescapedDelimiter(line, math[0].length, "$$") === -1) {
         // A complete display can span blank lines. Only stop hiding an
@@ -622,14 +662,65 @@ export function repairStreamingMarkdown(text: string): string {
   }
   const last = lines[lines.length - 1];
   const preview = previewTableDivider(lines) ?? previewInlineTail(last);
-  if (preview === last) return normalized;
-  if (paragraphStart < lines.length - 1 && /[*`]/.test(last)) {
-    // A delimiter at the soft-wrapped tail can close an earlier line. Don't
-    // strip a real closing marker or append a second, synthetic one.
+  if (priorStrong >= paragraphStart || (preview !== last && paragraphStart < lines.length - 1 && /[*_`]/.test(last))) {
+    // Keep the original bold run open across soft wraps. A real closing
+    // delimiter on the next line must not be mistaken for another opener.
     const paragraph = lines.slice(paragraphStart).join("\n");
-    if (previewInlineTail(paragraph) === paragraph) return normalized;
+    const wrapped = previewInlineTail(paragraph);
+    if (wrapped === paragraph) return normalized;
+    // Only use a paragraph-wide preview if it leaves earlier text intact;
+    // a pending link or math delimiter must not swallow intervening lines.
+    const prefix = paragraph.slice(0, paragraph.length - last.length).trimEnd();
+    if (priorStrong >= paragraphStart && wrapped.startsWith(prefix)) {
+      return normalized.slice(0, normalized.length - paragraph.length) + wrapped;
+    }
   }
-  return normalized.slice(0, normalized.length - last.length) + preview;
+  return preview === last ? normalized : normalized.slice(0, normalized.length - last.length) + preview;
+}
+
+function markdownOptions(literalHtml: boolean) {
+  const options = { ...marked.defaults, gfm: true, breaks: true };
+  if (!literalHtml) return options;
+  // Keep assistant parsing local: marked.use binds methods to a shared
+  // tokenizer whose lexer rules may not have been initialized yet.
+  const tokenizer = new marked.Tokenizer(options);
+  tokenizer.emStrong = tokenizeEmStrong;
+  tokenizer.url = tokenizeBareLink;
+  tokenizer.html = tokenizer.tag = () => undefined;
+  options.tokenizer = tokenizer;
+  // Consume tags as one escaped token. Otherwise a URL inside an attribute
+  // can become a clickable GFM link extending past the closing quote.
+  const extensions = options.extensions!;
+  options.extensions = { ...extensions, inline: [src => {
+    if (src[0] !== "<") return;
+    // An unfinished attribute must not briefly turn into a link or request
+    // a Markdown image before the closing quote and angle bracket arrive.
+    const raw = tokenizer.rules.inline.tag.exec(src)?.[0] ??
+      (/^<[a-z][\w-]*[ \t][^<>\n]*$/i.test(src) && src.includes("=") ? src : undefined);
+    if (raw) return { type: "escape", raw, text: raw };
+  }, ...(extensions.inline ?? [])] };
+  return options;
+}
+
+// pi-goal-rail reads the original reply. Filter only the presentation/copy,
+// never the stored transcript or a literal example inside a code block.
+const completionMarker = "<promise>task_complete</promise>";
+
+export function visibleAssistantText(text: string, streaming = false): string {
+  const end = text.trimEnd();
+  const suffix = end.slice(-completionMarker.length - 4);
+  const line = suffix.slice(Math.max(suffix.lastIndexOf("\n"), suffix.lastIndexOf("\r")) + 1);
+  if (!line || line.length > completionMarker.length + 3) return text;
+  const candidate = line.replace(/^ {0,3}/, "");
+  if (candidate !== completionMarker && !(streaming && end === text && completionMarker.startsWith(candidate))) return text;
+  // Use the same block grammar as the assistant, including fences inside
+  // list items and fences following literal HTML. No inline parsing needed.
+  const lexer = new marked.Lexer(markdownOptions(true));
+  lexer.blockTokens(end.replace(/\r\n?/g, "\n"), lexer.tokens);
+  let tail: Token | undefined = lexer.tokens.at(-1);
+  while (tail?.type === "list") tail = tail.items.at(-1)?.tokens.at(-1);
+  if (tail?.type === "code") return text;
+  return end.slice(0, -line.length).trimEnd();
 }
 
 type InlineEntry = { context: string; tokens: Token[]; state: InstanceType<typeof marked.Lexer>["state"] };
@@ -652,6 +743,7 @@ function tokenContainsRawHtml(value: unknown): boolean {
  * source prefix. The result stays byte-for-byte equivalent to a full marked parse.
  */
 export class StreamingMarkdownCache {
+  constructor(private readonly literalHtml = false) {}
   private inline = new Map<string, InlineEntry[]>();
   private blocks = new Map<string, BlockEntry>();
   private links = "";
@@ -672,7 +764,7 @@ export class StreamingMarkdownCache {
         return { html: next.blocks.join(""), blocks: next.blocks };
       }
     }
-    const options = { ...marked.defaults, gfm: true, breaks: true };
+    const options = markdownOptions(this.literalHtml);
     const lexer = new marked.Lexer(options);
     lexer.blockTokens(source, lexer.tokens);
     const links = JSON.stringify(lexer.tokens.links);

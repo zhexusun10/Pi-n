@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Scrolling up through long conversations no longer repeatedly repositions the history in a single frame as older short messages load.
+- Streaming no longer scrolls selected text or focused Markdown controls out of view. Growing web links and code copy buttons keep keyboard focus as the reply updates.
+- Streamed replies appear at a steadier pace and catch up after completion without leaving minutes of text queued. Previously loaded messages still appear immediately.
+- Assistant replies show HTML tags as text without turning their attributes into links. Streaming, replay, and copying hide the standalone trailing `/goal` completion marker but preserve it in code examples, including nested lists.
 - Sidebar scrollbars keep their rounded ends. In main and node conversations, hovering anywhere along the full height of the conversation’s right edge reveals the scrollbar without a click, even over the header or composer.
 - Workspace and conversation scrollbars now appear without a click near the sidebar’s right edge and hide when the pointer moves away. The resize handle leaves more room to scroll.
 - Failed dialog and graph downloads now offer a local retry without blanking the app or discarding the current composer. Escape can dismiss a loading dialog without closing Settings.
@@ -16,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Math rendering retries after a temporary download failure and recovers in place on reconnect.
 - Tab and Shift+Tab follow conversation order even after scrolling the focused card out of view. Folding a large group keeps keyboard focus on its heading.
 - First graph previews retain their entrance animation while the canvas loads.
+- Bold labels in streaming replies keep their weight and line height as text arrives. Split Markdown markers no longer flash a stray asterisk or briefly add a line at the right edge.
 - Streaming replies keep inline paths and surrounding text on stable lines, avoid splitting buffered emoji and words, and show a compact placeholder for unfinished formulas. A late screenshot above the viewport no longer moves the paragraph being read.
 - Completed tables return to natural column widths, and corrected code blocks no longer keep a deleted blank line. Streaming previews preserve formatting across line breaks and no longer hide text after shell substitutions.
 - Workspace images stay visible when a reply adds an HTML comment. Opening an image deck from the context menu now includes deferred images and keeps the selected slide as they load.
@@ -41,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sent messages use slightly softer text in the blue theme.
 - The Chinese sidebar now uses 工作区, 对话 and 设置 for Workspace, Conversation and Settings.
 - Wider sidebar cards have balanced padding and align with their headings. Workspace and Conversation both have 8px below their headings. Workspace cards show the name and active Git branch on one line, with the smaller branch label aligned to the bottom. The folder path remains available through the context menu.
-- Sidebar text now matches the medium weight of conversation text. Workspace and conversation titles use softer grays and darken equally on hover and selection, without changing weight.
+- Sidebar text now matches the medium weight of conversation text. Workspace and conversation titles use softer grays, with slightly darker backgrounds on hover and selection.
 - Conversation messages, drafts and all model names now use medium weight. The composer’s model and thinking level menus use medium weight for all options and indicate selection with a checkmark.
 - Reduced disk writes during streaming replies. New events and checkpoints in the same Run now share repeated large image data. Earlier versions cannot reopen conversations that use the new image references.
 - Long conversations now open and search faster, especially after many Planner turns or when messages contain many email addresses.

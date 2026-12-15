@@ -693,24 +693,89 @@ test("Planner forward output is distinguished from a historical prepend and fina
   } finally { await context.close(); }
 });
 
-test("live Node answer increments do not inherit the slow reasoning typewriter rate", { timeout: 30_000 }, async () => {
-  const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node", undefined, "no-preference");
-  try {
-    await page.getByText("Virtualized message 79", { exact: true }).waitFor();
-    await page.waitForTimeout(300);
-    await page.evaluate(() => window.audit.appendToolEvents([{
-      type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "SPEED_SEED" },
-    }]));
-    await page.getByText("SPEED_SEED", { exact: true }).waitFor();
-    const length = await page.evaluate(async () => {
-      window.audit.appendToolEvents([{ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "x".repeat(1800) } }]);
-      for (let frame = 0; frame < 45; frame++) await new Promise(resolve => requestAnimationFrame(resolve));
-      return [...document.querySelectorAll(".chat-message-assistant")].find(el => el.textContent.startsWith("SPEED_SEED"))?.textContent.length ?? 0;
-    });
-    assert.ok(length > 400, `the Node answer should drain at its prior rate, not 6 chars/frame: ${length}`);
-    assert.deepEqual(errors, []);
-  } finally { await context.close(); }
-});
+for (const view of ["node", "serial"]) {
+  test(`${view} keeps bold Markdown live across pauses between text deltas until message_end`, async () => {
+    const { context, page, errors } = await fixture(`latestScroll&layout=live-tool&view=${view}`, undefined, "no-preference");
+    try {
+      await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+      const row = page.locator(".chat-message-assistant .markdown-content").filter({ hasText: "建议保留" });
+      let text = "";
+      for (const [delta, visible, labels] of [
+        ["**结论：**建议保留，*", "结论：建议保留，", ["结论："]],
+        ["*风险*", "结论：建议保留，风险", ["结论：", "风险"]],
+        ["*需要确认。", "结论：建议保留，风险需要确认。", ["结论：", "风险"]],
+      ]) {
+        text += delta;
+        await page.evaluate(delta => window.audit.appendToolEvents([{
+          type: "message_update", assistantMessageEvent: { type: "text_delta", delta },
+        }]), delta);
+        await row.filter({ hasText: visible }).waitFor();
+        // Let the queue empty before the next event. No frame should switch
+        // the open row back to replay mode or expose the split delimiter.
+        const samples = await row.evaluate(async el => {
+          const samples = [];
+          for (let i = 0; i < 8; i++) {
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            samples.push([el.classList.contains("streaming"), el.textContent.trim()]);
+          }
+          return samples;
+        });
+        assert.deepEqual(samples, Array(8).fill([true, visible]));
+        assert.deepEqual(await row.locator("strong").allTextContents(), labels);
+      }
+      await page.evaluate(text => window.audit.appendToolEvents([{
+        type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] },
+      }]), text);
+      await page.locator(".markdown-content:not(.streaming)").filter({ hasText: "风险需要确认。" }).waitFor();
+      assert.equal(await page.locator(".chat-message-assistant .markdown-content.streaming").count(), 0);
+      assert.deepEqual(await row.locator("strong").allTextContents(), ["结论：", "风险"]);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
+
+for (const coalesced of [false, true]) {
+  test(`new answers reveal the first burst and finish at a reading pace (coalesced end: ${coalesced})`, async () => {
+    const layout = coalesced ? "live-tool" : "live-empty";
+    const { context, page, errors } = await fixture(`latestScroll&layout=${layout}&view=node`, undefined, "no-preference");
+    try {
+      if (coalesced) await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+      else await page.locator(".execution-transcript-content").waitFor({ state: "attached" });
+      const text = "慢慢展示这一段文字，保持阅读位置稳定。".repeat(4);
+      await page.evaluate(({ text, coalesced }) => {
+        const end = { type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } };
+        const frames = window.audit.revealFrames = [];
+        let finished = coalesced;
+        const observer = new MutationObserver(() => {
+          const row = [...document.querySelectorAll(".chat-message-assistant .markdown-content p")]
+            .find(el => el.textContent.startsWith("慢"));
+          const length = row?.textContent.length;
+          if (!length || frames.at(-1)?.length === length) return;
+          frames.push({ time: performance.now(), length });
+          if (!finished && length >= 12) {
+            finished = true;
+            window.audit.appendToolEvents([end]);
+          }
+          if (length === text.length) observer.disconnect();
+        });
+        observer.observe(document.querySelector(".initial-query-scroll"), { childList: true, subtree: true, characterData: true });
+        window.audit.appendToolEvents([
+          { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: text } },
+          ...(coalesced ? [end] : []),
+        ]);
+      }, { text, coalesced });
+      await page.locator(".markdown-content:not(.streaming) p").filter({ hasText: text }).waitFor();
+      const frames = await page.evaluate(() => window.audit.revealFrames);
+      const duration = frames.at(-1).time - frames[0].time;
+      assert.ok(duration > 1300 && duration < 6000, `expected a steady reveal, got ${duration} ms`);
+      for (const [i, frame] of frames.entries()) {
+        const added = frame.length - (frames[i - 1]?.length ?? 0);
+        assert.ok(added > 0 && added <= 4, `burst of ${added} characters at commit ${i}`);
+      }
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
 
 test("final text after a reasoning card becomes the conversation's bottom focus", { timeout: 45_000 }, async () => {
   const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node", undefined, "no-preference");

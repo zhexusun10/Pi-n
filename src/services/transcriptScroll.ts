@@ -2,6 +2,24 @@ import { CONVERSATION_BOTTOM_THRESHOLD, distanceFromBottom } from "./conversatio
 
 export const HISTORY_PREPEND_EVENT = "pi-n:history-prepend";
 export const FOLLOW_LATEST_EVENT = "pi-n:follow-latest";
+/** A selection or a focused control can identify the row being read even
+ * when the user hasn't scrolled. The virtualizer anchors that row on resize. */
+export const TRANSCRIPT_READING_TARGET_EVENT = "pi-n:transcript-reading-target";
+
+export function transcriptReadingTarget(container: HTMLElement): Element | null {
+  const doc = container.ownerDocument;
+  const selection = doc.getSelection();
+  const node = selection?.anchorNode;
+  if (node && !selection.isCollapsed && container.contains(node)) {
+    return node instanceof Element ? node : node.parentElement;
+  }
+  // A caret or selection in the separate composer must not pause the answer.
+  const active = doc.activeElement;
+  if (!active || active === container || !container.contains(active)) return null;
+  return active.matches(".markdown-content *, .chat-message-row textarea, [data-transcript-id] :focus-visible")
+    ? active : null;
+}
+
 /** A virtualized row-height correction moved the outer viewport; it is not a
  * reader scrolling back down to the latest output. */
 export const TRANSCRIPT_SCROLL_ADJUSTED_EVENT = "pi-n:transcript-scroll-adjusted";

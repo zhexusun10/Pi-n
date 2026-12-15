@@ -9,8 +9,8 @@ import {
 import { setCollapseCards } from "../../../services/displayPreferences";
 import {
   COMPOSER_HEIGHT_SYNC_EVENT, HISTORY_PREPEND_EVENT, TRANSCRIPT_CONTENT_GROWTH_EVENT,
-  TRANSCRIPT_FINAL_OUTPUT_EVENT, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, isNestedScrollGesture,
-  isScrollbarPointer, observeScrollGestures, scrollKeyDirection,
+  TRANSCRIPT_FINAL_OUTPUT_EVENT, TRANSCRIPT_READING_TARGET_EVENT, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, isNestedScrollGesture,
+  isScrollbarPointer, observeScrollGestures, scrollKeyDirection, transcriptReadingTarget,
 } from "../../../services/transcriptScroll";
 import { TRANSCRIPT_REVEAL_FALLBACK_MS } from "../../../services/transcriptPaging";
 import { smoothScrollToLatest } from "../../../services/smoothConversationScroll";
@@ -474,15 +474,50 @@ export function useConversationViewport({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.target as HTMLElement).closest("input, textarea, [contenteditable=true]")) return;
+      const target = event.target as HTMLElement;
+      if (target.closest("input, textarea, [contenteditable=true]") ||
+          (event.key === " " && target.closest("button, [role=button]"))) return;
       if (isNestedScrollGesture(event, el)) return;
       const direction = scrollKeyDirection(event);
       if (direction) applyReaderIntent(direction);
+    };
+    // Selection and Tab navigation can start on the newest line, without
+    // moving scrollTop. Give them the same priority as an upward gesture,
+    // including over a final-output recovery already queued for this frame.
+    let readingTarget: Element | null = null;
+    let pausedFollow = false;
+    const syncReadingTarget = () => {
+      let target = transcriptReadingTarget(el);
+      if (target === readingTarget) return;
+      if (target && target === document.activeElement) {
+        // An offscreen focus({ preventScroll: true }) is not navigation.
+        const bounds = target.getBoundingClientRect(), viewport = el.getBoundingClientRect();
+        if (bounds.bottom <= viewport.top || bounds.top >= viewport.bottom) target = null;
+      }
+      if (!target) {
+        // Blur/deselect before any growth is a no-op. Never jump over text
+        // that arrived while reading; Latest or scrolling down resumes follow.
+        if (pausedFollow && !historyReadingRef.current && !scrollbarGestureRef.current && remainingScroll(el) <= 2) {
+          userGestureUpRef.current = false;
+          setUserScrolledUp(false);
+        }
+        readingTarget = null;
+        pausedFollow = false;
+        return;
+      }
+      if (!readingTarget) pausedFollow = shouldFollowOutput();
+      readingTarget = target;
+      stopLatestForReader();
+      userScrolledAwayRef.current = true;
+      userGestureUpRef.current = true;
+      setUserScrolledUp(true);
+      el.dispatchEvent(new CustomEvent(TRANSCRIPT_READING_TARGET_EVENT, { detail: target }));
     };
     let focusFrame: number | null = null;
     const onFocusIn = (event: FocusEvent) => {
       const target = event.target;
       if (!(target instanceof HTMLElement) || target === el) return;
+      syncReadingTarget();
       if (latestScrollRef.current) stopLatestForReader();
       const distance = remainingScroll(el);
       // Browsers can scroll the focused element into view before focusin and
@@ -546,6 +581,8 @@ export function useConversationViewport({
     el.addEventListener(TRANSCRIPT_SCROLL_ADJUSTED_EVENT, onTranscriptScrollAdjusted);
     el.addEventListener("pointerdown", onPointerDown);
     el.addEventListener("focusin", onFocusIn);
+    el.addEventListener("focusout", syncReadingTarget);
+    document.addEventListener("selectionchange", syncReadingTarget);
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerUp);
     el.addEventListener("keydown", onKeyDown);
@@ -557,6 +594,8 @@ export function useConversationViewport({
       el.removeEventListener(TRANSCRIPT_SCROLL_ADJUSTED_EVENT, onTranscriptScrollAdjusted);
       el.removeEventListener("pointerdown", onPointerDown);
       el.removeEventListener("focusin", onFocusIn);
+      el.removeEventListener("focusout", syncReadingTarget);
+      document.removeEventListener("selectionchange", syncReadingTarget);
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerUp);
       scrollbarGestureRef.current = null;

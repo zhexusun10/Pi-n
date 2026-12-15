@@ -4,6 +4,45 @@ import { registerFrontendAudit } from "./fixtures/frontend-audit-ui.mjs";
 
 const { fixture } = registerFrontendAudit(import.meta.url);
 
+test("upward scrollback through short replies never cascades multiple spacer corrections in one frame", async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=virtualized", undefined, "no-preference");
+  try {
+    const scroller = page.locator(".initial-query-scroll.conversation-ready");
+    await scroller.getByText("Virtualized message 499", { exact: true }).waitFor();
+    const result = await scroller.evaluate(async el => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      await frame(); await frame();
+      const step = 175;
+      const view = el.getBoundingClientRect();
+      let corrections = 0, peak = 0, total = 0, drift = 0;
+      const count = () => { corrections++; };
+      el.addEventListener("pi-n:transcript-scroll-adjusted", count);
+      try {
+        el.dispatchEvent(new WheelEvent("wheel", { deltaY: -step, bubbles: true }));
+        for (let i = 0; i < 36; i++) {
+          const row = [...el.querySelectorAll("[data-transcript-id]")].find(item => {
+            const top = item.getBoundingClientRect().top;
+            return top >= view.top && top < view.top + 100;
+          });
+          if (!row) throw new Error(`exposed an empty spacer at frame ${i}`);
+          const before = row.getBoundingClientRect().top;
+          corrections = 0;
+          el.scrollTop -= step;
+          await frame();
+          if (!row.isConnected) throw new Error(`unmounted a visible reply at frame ${i}`);
+          drift = Math.max(drift, Math.abs(row.getBoundingClientRect().top - before - step));
+          peak = Math.max(peak, corrections);
+          total += corrections;
+        }
+        return { drift, peak, total };
+      } finally { el.removeEventListener("pi-n:transcript-scroll-adjusted", count); }
+    });
+    assert.ok(result.total > 1, "exercise multiple windows of unmeasured history");
+    assert.ok(result.drift <= 1 && result.peak === 1, JSON.stringify(result));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("a row measured before a pending wheel scroll is corrected when the gesture lands", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await fixture("virtualScroll&count=25");
   try {
@@ -258,8 +297,8 @@ test("a scrollbar drag that starts near the bottom remains a reading gesture", {
   } finally { await context.close(); }
 });
 
-for (const gesture of ["wheel", "touch", "keyboard"]) {
-  test(`${gesture} scrolling the final answer does not let a draining CoT push it out of view`, { timeout: 30_000 }, async () => {
+for (const gesture of ["wheel", "touch", "keyboard", "selection"]) {
+  test(`${gesture} on the final answer does not let a draining CoT push it out of view`, { timeout: 30_000 }, async () => {
   const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node", undefined, "no-preference");
   try {
     await page.getByText("Virtualized message 79", { exact: true }).waitFor();
@@ -316,6 +355,10 @@ for (const gesture of ["wheel", "touch", "keyboard"]) {
         const marker = [...el.querySelectorAll("p")].find(p => p.textContent.includes("ANSWER_READING_ANCHOR"));
         window.audit.readingAnchorStart = { top: marker.getBoundingClientRect().top,
           cardHeight: el.querySelector(".thinking-card").getBoundingClientRect().height };
+        if (gesture === "selection") {
+          getSelection().setBaseAndExtent(marker.firstChild, 0, marker.firstChild, 6);
+          return;
+        }
         if (gesture === "touch") {
           const touch = clientY => new Touch({ identifier: 9, target: marker, clientY });
           marker.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [touch(100)] }));
@@ -330,6 +373,12 @@ for (const gesture of ["wheel", "touch", "keyboard"]) {
         el.dispatchEvent(new Event("scroll"));
         if (gesture === "scrollbar") window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 9 }));
       }, gesture);
+    }
+    if (gesture === "selection") {
+      // Copying the selection is not a scroll gesture. Keep the same row
+      // anchored even when the conversation receives the shortcut.
+      await page.waitForFunction(() => !document.querySelector(".initial-query-scroll").dataset.transcriptFollowing);
+      await scroller.dispatchEvent("keydown", { key: "c", ctrlKey: true });
     }
     await page.waitForTimeout(800);
     const state = await scroller.evaluate(el => {
@@ -346,7 +395,8 @@ for (const gesture of ["wheel", "touch", "keyboard"]) {
     assert.equal(state.following, null, `the upward gesture must stop bottom-following: ${JSON.stringify(state)}`);
     if (gesture === "wheel" || gesture === "wheel-small") assert.equal(state.start.target, state.start.answerRow,
       `the real wheel must target the answer, not the growing card: ${JSON.stringify(state)}`);
-    const scrollDelta = gesture === "wheel-small" ? 10 : 50;
+    if (gesture === "selection") assert.equal(await page.evaluate(() => getSelection().toString()), "ANSWER");
+    const scrollDelta = gesture === "selection" ? 0 : gesture === "wheel-small" ? 10 : 50;
     assert.ok(state.marker && Math.abs(state.marker.top - (state.start.top + scrollDelta)) <= 25 && state.marker.bottom <= state.visibleBottom,
       `the answer being read must stay in view rather than being pushed down by CoT: ${JSON.stringify(state)}`);
     assert.deepEqual(errors, []);
@@ -459,6 +509,85 @@ test("a reader who scrolls past the answer is not anchored back to it while CoT 
     assert.ok(after.cardHeight > before.cardHeight + 100, `the CoT must still be draining: ${JSON.stringify({ before, after })}`);
     assert.ok(Math.abs(after.cardTop - before.cardTop) <= 25 && after.following === null,
       `growth must not drag the reader back toward the offscreen answer: ${JSON.stringify({ before, after })}`);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("selecting text in a streaming reasoning card holds its own scrollbar", async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node");
+  try {
+    await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+    await page.evaluate(() => window.audit.appendToolEvents([
+      { type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } },
+      { type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0,
+        delta: "前文\n\n".repeat(40) + "仔细阅读这一行\n\n" } },
+    ]));
+    const body = page.locator(".thinking-card-body");
+    const top = await body.getByText("仔细阅读这一行").evaluate(el => {
+      getSelection().setBaseAndExtent(el.firstChild, 0, el.firstChild, 4);
+      return el.closest(".thinking-card-body").scrollTop;
+    });
+    assert.ok(top > 100);
+    await page.evaluate(() => window.audit.appendToolEvents([{
+      type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0,
+        delta: "继续思考\n\n".repeat(10) + "追加完毕" },
+    }]));
+    await body.getByText("追加完毕").waitFor({ state: "attached" });
+    const state = await body.evaluate(el => ({ text: getSelection().toString(), top: el.scrollTop,
+      gap: el.scrollHeight - el.clientHeight - el.scrollTop }));
+    assert.equal(state.text, "仔细阅读");
+    assert.ok(Math.abs(state.top - top) <= 1 && state.gap > 100, JSON.stringify(state));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("live output respects link focus and selection, then follows again without moving the draft caret", async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node", undefined, "no-preference");
+  try {
+    await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+    const scroller = page.locator(".initial-query-scroll");
+    const append = delta => page.evaluate(delta => window.audit.appendToolEvents([{
+      type: "message_update", assistantMessageEvent: { type: "text_delta", delta },
+    }]), delta);
+    const bottom = async () => {
+      await scroller.evaluate(el => {
+        el.dispatchEvent(new WheelEvent("wheel", { deltaY: 1000, bubbles: true }));
+        el.scrollTop = el.scrollHeight;
+      });
+      await page.waitForFunction(() => document.querySelector(".initial-query-scroll").dataset.transcriptFollowing === "true");
+    };
+    const url = "https://example.com/path";
+    await append(`阅读这段内容\n\n${url}`);
+    const link = page.locator(".markdown-content a").filter({ hasText: url });
+    const top = await link.evaluate(el => { el.focus(); return el.getBoundingClientRect().top; });
+    await append("/more\n\n" + "新行\n\n".repeat(4) + "第一段落");
+    await page.getByText("第一段落", { exact: true }).waitFor();
+    assert.equal(await link.getAttribute("href"), url + "/more");
+    assert.ok(await link.evaluate((el, y) => el === document.activeElement && Math.abs(el.getBoundingClientRect().top - y) <= 1, top));
+    await link.blur();
+    await bottom();
+    const selectedTop = await page.getByText("阅读这段内容", { exact: true }).evaluate(el => {
+      getSelection().setBaseAndExtent(el.firstChild, 0, el.firstChild, 4);
+      return getSelection().getRangeAt(0).getBoundingClientRect().top;
+    });
+    await append("\n\n" + "更多\n\n".repeat(4) + "第二段落");
+    await page.getByText("第二段落", { exact: true }).waitFor();
+    const selection = await page.evaluate(() => {
+      const range = getSelection().getRangeAt(0);
+      const result = { text: range.toString(), top: range.getBoundingClientRect().top };
+      getSelection().removeAllRanges();
+      return result;
+    });
+    assert.equal(selection.text, "阅读这段");
+    assert.ok(Math.abs(selection.top - selectedTop) <= 1, JSON.stringify({ selectedTop, selection }));
+    await bottom();
+    const input = page.locator(".pane-bottom-chat textarea").first();
+    await input.fill("正在编辑的问题");
+    await input.evaluate(el => el.setSelectionRange(2, 4));
+    await append("\n\n" + "补充\n\n".repeat(4) + "第三段落");
+    await page.getByText("第三段落", { exact: true }).waitFor();
+    assert.deepEqual(await input.evaluate(el => [document.activeElement === el, el.selectionStart, el.selectionEnd]), [true, 2, 4]);
+    assert.ok(await scroller.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop <= 2));
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

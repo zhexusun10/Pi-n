@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { estimateTranscriptRowHeight, retainedRowAnchor, rowAt, rowOffsets, visibleRows } from "../services/transcriptLayout";
 import { shareJson } from "../services/structuralSharing";
 import { scrollPixelStep } from "../services/pixelQuantization";
-import { FOLLOW_LATEST_EVENT, TRANSCRIPT_CONTENT_GROWTH_EVENT, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, isNestedScrollGesture, isScrollbarPointer, observeScrollGestures, scrollKeyDirection, transcriptScrollParent } from "../services/transcriptScroll";
+import { FOLLOW_LATEST_EVENT, TRANSCRIPT_CONTENT_GROWTH_EVENT, TRANSCRIPT_READING_TARGET_EVENT, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, isNestedScrollGesture, isScrollbarPointer, observeScrollGestures, scrollKeyDirection, transcriptReadingTarget, transcriptScrollParent } from "../services/transcriptScroll";
 import { observeElementResize } from "../services/sharedResizeObserver";
 import { hasActiveCardsTransitionAnchor, isAboveActiveCardsTransitionTrigger, syncCardsTransitionAnchorScroll } from "./ActivitySummaryRow";
 import { CONVERSATION_BOTTOM_THRESHOLD, distanceFromBottom, gestureAnchorTop, type TranscriptRestoreAnchor } from "../services/conversationScroll";
@@ -166,19 +166,28 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
       }
     });
   }, []);
+  // Markdown writes its DOM in child layout effects. Wait until all siblings
+  // have committed before measuring, rather than forcing layout once per row.
+  const pendingMounts = useRef(new Map<string, HTMLElement>());
+  useLayoutEffect(() => {
+    for (const [id, element] of pendingMounts.current) {
+      if (rowElements.current.get(id) === element) measure(id, element.getBoundingClientRect().height || element.offsetHeight);
+    }
+    pendingMounts.current.clear();
+  });
   const measureElement = useCallback((id: string, element: HTMLElement, entry?: ResizeObserverEntry) => {
     if (transitionPhaseRef.current !== "idle") return;
+    if (!entry) {
+      pendingMounts.current.set(id, element);
+      return;
+    }
     // Divider animation resizes every mounted row. Read live geometry only for
     // new heights so wrapping text still gets same-frame scroll compensation.
-    const observedHeight = entry?.borderBoxSize?.[0]?.blockSize;
+    const observedHeight = entry.borderBoxSize?.[0]?.blockSize;
     if (observedHeight !== undefined && observedHeight === heights.current.get(id)) return;
     const rect = element.getBoundingClientRect();
     const height = rect.height > 0 ? rect.height : element.offsetHeight;
     if (height <= 0) return;
-    if (!entry) {
-      measure(id, height, false, false, false);
-      return;
-    }
     const parentEl = parentRef.current;
     const needsSync =
       restoreRef.current !== null ||
@@ -451,6 +460,13 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
         }, 80);
       }
     };
+    const onReadingTarget = (event: Event) => {
+      const target = (event as CustomEvent<Element>).detail;
+      if (!ref.current?.contains(target)) return;
+      cancelRestore();
+      releaseAnchor();
+      captureGestureAnchor(target.closest<HTMLElement>("[data-transcript-id]"));
+    };
     const visibleBounds = () => {
       if (!parent) return null;
       const bounds = parent.getBoundingClientRect();
@@ -524,7 +540,9 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
       const target = event.target instanceof Element ? event.target : null;
       const scrollKey = scrollKeyDirection(event) !== 0 && !(event.key === " " && target?.closest("button, [role=button]"));
       if (!scrollKey || target?.closest("input, textarea, [contenteditable=true]")) {
-        clearGestureAnchor();
+        // Copy shortcuts and activating a focused control do not move the
+        // reader. Keep compensating for any reasoning still growing above.
+        if (!parent || !transcriptReadingTarget(parent)) clearGestureAnchor();
         return;
       }
       cancelRestore();
@@ -693,6 +711,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
     const restoreTimer = restoreRef.current ? setTimeout(cancelRestore, 300) : null;
     if (parent) {
       parent.addEventListener(FOLLOW_LATEST_EVENT, clearGestureAnchor);
+      parent.addEventListener(TRANSCRIPT_READING_TARGET_EVENT, onReadingTarget);
       parent.addEventListener(TRANSCRIPT_CONTENT_GROWTH_EVENT, onContentGrowth);
       parent.addEventListener(TRANSCRIPT_SCROLL_ADJUSTED_EVENT, onExternalScrollAdjusted);
       parent.addEventListener("scroll", schedule, { passive: true });
@@ -705,6 +724,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
     return () => {
       mounted.current = false;
       parent?.removeEventListener(FOLLOW_LATEST_EVENT, clearGestureAnchor);
+      parent?.removeEventListener(TRANSCRIPT_READING_TARGET_EVENT, onReadingTarget);
       parent?.removeEventListener(TRANSCRIPT_CONTENT_GROWTH_EVENT, onContentGrowth);
       parent?.removeEventListener(TRANSCRIPT_SCROLL_ADJUSTED_EVENT, onExternalScrollAdjusted);
       parent?.removeEventListener("scroll", schedule);
@@ -770,24 +790,26 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
     prevEnd <= offsets.length - 1 &&
     (prevStart === 0 || liveTop >= (offsets[prevStart] ?? 0) + safeMargin) &&
     (prevEnd >= (isTailAppendOnly ? beforeIds.length : ids.length) || liveTop + height <= (offsets[prevEnd] ?? 0) - safeMargin);
-  // Preserve window hysteresis across unrelated re-renders (such as new
-  // streaming output arriving while the reader scrolled slightly upward inside
-  // the overscan buffer): shifting `range.start` early mounts unmeasured older
-  // rows above the viewport and jumps `scrollTop` mid-stream.
-  const effectiveViewportTop =
-    virtual &&
-    liveTop !== null &&
-    !pinnedToBottom &&
-    transitionPhase === "idle" &&
-    liveWithinSafeWindow
-      ? viewport.top
-      : (liveTop ?? viewport.top);
+  // Keep the actual mounted range, not just its old viewport coordinate.
+  // Recomputing pixel overscan after measuring short rows otherwise mounts a
+  // second, third, ... batch and repeatedly rewrites scrollTop in one frame.
+  const keepWindow = virtual && liveWithinSafeWindow && !pinnedToBottom && !followingLatest &&
+    transitionPhase === "idle" && !externalTransitionAnchor && !anchor && !restoreRef.current;
+  const effectiveViewportTop = liveTop ?? viewport.top;
   // Deferred history is approached from below. Mount the adjacent tail first
   // so the loader is replaced by real rows rather than the bottom spacer.
   const startAtTail = !parent && !!onDeferredReveal;
   const top = restoreTop ?? anchorTop ?? externalTop ?? (pinnedToBottom || startAtTail ? Math.max(effectiveViewportTop, totalHeight - height) : effectiveViewportTop);
   const range = virtual ? visibleRows(offsets, top, height, overscan, pixelOverscan)
     : { start: 0, end: items.length, paddingTop: 0, paddingBottom: 0 };
+  if (keepWindow) {
+    range.start = prevStart;
+    range.paddingTop = offsets[prevStart];
+    // Tail output may extend the bottom buffer, but must never bring in
+    // unmeasured rows above a reader who just left the bottom.
+    range.end = isTailAppendOnly && prevEnd === beforeIds.length ? Math.max(prevEnd, range.end) : prevEnd;
+    range.paddingBottom = totalHeight - offsets[range.end];
+  }
   if (transitionPhase !== "idle" && transitionInitialIdsRef.current === null) {
     const selected = new Set<string>();
     const margin = 120;

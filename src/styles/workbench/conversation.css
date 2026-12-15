@@ -536,10 +536,11 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
   color: var(--text-primary);
 }
 
-/* A semibold fallback font can add a pixel to a mixed CJK/Latin line. Let
-   the parent line box provide the leading, not the bold run. */
+/* A line may contain only the bold label until the next text delta. Use the
+   same line box in both states, independent of the semibold fallback's ascent. */
 :is(.chat-bubble-assistant, .chat-message-assistant, .transcript-message-bubble) .markdown-content :is(p, li) strong {
-  line-height: 1.4;
+  line-height: inherit;
+  vertical-align: top;
 }
 
 :is(.chat-bubble-assistant, .chat-message-assistant, .transcript-message-bubble) .markdown-blocks-host img {
