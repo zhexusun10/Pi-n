@@ -258,6 +258,16 @@ fn startup_session_hash(
         .filter(|line| !line.is_empty())
         .map(|line| serde_json::from_slice(line).map_err(|e| e.to_string()))
         .collect::<Result<_, _>>()?;
+    // On first resume, pi-simple-timeout may append one background preference
+    // after model selection. Keep it in the hash used to claim the worker.
+    let mut changes = changes.as_slice();
+    if changes.last().is_some_and(|event| {
+        event["type"] == "custom"
+            && event["customType"] == "pi-timeout:background"
+            && event["data"].is_boolean()
+    }) {
+        changes = &changes[..changes.len() - 1];
+    }
     if changes.len() > 2
         || changes
             .iter()

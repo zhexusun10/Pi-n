@@ -183,6 +183,24 @@ print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[
 
 #[cfg(not(feature = "fixture"))]
 #[test]
+fn prewarm_session_hash_allows_one_background_preference() {
+    let before = "{}\n";
+    let policy = r#"{"type":"custom","customType":"pi-timeout:background","data":false}"#;
+    let check = |suffix: &str| {
+        let after = format!("{before}{suffix}\n");
+        startup_session_hash(before.as_bytes(), after.as_bytes(), "p/m", "high")
+    };
+    let expected = session_hash(format!("{before}{policy}\n").as_bytes());
+    assert_eq!(check(policy), Ok(expected));
+    assert!(check(&policy.replace("false", "true")).is_ok());
+    assert!(check(&policy.replace("false", "null")).is_err());
+    assert!(check(&policy.replace("pi-timeout:background", "other")).is_err());
+    assert!(check(&format!("{policy}\n{policy}")).is_err());
+    assert!(check(&format!("{{\"type\":\"message\"}}\n{policy}")).is_err());
+}
+
+#[cfg(not(feature = "fixture"))]
+#[test]
 fn prewarm_session_hash_accepts_provider_ids_with_slashes() {
     let provider = "http://127.0.0.1:8080/v1";
     let model = format!("{provider}/local");

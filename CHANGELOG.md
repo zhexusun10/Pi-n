@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Serial conversations can reuse a prewarmed session when the Bash timeout extension first saves the background jobs preference.
+
 - Returning to a conversation shows replies completed in the background immediately. Foreground replies keep their usual typing pace.
 - Execution and Planner transcripts resume from their last byte after temporary read failures. If the Planner stream stops sending heartbeats, the app checks the original operation and follows its saved output without submitting the task again.
 - Scrolling up through long conversations no longer repeatedly repositions the history in a single frame as older short messages load.
