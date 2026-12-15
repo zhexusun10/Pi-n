@@ -7,11 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-15
+
 ### Added
 
 - Click a workspace file name in an assistant reply to preview its contents in the File changes sidebar, even if the file hasn't changed. References with line numbers open at the highlighted line.
 
 ### Fixed
+
+- The desktop sidebar divider stays in place when switching between Home and a conversation.
 
 - Serial conversations can reuse a prewarmed session when the Bash timeout extension first saves the background jobs preference.
 
@@ -2259,7 +2263,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.6.2...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.7.0...HEAD
+[2.7.0]: https://github.com/zhexusun10/pi-n/compare/v2.6.2...v2.7.0
 [2.6.2]: https://github.com/zhexusun10/pi-n/compare/v2.6.1...v2.6.2
 [2.6.1]: https://github.com/zhexusun10/pi-n/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/zhexusun10/pi-n/compare/v2.5.0...v2.6.0

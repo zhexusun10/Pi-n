@@ -231,21 +231,33 @@ h3 {
   border-radius: var(--window-radius) 0 0 var(--window-radius);
 }
 
-/* Share the resize handle's stacking context so it paints over the divider. */
-.sidebar:not(.is-collapsed)::after {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 100%;
-  border-radius: var(--window-radius) 0 0 var(--window-radius);
-  box-sizing: border-box;
-  width: var(--window-radius);
-  border: 1px solid var(--border-default);
-  border-right: 0;
-  /* Follow the workspace corners without casting a shadow into the content. */
-  box-shadow: var(--shell-card-shadow);
-  clip-path: inset(0 0 0 -8px);
-  pointer-events: none;
-  z-index: 0;
+/* In drawer mode the divider moves with the sidebar, not the workspace. */
+@media (max-width: 720px) {
+  .sidebar:not(.is-collapsed)::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 100%;
+    border-radius: var(--window-radius) 0 0 var(--window-radius);
+    box-sizing: border-box;
+    width: var(--window-radius);
+    border: 1px solid var(--border-default);
+    border-right: 0;
+    box-shadow: 0 0 5px rgb(var(--shadow-rgb) / 0.03);
+    clip-path: inset(0 0 0 -8px);
+    pointer-events: none;
+    z-index: 0;
+  }
+}
+
+/* Home and conversations share one stationary frame behind the resize handle. */
+@media (width > 720px) {
+  .app-shell > .sidebar:not(.is-collapsed) {
+    background: transparent;
+  }
+
+  .app-shell > .sidebar:not(.is-collapsed) ~ .main {
+    box-shadow: 0 0 0 1px var(--border-default), 0 0 5px rgb(var(--shadow-rgb) / 0.03);
+  }
 }
 
 /* There is no inner seam when the workspace fills the window. */
@@ -394,7 +406,6 @@ h3 {
 }
 
 .has-desktop-titlebar .app-shell.is-tauri-macos.landing-active .main {
-  margin-top: var(--desktop-titlebar-inset);
-  border-top-left-radius: 0;
+  padding-top: var(--desktop-titlebar-inset);
 }
 

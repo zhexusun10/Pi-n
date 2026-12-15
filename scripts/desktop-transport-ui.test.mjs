@@ -847,11 +847,10 @@ test("macOS sidebar clears traffic lights and preserves typing focus and full wi
     await page.locator(".conversation-pane").waitFor();
     const strip = await page.locator(".app-shell").evaluate(shell => {
       const chrome = getComputedStyle(shell.querySelector(".main"));
-      const divider = getComputedStyle(shell.querySelector(".sidebar"), "::after");
       return { continuous: chrome.backgroundColor === getComputedStyle(shell.querySelector(".conversation-pane")).backgroundColor,
-        corners: [chrome.borderTopLeftRadius, divider.borderTopLeftRadius, divider.borderBottomLeftRadius] };
+        corners: [chrome.borderTopLeftRadius, chrome.borderBottomLeftRadius] };
     });
-    assert.deepEqual(strip, { continuous: true, corners: ["11px", "11px", "11px"] });
+    assert.deepEqual(strip, { continuous: true, corners: ["11px", "11px"] });
     const edge = await page.locator(".initial-query-scroll").evaluate(scroll => {
       const fade = getComputedStyle(scroll.parentElement, "::after");
       const bar = document.querySelector(".macos-titlebar-drag-region");
@@ -941,7 +940,8 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
         sidebarControlsTop: sidebar?.querySelector(".sidebar-brand-row").getBoundingClientRect().top,
         gridLeft: grid?.getBoundingClientRect().left,
         sidebarMarginTop: sidebar ? getComputedStyle(sidebar).marginTop : null,
-        mainTop: main?.getBoundingClientRect().top,
+        mainTop: main.getBoundingClientRect().top,
+        contentTop: main.getBoundingClientRect().top + parseFloat(getComputedStyle(main).paddingTop),
         landingPaddingTop: landingScreen ? Number.parseFloat(getComputedStyle(landingScreen).paddingTop) : null,
         sloganCenterY: titleRect ? titleRect.top + titleRect.height / 2 : null,
         topCenterIsDragRegion: Boolean(topCenterHit?.closest("[data-tauri-drag-region]")),
@@ -962,7 +962,8 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     assert.equal(macLayout.sidebarTop, 0, "the white sidebar extends behind the traffic lights");
     assert.equal(macLayout.sidebarMarginTop, "0px");
     assert.ok(macLayout.sidebarControlsTop >= macLayout.barBottom, "sidebar controls clear the traffic lights");
-    assert.equal(macLayout.mainTop, macLayout.barBottom, "macOS workspace clears the titlebar");
+    assert.equal(macLayout.mainTop, 0, "the macOS workspace frame reaches the window edge");
+    assert.equal(macLayout.contentTop, macLayout.barBottom, "macOS workspace content clears the titlebar");
     assert.equal(macLayout.topCenterIsDragRegion, true, "transparent macOS titlebar remains hit-testable for window dragging");
     assert.equal(macLayout.insetVar, `${macTitlebarHeight}px`);
 

@@ -117,8 +117,6 @@
 
 .prompt-box-fast-toggle svg {
   color: #000;
-  /* Optically center the bolt beside the model name without moving its button. */
-  transform: translateY(1px);
 }
 
 .prompt-box-fast-toggle:focus-visible {
