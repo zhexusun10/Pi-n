@@ -205,7 +205,9 @@ test('frontend UI suites share a single Playwright browser server and never laun
   }
 });
 
-test('run-ui-tests forwards SIGTERM cleanly and waits for child cleanup', async t => {
+test('run-ui-tests forwards SIGTERM cleanly and waits for child cleanup', {
+  skip: process.platform === 'win32' && 'Windows kill terminates the runner without delivering SIGTERM',
+}, async t => {
   const dir = fixture(t);
   const readyFile = join(dir, 'ready.txt');
   const cleanedFile = join(dir, 'cleaned.txt');
@@ -214,8 +216,11 @@ test('run-ui-tests forwards SIGTERM cleanly and waits for child cleanup', async 
 import { writeFileSync } from 'node:fs';
 import test from 'node:test';
 process.on('SIGTERM', () => {
-  writeFileSync(${JSON.stringify(cleanedFile)}, 'ok');
-  process.exit(0);
+  // Keep the worker alive past the node --test supervisor's exit.
+  setTimeout(() => {
+    writeFileSync(${JSON.stringify(cleanedFile)}, 'ok');
+    process.exit(0);
+  }, 200);
 });
 test('waits for termination', async () => {
   writeFileSync(${JSON.stringify(readyFile)}, 'ready');
@@ -240,7 +245,5 @@ test('waits for termination', async () => {
     runner.once('close', (exitCode, signal) => resolve([exitCode, signal]));
   });
   assert.equal(code, 143);
-  if (process.platform !== 'win32') {
-    assert.equal(readFileSync(cleanedFile, 'utf8'), 'ok');
-  }
+  assert.equal(readFileSync(cleanedFile, 'utf8'), 'ok');
 });

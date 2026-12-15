@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- Refreshed the English and Chinese README screenshots to show the v2.7.0 workbench and sidebar.
-
 ## [2.7.0] - 2026-12-15
 
 ### Added
@@ -20,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The desktop sidebar divider stays in place when switching between Home and a conversation.
+- On Linux and macOS, the UI test runner waits for workers to finish cleanup after an interrupt, even when their supervisor exits first.
 
 - Serial conversations can reuse a prewarmed session when the Bash timeout extension first saves the background jobs preference.
 
@@ -76,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Conversation text now fades with a 4px blur over the top 20px of the workbench on Windows and in browsers. On macOS, the fade spans the transparent 26px titlebar.
 - Set the sidebar divider to 1px, added a subtle shadow along the workspace’s rounded left edge, and kept the resize handle above the divider.
 - Gave the composer and collapsed sidebar handle a slightly stronger, centered shadow.
-- Refreshed the English and Chinese README screenshots to show the updated sidebar typography and Settings divider.
+- Refreshed the English and Chinese README screenshots to show the v2.7.0 workbench, sidebar typography and Settings divider.
 
 ## [2.6.2] - 2026-12-14
 

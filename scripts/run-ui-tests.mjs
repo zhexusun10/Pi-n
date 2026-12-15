@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from "node:child_process";
 import { constants } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "@playwright/test";
 import { browserLaunchOptions } from "./fixtures/ui-browser.mjs";
 
@@ -18,8 +19,9 @@ let interruptedSignal = null;
 let forceKillTimer = null;
 
 function terminateChild(signal, force = false) {
-  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child?.pid) return;
   if (process.platform === "win32") {
+    if (child.exitCode !== null || child.signalCode !== null) return;
     try {
       execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
     } catch {}
@@ -31,6 +33,21 @@ function terminateChild(signal, force = false) {
         child.kill(force ? "SIGKILL" : signal);
       } catch {}
     }
+  }
+}
+
+// node --test can exit before its workers. Keep the original five-second
+// deadline and the browser alive until the detached process group is gone.
+async function waitForWorkers() {
+  if (process.platform === "win32") return;
+  while (forceKillTimer) {
+    try {
+      process.kill(-child.pid, 0);
+    } catch (error) {
+      if (error.code === "ESRCH") return;
+      throw error;
+    }
+    await delay(25);
   }
 }
 
@@ -48,10 +65,14 @@ const signalHandlers = new Map(
   ["SIGINT", "SIGTERM"].map(signal => [
     signal,
     () => {
-      if (!interruptedSignal) interruptedSignal = signal;
+      if (interruptedSignal) return;
+      interruptedSignal = signal;
       if (child && child.exitCode === null && child.signalCode === null) {
         terminateChild(signal);
-        forceKillTimer ??= setTimeout(() => terminateChild(signal, true), 5000).unref();
+        forceKillTimer = setTimeout(() => {
+          terminateChild(signal, true);
+          forceKillTimer = null;
+        }, 5000).unref();
       } else {
         void shutdown().finally(() => process.exit(128 + (constants.signals[signal] ?? 1)));
       }
@@ -91,6 +112,7 @@ try {
       else resolve(code ?? 1);
     });
   });
+  await waitForWorkers();
   process.exitCode = exitCode;
 } finally {
   for (const [signal, handler] of signalHandlers) {
