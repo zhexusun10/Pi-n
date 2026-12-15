@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Refreshed the English and Chinese README screenshots to show the v2.7.0 workbench and sidebar.
+
 ## [2.7.0] - 2026-12-15
 
 ### Added
