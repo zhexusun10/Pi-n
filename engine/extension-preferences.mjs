@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const compactBashOutputId = 'pi-n:compact-bash-output';
 export const fastId = 'pi-n:fast';
 
 export function readExtensionPreferences(directory) {
@@ -11,8 +10,4 @@ export function readExtensionPreferences(directory) {
     if (error.code === 'ENOENT') return { overrides: {} };
     throw error;
   }
-}
-
-export function compactBashOutputEnabled(preferences) {
-  return preferences?.overrides?.[compactBashOutputId] !== false;
 }

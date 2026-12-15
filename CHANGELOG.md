@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.1] - 2026-12-15
+
+### Changed
+
+- Updated `pi-simple-timeout` to 0.4.3. In Direct and Planner, background Bash commands that finish within 500 ms return their result directly without another agent turn. Longer jobs deliver results after the current tool batch or wake an idle agent.
+- The plugin now limits foreground and background Bash previews to the last 20 KiB or 2,000 lines and provides the full log path when truncated. Removed the separate Bash output switch in Harness settings. Disabling the plugin restores Pi’s native output limits.
+
+### Fixed
+
+- Background notifications stay within 20 KiB even when output contains many XML characters. Structured Bash results now report truncation when only the line limit is exceeded.
+
 ## [2.7.0] - 2026-12-15
 
 ### Added
@@ -2264,7 +2275,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.7.0...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.7.1...HEAD
+[2.7.1]: https://github.com/zhexusun10/pi-n/compare/v2.7.0...v2.7.1
 [2.7.0]: https://github.com/zhexusun10/pi-n/compare/v2.6.2...v2.7.0
 [2.6.2]: https://github.com/zhexusun10/pi-n/compare/v2.6.1...v2.6.2
 [2.6.1]: https://github.com/zhexusun10/pi-n/compare/v2.6.0...v2.6.1

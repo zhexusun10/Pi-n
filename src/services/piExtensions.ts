@@ -4,7 +4,6 @@ import { createUuid } from '../lib/uuid';
 
 export const MCP_AUTO_CODEMODE_ID = 'pi-n:mcp-auto-codemode';
 
-export const COMPACT_BASH_OUTPUT_ID = 'pi-n:compact-bash-output';
 export const FAST_ID = 'pi-n:fast';
 export type FastScope = 'session' | 'global';
 export type FastMode = 'off' | 'fast' | 'ultra';
@@ -32,7 +31,6 @@ export interface ExtensionCatalog {
   globalDirectory: string;
   extensions: PiExtension[];
   mcpAutoCodemode?: boolean;
-  compactBashOutput?: boolean;
   webSearch?: WebSearchExtensionStatus;
   searchSettings?: WebSearchSettings;
 }
@@ -84,9 +82,7 @@ const remember = (catalog: ExtensionCatalog, settled?: SelectionChange) => {
   const changes = new Map(settings.changes);
   for (const [id, change] of changes) {
     const row = catalog.extensions.find(item => item.id === id);
-    const enabled = id === MCP_AUTO_CODEMODE_ID ? catalog.mcpAutoCodemode
-      : id === COMPACT_BASH_OUTPUT_ID ? catalog.compactBashOutput
-      : row?.enabled;
+    const enabled = id === MCP_AUTO_CODEMODE_ID ? catalog.mcpAutoCodemode : row?.enabled;
     const matches = enabled === change.enabled && (change.fastScope === undefined || row?.fastScope === change.fastScope);
     if (change === settled || (change.error && (enabled === undefined || matches))) changes.delete(id);
   }

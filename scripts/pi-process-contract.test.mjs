@@ -410,7 +410,7 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
     requests.push(JSON.parse(Buffer.concat(chunks).toString()).messages);
     const first = requests.length === 1;
     const delta = first ? { role: 'assistant', tool_calls: [
-      'until test -f finish; do sleep 0.05; done; printf job-done', 'sleep 30',
+      'printf inline-done', 'until test -f finish; do sleep 0.05; done; printf job-done', 'exec sleep 30',
     ].map((command, index) => ({ index, id: `job-${index}`, type: 'function',
       function: { name: 'bash', arguments: JSON.stringify({ command, background: true, timeout: 15 }) } })) }
       : { role: 'assistant', content: requests.length === 2 ? 'waiting' : 'resumed' };
@@ -447,13 +447,13 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
           else settleRpc(child, role);
         }
         if (event.type === 'extension_ui_request' && event.method === 'notify') {
-          const stop = /^([a-f0-9]+): "sleep 30"/m.exec(event.message);
+          const stop = /^([a-f0-9]+): "exec sleep 30"/m.exec(event.message);
           if (stop) prompt('stop', `/bg stop ${stop[1]}`);
         }
         if (event.type === 'response' && event.id === 'stop') writeFileSync(join(directory, 'finish'), '');
         if (event.type === 'extension_error' || event.success === false) stderr += line;
       });
-      prompt('start', 'Run both jobs');
+      prompt('start', 'Run all three commands');
       const code = await new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
       const jobs = events.filter(event => event.type === 'pi_n_bash_jobs');
       assert.equal(code, 0, `${role}: ${stderr} ${JSON.stringify(jobs)}`);
@@ -464,6 +464,8 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
         'only the actual delivery promise releases the wake');
       assert.equal(settled, 2);
       assert.equal(requests.length, 3);
+      assert.ok(requests[1].some(message => message.role === 'tool' && JSON.stringify(message.content).includes('inline-done')),
+        'short commands return inline without acquiring a background lease');
       assert.match(JSON.stringify(requests[2]), /<background-result/);
       assert.ok(events.some(event => event.method === 'notify' && /Stopped background bash job/.test(event.message)));
       assert.equal(events.filter(event => event.type === 'message_end' && event.message.role === 'user').length, 1);

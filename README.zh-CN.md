@@ -154,7 +154,7 @@
 
 ## 内置插件
 
-打开 **Settings → 扩展** 管理内置插件，其中五款默认启用。**Settings → Harness** 可独立配置 MCP Code Mode 与 `bash` 输出预算。默认每次最多向模型返回 **20 KiB** 日志，超长输出完整保存在临时文件中，供 Agent 按需读取。
+打开 **Settings → 扩展** 管理内置插件，其中五款默认启用。**Settings → Harness** 可配置 MCP Code Mode。启用 `pi-simple-timeout` 时，前后台 `bash` 命令只向模型返回输出末尾的 **20 KiB 或 2,000 行**（以先达到的限制为准），截断时附上完整日志路径。
 
 <p align="center">
   <img src="assets/readme-plugins-zh.png" width="620" alt="五款默认插件与额外挂载的全局 pi-n-fast。">

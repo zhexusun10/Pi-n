@@ -724,6 +724,7 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
     assert.ok(timeoutExt.commands.has('bg'));
     assert.ok((policyExt.tools.get('bash')!.definition.parameters as any).properties.background);
     assert.match(JSON.stringify(policyExt.tools.get('bash')!.definition.outputSchema), /"job_id"/);
+    assert.doesNotMatch(policyExt.tools.get('bash')!.definition.description, /return immediately/);
 
     // Live /timeout update refreshes pi-n-workspace-policy's bash schema and applies default timeout + prefix.
     const timeoutCmd = timeoutExt.commands.get('timeout')!;
@@ -763,19 +764,32 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
       assert.match(receipt.output, /resumed automatically/);
       return receipt;
     };
-    const job = await launch('sleep 0.4; printf "managed:%s" "${PI_N_MODE-unset}"');
+    const inline = await policyExt.tools.get('bash')!.definition.execute(
+      'inline', { command: `printf '%030000d' 1; exit 7`, background: true }, undefined, undefined, ctx);
+    try {
+      assert.equal(inline.isError, true);
+      assert.equal((inline.details as any).jobId, undefined);
+      assert.equal((inline.details as any).exitCode, 7);
+      assert.equal((inline.details as any).truncated, true);
+      assert.equal(deliveries, 0, 'a quick failure is the final result, not a launch receipt');
+    } finally {
+      rmSync((inline.details as any).fullOutputPath, { force: true });
+    }
+    const job = await launch('sleep 1; printf "%06000d" 0 | tr 0 "&"; printf "managed:%s" "${PI_N_MODE-unset}"');
     try {
       const [message, options] = await completion.promise;
       assert.equal((message.details as any).jobId, job.job_id);
-      assert.match(String(message.content), /managed:unset/);
-      assert.equal(readFileSync(job.full_output_path, 'utf8'), 'managed:unset');
-      assert.equal(options?.deliverAs, 'followUp');
+      assert.match(String(message.content), /&amp;managed:unset\n<\/background-result>$/);
+      assert.ok(Buffer.byteLength(String(message.content)) <= 20 * 1024, 'escaped result fits the notification budget');
+      assert.equal(readFileSync(job.full_output_path, 'utf8'), '&'.repeat(6000) + 'managed:unset');
+      assert.equal(options?.deliverAs, 'steer');
       assert.equal(options?.triggerTurn, true, 'an idle agent must resume for a completed job');
     } finally {
       await bg.handler(`stop ${job.job_id}`, ctx);
       rmSync(job.full_output_path, { force: true });
     }
-    const running = await launch('sleep 10');
+    // Avoid a separate MSYS sleep child holding the fixture directory after cancellation on Windows.
+    const running = await launch('exec sleep 10');
     try {
       await timeoutCmd.handler('reset', ctx);
       assert.match((policyExt.tools.get('bash')!.definition.parameters as any).properties.timeout.description, /default 120s/);
@@ -797,6 +811,37 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
       /no default timeout/,
     );
 
+    // /timeout off disables the timer, not the plugin's foreground output limit.
+    let output = 'é'.repeat(10 * 1024);
+    const foreground = bridge.getPolicy()!.createScopedTool(dir, {
+      async exec(_command, _cwd, { onData }) {
+        onData(Buffer.from(output));
+        return { exitCode: 0 };
+      },
+    });
+    const run = () => foreground.execute('foreground', { command: 'fixture' }, undefined, undefined, ctx);
+    assert.deepEqual((await run()).content, [{ type: 'text', text: output }]);
+    output += 'Z';
+    const clipped = await run();
+    const log = clipped.details!.fullOutputPath!;
+    try {
+      assert.equal(clipped.details!.truncation?.maxBytes, 20 * 1024);
+      assert.equal(clipped.details!.truncation?.truncatedBy, 'bytes');
+      assert.equal(readFileSync(log, 'utf8'), output);
+    } finally {
+      rmSync(log, { force: true });
+    }
+
+    output = 'x\n'.repeat(2001);
+    const lines = await run();
+    try {
+      assert.equal(lines.details!.truncation?.truncatedBy, 'lines');
+      assert.equal((lines.structuredContent as any).truncated, true);
+      assert.equal((lines.structuredContent as any).output, lines.details!.truncation?.content);
+    } finally {
+      rmSync(lines.details!.fullOutputPath!, { force: true });
+    }
+
     // Explicit timeouts and nonzero exits still deliver, in either order, even
     // with the foreground timeout off. Rejected launches have no result.
     const results = new Map<string, string>();
@@ -807,11 +852,11 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
       if (results.size === 2) done.resolve();
     };
     await assert.rejects(launch('exit 0', -1), /Invalid timeout/);
-    const [failed, timed] = await Promise.all([launch('exit 7'), launch('sleep 5', 0.2)]);
+    const [failed, timed] = await Promise.all([launch('sleep 1; exit 7'), launch('exec sleep 5', 1)]);
     try {
       await done.promise;
       assert.match(results.get(failed.job_id)!, /exit_code="7"/);
-      assert.match(results.get(timed.job_id)!, /Command timed out after 0\.2 seconds/);
+      assert.match(results.get(timed.job_id)!, /Command timed out after 1 seconds?/);
       assert.doesNotMatch(results.get(timed.job_id)!, /Default timeout/);
       assert.equal(deliveries, 3);
     } finally {
@@ -849,7 +894,7 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
     assert.equal(serialTimeout.tools.get('bash'), serialBash, '/bg off only affects new sessions');
     serialLoaded.runtime.sendMessage = () => { deliveries++; };
     const serialJob = await serialBash.definition.execute(
-      'serial-background', { command: 'sleep 10', background: true, timeout: 5 }, undefined, undefined, ctx);
+      'serial-background', { command: 'exec sleep 10', background: true, timeout: 5 }, undefined, undefined, ctx);
     try {
       await serialTimeout.handlers.get('session_shutdown')![0]({ type: 'session_shutdown', reason: 'reload' }, ctx);
       await serialTimeout.commands.get('bg')!.handler('', ctx);
@@ -908,7 +953,7 @@ test('background Bash waits for compaction and the end of settlement before waki
     if (!session.isStreaming) resumed.resolve();
   };
   const results = await Promise.all(['one', 'two'].map(id => session.getToolDefinition('bash')!.execute(id,
-    { command: `printf ${id}`, background: true }, undefined, undefined, { cwd: dir, sessionManager: session.sessionManager } as any)));
+    { command: `sleep 1; printf ${id}`, background: true }, undefined, undefined, { cwd: dir, sessionManager: session.sessionManager } as any)));
   try {
     await waiting.promise;
     delete (session as any).isCompacting;

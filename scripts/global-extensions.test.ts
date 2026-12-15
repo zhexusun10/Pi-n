@@ -1084,6 +1084,7 @@ test('prepared native runtime includes continuity and respects the same removabl
     assert.ok(existsSync(join(runtime, 'node_modules/pi-goal-rail/lib/completion.ts')));
     assert.ok(existsSync(join(runtime, 'node_modules/pi-simple-timeout/extensions/index.ts')));
     assert.ok(existsSync(join(runtime, 'node_modules/pi-simple-timeout/lib/bash-timeout.ts')));
+    assert.ok(existsSync(join(runtime, 'node_modules/pi-simple-timeout/lib/bash-output.ts')));
     assert.ok(existsSync(join(runtime, 'node_modules/pi-simple-timeout/lib/background.ts')));
     assert.ok(existsSync(join(runtime, 'node_modules/pi-better-web-search/extensions/index.ts')));
     const result = join(f.base, 'native-commands.json');

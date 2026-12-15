@@ -280,7 +280,7 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
           }
 
           const exitCode = callExitCode;
-          const isTruncated = !!(result?.details?.truncation?.truncated || result?.details?.truncated);
+          const isTruncated = !!(result?.details?.truncation?.truncated || result?.details?.truncated || result?.structuredContent?.truncated);
           if (toolCallExitCodes.size >= 1000) {
             const oldest = toolCallExitCodes.keys().next().value;
             if (oldest !== undefined) toolCallExitCodes.delete(oldest);

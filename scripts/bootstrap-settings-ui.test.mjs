@@ -136,7 +136,6 @@ const recoveryBootstrap = snapshot => ({ ...bootstrap, snapshot: empty, runs: [s
 
 test("Harness navigation opens the persisted MCP Code Mode switch", async () => {
   let enabled = true;
-  let compact = true;
   const { context, page } = await app(async (route, command, body) => {
     if (command !== "pi_extensions") return false;
     if (body.operation === "mcp_catalog") {
@@ -146,12 +145,11 @@ test("Harness navigation opens the persisted MCP Code Mode switch", async () => 
       ] } } });
       return true;
     }
-    if (body.operation === "set_enabled" && body.id === "pi-n:compact-bash-output") compact = body.enabled;
-    else if (body.operation === "set_enabled") {
+    if (body.operation === "set_enabled") {
       assert.equal(body.id, "pi-n:mcp-auto-codemode");
       enabled = body.enabled;
     }
-    await route.fulfill({ json: { result: { extensions: [], mcpAutoCodemode: enabled, compactBashOutput: compact } } });
+    await route.fulfill({ json: { result: { extensions: [], mcpAutoCodemode: enabled } } });
     return true;
   });
   try {
@@ -164,17 +162,13 @@ test("Harness navigation opens the persisted MCP Code Mode switch", async () => 
     await row.waitFor();
     assert.match(await row.innerText(), /Global Pi → Project/);
     assert.match(await row.innerText(), /Disabled/);
-    const bash = page.getByRole("checkbox", { name: /^Limit Bash output\b/ });
-    assert.ok(await bash.isChecked());
-    await bash.uncheck();
-    await until(() => !compact && bash.isEnabled());
+    assert.equal(await page.getByRole("checkbox", { name: /^Limit Bash output\b/ }).count(), 0);
     await toggle.uncheck();
     await until(() => !enabled && toggle.isEnabled());
     await page.locator(".settings-modal").getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     await openSettings(page);
     assert.equal(await toggle.isChecked(), false);
-    assert.equal(await bash.isChecked(), false);
   } finally { await context.close(); }
 });
 

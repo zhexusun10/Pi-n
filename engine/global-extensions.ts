@@ -7,7 +7,7 @@ import { isCaseInsensitive, pathKey, toHostInput } from './path-identity.mjs';
 import { fileURLToPath } from 'node:url';
 import { bundledGoalRail } from './goal.ts';
 import { parsePiArgs, DefaultPackageManager, SettingsManager, createBashTimeoutBridge, createMcpExtension, composerCommandsExtension, loadBundledSimpleTimeout, loadBundledWebSearch, type InlineExtension } from './pi-compat.ts';
-import { compactBashOutputEnabled, compactBashOutputId, fastId, readExtensionPreferences } from './extension-preferences.mjs';
+import { fastId, readExtensionPreferences } from './extension-preferences.mjs';
 import { loadPiNMcpConfig } from './mcp-config.ts';
 import { hasConfiguredDedicatedSearchApiInDir, publicConsentInDir } from './search-credentials.mjs';
 import workspacePolicy, { createWorkspacePolicy } from './prompt-extension.ts';
@@ -228,7 +228,6 @@ export async function extensionCatalog(directory: string) {
   const webSearchEnabled = getOverride(state, webSearchId) ?? bundledDefault(webSearchId);
   return {
     globalDirectory,
-    compactBashOutput: compactBashOutputEnabled(persisted),
     mcpAutoCodemode: getOverride(state, mcpAutoCodemodeId) ?? true,
     extensions,
     webSearch: {
@@ -245,7 +244,7 @@ export async function setExtensionEnabled(
 ) {
   if (id === trimId) throw new Error('Bundled pi-trim is required and cannot be changed');
   const catalog = await extensionCatalog(directory);
-  if (id !== mcpAutoCodemodeId && id !== compactBashOutputId && !catalog.extensions.some(extension => extension.id === id)) throw new Error('Unknown Pi extension');
+  if (id !== mcpAutoCodemodeId && !catalog.extensions.some(extension => extension.id === id)) throw new Error('Unknown Pi extension');
   const persisted = readExtensionState(directory);
   persisted.overrides[id] = enabled;
   if (id === fastId) {

@@ -154,7 +154,7 @@ In **Settings → UI**, switch between **Blue**, **Black**, or **Custom** Hex ac
 
 ## Bundled Plugins
 
-Manage the five default plugins in **Settings → Extensions**. **Settings → Harness** controls MCP Code Mode and the `bash` output budget independently. By default, each command returns up to **20 KiB** of logs to the model, with the full output in a temporary file for on-demand reads.
+Manage the five default plugins in **Settings → Extensions**. **Settings → Harness** controls MCP Code Mode. While `pi-simple-timeout` is enabled, foreground and background `bash` commands show the last **20 KiB or 2,000 lines**, whichever limit is reached first. Truncated results include a path to the full log.
 
 <p align="center">
   <img src="assets/readme-plugins.png" width="620" alt="Five default plugins plus the optional pi-n-fast set to Global.">

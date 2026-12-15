@@ -211,20 +211,21 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
   class SessionJobs extends BackgroundJobs {
     private session?: AgentSession;
     private rpc = false;
-    private pending = 0;
+    private readonly pending = new Set<string>();
     private deliveries = 0;
 
     constructor(pi: ExtensionAPI) {
       super({ sendMessage: (message, options) => {
+        this.pending.delete((message.details as { jobId: string }).jobId);
         const session = this.session;
         if (!session || session.isStreaming) {
-          // Streaming follow-ups enter Pi's own queue synchronously.
+          // Streaming results enter Pi's steering queue synchronously.
           try { pi.sendMessage(message, options); }
-          finally { this.update(-1); }
+          finally { this.publish(); }
           return;
         }
         this.deliveries++;
-        this.update(-1);
+        this.publish();
         void this.wake(session, message, options).then(
           () => this.delivered(session, false),
           () => this.delivered(session, true),
@@ -257,18 +258,17 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
     private delivered(session: AgentSession, failed: boolean) {
       if (this.session !== session) return;
       this.deliveries--;
-      this.update(0, failed);
+      this.publish(failed);
     }
 
-    private update(delta: 1 | 0 | -1, failed = false) {
-      this.pending += delta;
+    private publish(failed = false) {
       if (!this.session) return;
-      const state = { type: 'pi_n_bash_jobs', pending: this.pending, waking: this.deliveries > 0, failed };
+      const state = { type: 'pi_n_bash_jobs', pending: this.pending.size, waking: this.deliveries > 0, failed };
       writeRawStdout(`${JSON.stringify(state)}\n`);
     }
 
     async shutdown() {
-      const release = this.session && (this.pending > 0 || this.deliveries > 0);
+      const release = this.session && (this.pending.size > 0 || this.deliveries > 0);
       this.session = undefined;
       await super.shutdown();
       if (release) writeRawStdout('{"type":"pi_n_bash_jobs","pending":0,"waking":false}\n');
@@ -277,16 +277,21 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
     async start(...args: Parameters<typeof BackgroundJobs.prototype.start>) {
       // If the SDK binding changes, fail before spawning an untracked job.
       if (this.rpc && !this.session) throw new Error('Background Bash needs a live RPC session.');
-      this.update(1);
-      try { return await super.start(...args); }
-      catch (error) { this.update(-1); throw error; }
+      const result = await super.start(...args);
+      // Only a launch receipt promises a later notification. Fast commands
+      // finish inline, and /bg stop can cancel a job before it gets a receipt.
+      if (result.details.jobId) {
+        this.pending.add(result.details.jobId);
+        this.publish();
+      }
+      return result;
     }
 
     // Stop (including shutdown/reload) and completion are mutually
     // exclusive. Only the winning stop releases a job, after its pipes close.
     async stop(id: string) {
       const stopped = await super.stop(id);
-      if (stopped) this.update(-1);
+      if (stopped && this.pending.delete(id)) this.publish();
       return stopped;
     }
   }
