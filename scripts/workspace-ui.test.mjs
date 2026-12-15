@@ -110,12 +110,15 @@ test("new workspace refreshes Git locally on add, re-open, and manual refresh", 
       response.request().postDataJSON().repository === beta.path && response.request().postDataJSON().includeBranch, { timeout: 5_000 });
     const textOffsets = workspace => workspace.evaluate(el => {
       const card = el.getBoundingClientRect();
-      return [...el.querySelectorAll(".proj-name-row strong, .proj-path-text")].map(label => {
-        const rect = label.getBoundingClientRect();
-        return [rect.left - card.left, rect.top - card.top];
-      });
+      const title = el.querySelector(".proj-name-row strong").getBoundingClientRect();
+      return [title.left - card.left, title.top - card.top];
     });
     await branchChip("main").waitFor();
+    assert.ok(await card.evaluate(el => {
+      const row = el.querySelector(".proj-name-row").getBoundingClientRect();
+      const branch = el.querySelector(".proj-branch-name").getBoundingClientRect();
+      return branch.top > row.top && branch.bottom === row.bottom;
+    }), "the smaller branch label aligns to the bottom of the workspace title row");
     const alphaOffsets = await textOffsets(card);
     await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
     // Give user-triggered zero-delay timers a tick without reaching the two-second poll.
@@ -134,12 +137,12 @@ test("new workspace refreshes Git locally on add, re-open, and manual refresh", 
     assert.equal(await card.locator(".proj-branch").count(), 0, "plain folders do not inherit another workspace’s branch");
 
     const inactiveAlpha = page.locator(".project-workspace-item", { hasText: "Alpha" });
-    assert.deepEqual(await textOffsets(inactiveAlpha), alphaOffsets, "removing the branch must not move the workspace name or path");
+    assert.deepEqual(await textOffsets(inactiveAlpha), alphaOffsets, "removing the branch must not move the workspace name");
     const betaOffsets = await textOffsets(card);
     betaBranch = "initialized";
     await Promise.all([nextBetaStatus(), page.clock.runFor(2_000)]);
     await branchChip("initialized").waitFor({ timeout: 5_000 });
-    assert.deepEqual(await textOffsets(card), betaOffsets, "loading the branch must not move the workspace name or path");
+    assert.deepEqual(await textOffsets(card), betaOffsets, "loading the branch must not move the workspace name");
     betaBranch = "reopened";
     await readAfter(openBeta);
     await branchChip("reopened").waitFor({ timeout: 5_000 });

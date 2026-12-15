@@ -185,7 +185,7 @@ test("Chinese bold punctuation survives streaming, nested formatting and adjacen
 test("Chinese emphasis does not rewrite escapes, code, link targets or Latin punctuation", () => {
   const cache = new StreamingMarkdownCache();
   const source = [String.raw`\*\*结论：\*\*建议`, "`**结论：**建议`", "```md\n**结论：**建议\n```",
-    "中文 **Note:**word", "x**(test)**y", "a__b__c, 匹配*.ts和*.js。", "[文档](https://example.org/**a**)", "**未结束："].join("\n\n");
+    "中文 **Note:**word", "x**(test)**y", "a__b__c, 匹配*.ts和*.js。", "[文档](https://example.org/**a**)", "**未结束：\n"].join("\n\n");
   for (const streaming of [true, false]) {
     const html = cache.render(source, streaming);
     assert.doesNotMatch(html, /<(?:strong|em)>/);
@@ -194,6 +194,28 @@ test("Chinese emphasis does not rewrite escapes, code, link targets or Latin pun
     assert.ok(html.includes("<code class=\"language-md\">**结论：**建议\n</code>"));
     assert.ok(html.includes('href="https://example.org/**a**"'));
   }
+});
+
+test("only live Markdown tails preview unfinished bold and code or hide a pending URL", () => {
+  const cache = new StreamingMarkdownCache();
+  for (const prefix of ["*", "**", "`", "``"]) assert.equal(cache.render(prefix, true), "");
+  for (const suffix of ["", "*", "**"]) {
+    assert.equal(cache.render("**未结束：" + suffix, true), "<p><strong>未结束：</strong></p>\n");
+  }
+  assert.equal(cache.render("**未结束：", false), "<p>**未结束：</p>\n");
+  for (const wrapped of ["**末尾\n强调**", "*first\nsecond*", "`例子\n多行代码`", "正文\n\n**三\n行\n内容**后续"]) {
+    assert.equal(cache.render(wrapped, true), cache.render(wrapped, false), wrapped);
+  }
+  assert.equal(cache.render("看 **`src/file", true), "<p>看 <strong><code>src/file</code></strong></p>\n");
+  assert.equal(cache.render("`<img src=x> **", true), "<p><code>&lt;img src=x&gt; **</code></p>\n");
+  assert.equal(cache.render("```md\n**literal", true), "<pre><code class=\"language-md\">**literal\n</code></pre>\n");
+  for (const target of ["https://example.org/a(b)", "image.png", "javascript:alert(1)"]) {
+    for (const prefix of ["[文档](", "![文档]("]) {
+      assert.equal(cache.render(prefix + target, true), "<p>文档</p>\n");
+    }
+  }
+  assert.equal(cache.render("[https://example.org](https://ex", true), "<p>https://example.org</p>\n");
+  assert.match(cache.render("[文档](https://example.org/a(b))", true), /href="https:\/\/example.org\/a\(b\)"/);
 });
 
 test("local link labels show matching paths once without losing formatting or distinct destinations", () => {

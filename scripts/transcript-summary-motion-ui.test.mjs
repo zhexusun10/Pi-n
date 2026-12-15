@@ -624,6 +624,18 @@ test("clicking a collapsed card summary strip always expands downward without sh
     await page.locator(".initial-query-scroll.conversation-ready").waitFor();
     const scroller = page.locator(".initial-query-scroll");
 
+    const gaps = await scroller.locator('.activity-summary-text').evaluateAll(labels => {
+      for (const label of labels) {
+        const row = label.closest('[data-transcript-id]');
+        const before = row.previousElementSibling?.querySelector('.markdown-content');
+        const after = row.nextElementSibling?.querySelector('.markdown-content');
+        if (!before || !after) continue;
+        const rect = label.getBoundingClientRect();
+        return [rect.top - before.getBoundingClientRect().bottom, after.getBoundingClientRect().top - rect.bottom];
+      }
+    });
+    assert.deepEqual(gaps, [15, 15], 'collapsed tool summaries have equal spacing between replies');
+
     const clickAndSampleDownward = async (rowId) => {
       const trigger = page.locator(`[data-transcript-id="${rowId}"] [data-testid="activity-summary-trigger"]`);
       await trigger.evaluate((button, id) => {

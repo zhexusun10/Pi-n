@@ -198,8 +198,9 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
   background: var(--user-bubble-bg);
   border: 0;
   border-radius: var(--radius-composer);
-  color: var(--text-primary);
+  color: var(--user-bubble-text);
   font-size: var(--conversation-font-size);
+  font-weight: var(--font-weight-medium);
   line-height: var(--conversation-line-height);
   word-break: break-word;
   white-space: pre-wrap;
@@ -223,7 +224,7 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
   background: transparent;
   color: var(--text-secondary);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 18px;
   cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease;
@@ -443,7 +444,7 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
 .chat-message-assistant {
   width: 100%;
   max-width: 100%;
-  padding: 2px 0 6px;
+  padding: 2px 0;
   background: transparent;
   border: none;
   border-radius: 0;
@@ -532,7 +533,6 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
   --markdown-heading-gap: 20px;
   --markdown-inline-code-size: var(--conversation-detail-size);
   font-size: var(--conversation-font-size);
-  line-height: var(--conversation-line-height);
   color: var(--text-primary);
 }
 
@@ -543,8 +543,8 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
 }
 
 :is(.chat-bubble-assistant, .chat-message-assistant, .transcript-message-bubble) .markdown-blocks-host img {
+  --markdown-image-max-height: 540px;
   max-width: 100%;
-  max-height: 540px;
 }
 
 :is(.chat-bubble-assistant, .chat-message-assistant, .transcript-message-bubble) .markdown-content pre code {
@@ -655,7 +655,7 @@ button.session-label-toggle:focus-visible {
   justify-content: space-between;
   gap: 6px 14px;
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text-primary);
 }
 
@@ -681,7 +681,7 @@ button.session-label-toggle:focus-visible {
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-regular);
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
 }
@@ -689,7 +689,7 @@ button.session-label-toggle:focus-visible {
 .plan-private-batch-status {
   flex-basis: 100%;
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-regular);
   color: var(--text-secondary);
 }
 
@@ -699,7 +699,7 @@ button.session-label-toggle:focus-visible {
 
 .plan-summary-completed {
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: var(--font-weight-regular);
 }
 
 .plan-nodes-list {
@@ -829,7 +829,7 @@ button.session-label-toggle:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 @media (max-width: 520px) {

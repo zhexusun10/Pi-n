@@ -444,6 +444,10 @@ button.transcript-error-toggle {
   word-break: break-word;
 }
 
+.markdown-content {
+  font-weight: var(--font-weight-medium);
+}
+
 .markdown-content > :first-child,
 .markdown-content > .markdown-blocks-host:first-child > :first-child {
   margin-top: 0;
@@ -471,7 +475,7 @@ button.transcript-error-toggle {
 }
 
 .markdown-content strong {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text-primary);
 }
 
@@ -484,7 +488,7 @@ button.transcript-error-toggle {
 .markdown-content img {
   display: block;
   max-width: min(100%, 664px);
-  max-height: 415px;
+  max-height: var(--markdown-image-max-height, 415px);
   width: auto;
   height: auto;
   object-fit: contain;
@@ -496,11 +500,27 @@ button.transcript-error-toggle {
   cursor: zoom-in;
 }
 
-.markdown-content img[data-workspace-path]:not([src]),
-.markdown-content img[data-workspace-path][aria-busy="true"] {
-  min-height: 80px;
-  background: var(--bg-surface, #FCFCFC);
+/* Match the loaded image's natural size and both caps when known. A first
+   visit without dimensions gets a responsive landscape placeholder. */
+.markdown-content img[data-image-pending]:not([data-managed-image]) {
+  width: min(100%, var(--image-width, 480px), calc(var(--markdown-image-max-height, 415px) * var(--image-ratio, 1.78)));
+  /* A src-less img with alt text can ignore aspect-ratio at height:auto. */
+  height: fit-content;
+  aspect-ratio: var(--image-ratio, 1.78);
+  background: color-mix(in srgb, var(--text-primary) 5%, var(--bg-surface));
   color: transparent;
+  font-size: 0;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .markdown-content img[data-image-reveal] {
+    animation: markdown-image-reveal 180ms ease-out;
+  }
+}
+
+@keyframes markdown-image-reveal {
+  from { opacity: 0; }
 }
 
 .markdown-image-error {

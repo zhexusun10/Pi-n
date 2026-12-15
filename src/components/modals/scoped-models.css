@@ -56,7 +56,7 @@
   cursor: pointer;
 }
 .scoped-model-choice > span { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
-.scoped-model-choice strong { font-size: 13.5px; font-weight: 600; line-height: 19px; }
+.scoped-model-choice strong { font-size: 13.5px; font-weight: var(--font-weight-medium); line-height: 19px; }
 .scoped-model-choice small { font-size: 12px; line-height: 17px; color: var(--text-secondary); }
 .scoped-model-choice input {
   appearance: none;
@@ -102,13 +102,14 @@
   text-align: center;
   font-size: 12px;
   line-height: 26px;
+  font-weight: var(--font-weight-regular);
   color: var(--text-secondary);
 }
 .scoped-cache-options label:hover span { color: var(--text-primary); }
 .scoped-cache-options input:checked + span {
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   box-shadow: 0 1px 3px rgb(var(--shadow-rgb) / 0.12);
 }
 .scoped-cache-options input:disabled + span, .scoped-model-choice input:disabled { opacity: 0.55; }
@@ -128,7 +129,7 @@
   background: transparent;
   color: var(--text-secondary);
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 .scoped-models-modal .settings-cancel-btn:hover:not(:disabled) {
   background: var(--bg-surface-hover);

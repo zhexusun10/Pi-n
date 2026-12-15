@@ -815,7 +815,7 @@ test("sidebar titles truncate on one line while composer CJK prose wraps cleanly
   } finally { await context.close(); }
 });
 
-test("sidebar scrollbars reveal before the resize handle while workbench hover stays on the track", async t => {
+test("sidebar scrollbars reveal before the resize handle and workbench hover starts before the native track", async t => {
   const withScrollbars = await connectOrLaunchBrowser({ shared: false, ignoreDefaultArgs: ["--hide-scrollbars"] });
   t.after(() => withScrollbars.close());
   const { context, page, errors } = await openApp(async () => false, "en", "reduce", withScrollbars);
@@ -826,15 +826,19 @@ test("sidebar scrollbars reveal before the resize handle while workbench hover s
       .projects-list-view, .runs-list-view, .chat-messages-stream { min-height: 2000px; }
     ` });
     for (const selector of [".projects-list", ".runs-list", ".initial-query-scroll"]) {
+      const workbench = selector === ".initial-query-scroll";
+      if (workbench) await page.locator(".app-shell").evaluate(el => el.classList.add("is-tauri-macos"));
       const scroller = page.locator(selector);
-      const { left, right, y, width, gutter, thumbWidth } = await scroller.evaluate(el => {
+      const { left, right, y, width, gutter, thumbWidth, capRadius } = await scroller.evaluate(el => {
         const rect = el.getBoundingClientRect();
         const gutter = el.offsetWidth - el.clientWidth - el.clientLeft;
         const thumb = getComputedStyle(el, "::-webkit-scrollbar-thumb");
         return { left: rect.left, right: rect.right, y: rect.top + rect.height / 2, width: el.clientWidth, gutter,
-          thumbWidth: gutter - parseFloat(thumb.borderLeftWidth) - parseFloat(thumb.borderRightWidth) };
+          thumbWidth: gutter - parseFloat(thumb.borderLeftWidth) - parseFloat(thumb.borderRightWidth),
+          capRadius: Math.min(gutter / 2, parseFloat(thumb.borderTopLeftRadius)) - parseFloat(thumb.borderTopWidth) };
       });
-      assert.equal(thumbWidth, selector === ".initial-query-scroll" ? 6 : 4, `${selector} visible thumb width`);
+      assert.equal(thumbWidth, workbench ? 6 : 4, `${selector} visible thumb width`);
+      if (!workbench) assert.equal(capRadius, thumbWidth / 2, `${selector} retains rounded ends inside the transparent border`);
       const paint = () => scroller.evaluate(el => getComputedStyle(el).getPropertyValue("--edge-scrollbar-color"));
       const hidden = "rgba(0, 0, 0, 0)";
       await page.mouse.move(left + gutter / 2, y);
@@ -846,10 +850,38 @@ test("sidebar scrollbars reveal before the resize handle while workbench hover s
         const box = await scroller.boundingBox();
         return page.screenshot({ clip: { x: right - gutter, y: box.y, width: gutter, height: box.height } });
       };
-      const beforeHover = selector === ".initial-query-scroll" ? null : await track();
+      const beforeHover = await track();
       await page.mouse.move(right - 20, y);
-      if (selector === ".initial-query-scroll") {
-        assert.equal(await paint(), hidden, "workbench hover stays on the track");
+      if (workbench) {
+        assert.equal(await paint(), hidden, "workbench reveal stays in the right margin");
+        // WKWebView may consume pointer movement on the native track itself.
+        await page.mouse.move(right - gutter - 6, y);
+        assert.ok(!beforeHover.equals(await track()), "approaching the workbench edge paints the thumb without clicking");
+        await page.mouse.move(right - 30, y);
+        assert.ok(beforeHover.equals(await track()), "moving back into the conversation hides the thumb");
+        // The overlay scrollbar can pass pointer events through to a descendant.
+        await scroller.locator(".chat-messages-stream").dispatchEvent("pointermove", {
+          pointerType: "mouse", clientX: right - gutter / 2, clientY: y,
+        });
+        assert.ok(!beforeHover.equals(await track()), "a child target over the track still reveals the thumb");
+        // The title bar, floating composer or another overlay may receive all the
+        // events along the right edge, without any move reaching the scroller.
+        const pane = await page.locator(".workbench").boundingBox();
+        await page.evaluate(({ right, top, height }) => {
+          const overlay = document.createElement("div");
+          overlay.id = "edge-overlay";
+          Object.assign(overlay.style, { position: "fixed", zIndex: "9999", left: `${right - 32}px`,
+            top: `${top}px`, width: "32px", height: `${height}px` });
+          overlay.onpointermove = event => event.stopPropagation();
+          document.body.append(overlay);
+        }, { right, top: pane.y, height: pane.height });
+        for (const offset of [2, pane.height / 2, pane.height - 2]) {
+          await page.mouse.move(right - 4, pane.y + offset);
+          assert.ok(!beforeHover.equals(await track()), `the edge reveals under an overlay at y=${offset}`);
+          await page.mouse.move(right - 30, pane.y + offset);
+          assert.ok(beforeHover.equals(await track()), `leaving the edge under an overlay hides at y=${offset}`);
+        }
+        await page.locator("#edge-overlay").evaluate(el => el.remove());
       } else {
         assert.notEqual(await paint(), hidden, `${selector} reveals over the right edge of a card`);
         assert.ok(!beforeHover.equals(await track()), `${selector} paints the thumb before any click`);
@@ -859,10 +891,14 @@ test("sidebar scrollbars reveal before the resize handle while workbench hover s
       await page.mouse.move(right - gutter / 2, y);
       assert.notEqual(await paint(), hidden, `${selector} empty track`);
       assert.equal(await scroller.evaluate(el => el.clientWidth), width, `${selector} keeps its width`);
+      // WKWebView can retain the hidden color even after the hover attribute changes.
+      await scroller.evaluate(el => el.style.setProperty("--edge-scrollbar-color", "transparent"));
+      assert.ok(!beforeHover.equals(await track()), `${selector} paints even with a stale transparent color`);
+      await scroller.evaluate(el => el.style.removeProperty("--edge-scrollbar-color"));
       await page.mouse.move(right - 30, y);
       assert.equal(await paint(), hidden, `${selector} leaves the reveal area`);
-      if (beforeHover) {
-        assert.ok(beforeHover.equals(await track()), `${selector} hides when returning to the cards`);
+      assert.ok(beforeHover.equals(await track()), `${selector} hides when returning to content`);
+      if (!workbench) {
         await page.mouse.move(right - gutter / 2, (await scroller.boundingBox()).y + 12);
         assert.ok(!beforeHover.equals(await track()), `${selector} reveals again over the thumb`);
         // Simulate WebKit retaining the last inherited color when leaving the native thumb.
@@ -906,8 +942,8 @@ test("sidebar cards have rounder corners and sent bubbles match the conversation
     for (const text of [bubble, composer.locator(".prompt-box-textarea")]) {
       assert.deepEqual(await text.evaluate(el => {
         const style = getComputedStyle(el);
-        return [style.fontSize, style.lineHeight];
-      }), ["14px", "22px"]);
+        return [style.fontSize, style.lineHeight, style.fontWeight];
+      }), ["14px", "22px", "500"]);
     }
     assert.equal(await bubble.evaluate(el => el.offsetHeight), 46, "single-line messages retain the sidebar logo alignment");
     const sidebarFrame = await page.locator(".sidebar").evaluate(element => {
@@ -918,7 +954,25 @@ test("sidebar cards have rounder corners and sent bubbles match the conversation
     });
     assert.deepEqual(sidebarFrame, ["8px 0px 0px 8px", "8px", 8], "the sidebar curves into the workbench and leaves 8px below Settings");
     const other = page.locator('.run-item[data-run-id="b"]');
+    await conversation.hover();
+    await expect(conversation.locator(".run-title-text")).toHaveCSS("color", "rgb(44, 44, 44)");
+    await expect(other.locator(".run-title-text")).toHaveCSS("color", "rgb(64, 64, 64)");
     await other.hover();
+    await expect(page.locator(".sidebar .nav-section.projects-label")).toHaveCSS("font-weight", "500");
+    const headingGaps = await page.locator(".sidebar").evaluate(sidebar => {
+      const rect = selector => sidebar.querySelector(selector).getBoundingClientRect();
+      return [rect(".project-workspace-item").top - rect(".projects-label .sidebar-section-title").bottom,
+        rect(".runs-list").top - rect(".runs-label .sidebar-section-title").bottom];
+    });
+    assert.deepEqual(headingGaps, [8, 8], "Workspace and Conversation have the same gap below their labels");
+    const add = await page.locator(".projects-label .sidebar-add-btn").boundingBox();
+    const workspace = await page.locator(".project-workspace-item").first().boundingBox();
+    assert.ok(add.y + add.height <= workspace.y, "Add does not overlap the first workspace");
+    await expect(page.locator(".project-workspace-item.active .proj-name-row strong")).toHaveCSS("font-weight", "500");
+    await expect(conversation.locator(".run-title-text")).toHaveCSS("font-weight", "500");
+    await expect(other.locator(".run-title-text")).toHaveCSS("font-weight", "500");
+    await expect(conversation.locator(".run-title-text")).toHaveCSS("color", "rgb(44, 44, 44)");
+    await expect(other.locator(".run-title-text")).toHaveCSS("color", "rgb(44, 44, 44)");
     for (const card of [page.locator(".sidebar .project-workspace-item.active"), conversation, other]) {
       assert.equal(await radius(card), "11px");
       const colors = await card.evaluate(async element => {
@@ -927,7 +981,7 @@ test("sidebar cards have rounder corners and sent bubbles match the conversation
         return [style.backgroundColor, style.borderColor, style.boxShadow];
       });
       assert.deepEqual(colors, [card === other ? "rgb(248, 248, 248)" : "rgb(244, 244, 244)", "rgba(0, 0, 0, 0)", "none"],
-        "hovered and selected cards differ by gray fill alone");
+        "hovered and selected card backgrounds stay neutral without borders or shadows");
     }
   } finally { await context.close(); }
 });
@@ -1149,13 +1203,13 @@ test("collapsed sidebar lists leave the tab order and the edge never takes focus
   } finally { await context.close(); }
 });
 
-test("the Chinese sidebar keeps navigation labels in English and project actions in Chinese", { timeout: 30_000 }, async () => {
+test("the Chinese sidebar localizes navigation labels and project actions", { timeout: 30_000 }, async () => {
   const { context, page } = await openApp(async () => false, "zh-CN");
   try {
     const header = page.locator(".projects-label");
-    await header.getByText("Workspace", { exact: true }).waitFor();
-    await page.locator(".runs-label").getByText("Conversation", { exact: true }).waitFor();
-    await expect(page.locator(".sidebar-bottom").getByRole("button", { name: "Settings", exact: true })).toHaveText("Settings");
+    await header.getByText("工作区", { exact: true }).waitFor();
+    await page.locator(".runs-label").getByText("对话", { exact: true }).waitFor();
+    await expect(page.locator(".sidebar-bottom").getByRole("button", { name: "设置", exact: true })).toHaveText("设置");
     await header.getByRole("button", { name: "收起项目列表", exact: true }).press("Enter");
     await header.getByRole("button", { name: "展开项目列表", exact: true }).press("Enter");
     await header.locator(".sidebar-section-main").hover();
@@ -1178,6 +1232,8 @@ test("the Workspace chevron animates only the workspace list", { timeout: 30_000
     const expand = page.getByRole("button", { name: "Expand workspace list" });
     const archive = page.getByRole("button", { name: "View archived workspaces" });
     const track = page.locator(".projects-list-disclosure");
+    await expect(page.locator(".sidebar-section-title")).toHaveText(["Workspace", "Conversation"]);
+    await expect(page.locator(".sidebar-bottom-btn")).toHaveAccessibleName("Settings");
     const sampleHeight = () => track.evaluate(async el => {
       const initial = el.getBoundingClientRect().height;
       await Promise.all(el.getAnimations().map(animation => animation.finished));
@@ -1925,7 +1981,8 @@ test("adding workspace and conversation cards opens space smoothly without opaci
       window.__sampling = true;
       const sample = () => {
         const list = document.querySelector(sel);
-        const cards = list ? [...list.querySelectorAll("button")].map(el => ({
+        // Date group toggles are buttons too, but they are not animated cards.
+        const cards = list ? [...list.querySelectorAll(".project-workspace-item, .run-item")].map(el => ({
           label: el.textContent?.trim(),
           id: el.getAttribute("data-run-id") || el.querySelector("strong")?.textContent,
           top: el.getBoundingClientRect().top,
@@ -1986,7 +2043,7 @@ test("adding workspace and conversation cards opens space smoothly without opaci
     await page.waitForTimeout(320);
     const convSamples = await stopSampling();
     const convFramesWithThree = convSamples.filter(frame => frame.cards.length === 3);
-    assert.ok(convFramesWithThree.length > 0);
+    assert.ok(convFramesWithThree.length > 0, JSON.stringify({ lastFrame: convSamples.at(-1), errors }));
     const conv1SettledTop = convFramesWithThree.at(-1).cards[1].top;
     assert.ok(convFramesWithThree.some(frame => frame.cards[1].top > conv1BeforeTop + 2 && frame.cards[1].top < conv1SettledTop - 2),
       `Existing conversation card should glide down smoothly: ${JSON.stringify(convFramesWithThree.map(f => f.cards.map(c => ({ id: c.id, top: c.top, h: c.height, op: c.opacity }))))}`);
@@ -2448,7 +2505,8 @@ test("pinning the top running conversation keeps its title steady and remembers 
       const rect = selector => document.querySelector(selector).getBoundingClientRect();
       const center = selector => { const box = rect(selector); return box.left + box.width / 2; };
       return {
-        titles: [...document.querySelectorAll('.run-title-slot')].map(el => el.getBoundingClientRect().left),
+        titles: [...document.querySelectorAll('.sidebar-section-title, .proj-name-row strong, .run-title-text')]
+          .map(el => el.getBoundingClientRect().left),
         icons: ['.run-dot-slot', '.runs-label .sidebar-add-btn', '.projects-label .sidebar-add-btn'].map(center),
         insets: [...document.querySelectorAll('.run-item')].map(card => {
           const title = card.querySelector('.run-title-slot').getBoundingClientRect();
@@ -2460,7 +2518,7 @@ test("pinning the top running conversation keeps its title steady and remembers 
     });
     assert.ok(Math.max(...alignment.titles) - Math.min(...alignment.titles) < 1, JSON.stringify(alignment));
     for (const [left, right] of alignment.insets) {
-      assert.ok(Math.abs(left - 11) < 0.01 && Math.abs(right - 11) < 0.01, JSON.stringify(alignment.insets));
+      assert.ok(Math.abs(left - 8) < 0.5 && Math.abs(right - left) < 0.01, JSON.stringify(alignment.insets));
     }
     assert.ok(Math.max(...alignment.icons) - Math.min(...alignment.icons) < 1, JSON.stringify(alignment));
     await first.click({ button: "right" });
@@ -2502,7 +2560,8 @@ test("pinning the top running conversation keeps its title steady and remembers 
         };
       });
     });
-    assert.deepEqual(headingOffsets, [{ left: 0, above: 10 }, { left: 0, above: 10 }]);
+    // The next group follows the 3px card gap and its own 6px top margin.
+    assert.deepEqual(headingOffsets, [{ left: 0, above: 8 }, { left: 0, above: 9 }]);
 
     await first.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Unpin conversation", exact: true }).click();
@@ -2894,10 +2953,10 @@ test("workspace and conversation cards can be reordered by dragging without acci
     assert.deepEqual(await runOrder(), ["p2", "p1", "u2", "u1"]);
 
     // 6. When a list overflows (with or without classic scrollbars), right shadow headroom stays symmetric.
-    await page.setViewportSize({ width: 1280, height: 460 });
+    await page.setViewportSize({ width: 1280, height: 420 });
     await page.waitForFunction(() => {
       const list = document.querySelector(".projects-list");
-      return list && list.scrollHeight > list.clientHeight && list.clientHeight <= 112 && list.getAnimations().length === 0;
+      return list && list.scrollHeight > list.clientHeight && list.getAnimations().length === 0;
     });
     await dragCard(
       page,

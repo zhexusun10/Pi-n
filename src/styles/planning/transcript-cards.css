@@ -346,7 +346,7 @@
 
 .thinking-card-body .thinking-markdown code {
   font-size: 0.9em;
-  line-height: 16px;
+  line-height: inherit;
   padding: 1px 5px;
   margin: 0 1px;
   border-radius: 5px;

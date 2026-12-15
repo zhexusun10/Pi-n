@@ -2233,6 +2233,8 @@ test("slash model menu matches all Settings choices and tracks catalog refresh w
     assert.equal(expected.length, 68);
     await field.press("End");
     const menu = page.getByRole("listbox", { name: "Model" });
+    const weights = items => items.evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontWeight))]);
+    assert.deepEqual(await weights(menu.getByRole("option")), ["500"]);
     assert.ok(await menu.evaluate(el => el.scrollTop > 0 && el.getBoundingClientRect().bottom <= innerHeight));
     await field.press("Home");
     await field.pressSequentially("model");
@@ -2246,6 +2248,7 @@ test("slash model menu matches all Settings choices and tracks catalog refresh w
     await input.fill("/model ");
     await until(async () => await items.count() === expected.length);
     assert.deepEqual(await items.allTextContents(), expected, "all available models, in the same order as Settings");
+    assert.deepEqual(await weights(items), ["500"]);
     await input.fill("/model model-65");
     await until(async () => await items.count() === 1);
     await items.first().click();

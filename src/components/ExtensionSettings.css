@@ -47,7 +47,7 @@
 .extension-settings-row strong {
   display: block;
   font-size: 13px;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
   letter-spacing: -0.005em;
   color: var(--text-primary);
   margin-bottom: 3px;

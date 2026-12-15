@@ -13,6 +13,7 @@ interface Option<T extends string> {
 
 interface SettingsSelectProps<T extends string> {
   id?: string;
+  menuClassName?: string;
   label: string;
   value: T;
   options: readonly Option<T>[];
@@ -20,7 +21,7 @@ interface SettingsSelectProps<T extends string> {
   onChange: (value: T) => void;
 }
 
-export function SettingsSelect<T extends string>({ id, label, value, options, disabled, onChange }: SettingsSelectProps<T>) {
+export function SettingsSelect<T extends string>({ id, menuClassName, label, value, options, disabled, onChange }: SettingsSelectProps<T>) {
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const listId = useId();
@@ -134,7 +135,7 @@ export function SettingsSelect<T extends string>({ id, label, value, options, di
       <span id={`${listId}-value`}>{selected?.label}{selected?.description && ` (${selected.description})`}</span>
       <ChevronDown size={14} aria-hidden="true" />
     </button>
-    {open && createPortal(<div ref={list} id={listId} className="settings-select-menu" role="listbox"
+    {open && createPortal(<div ref={list} id={listId} className={`settings-select-menu${menuClassName ? ` ${menuClassName}` : ""}`} role="listbox"
       aria-label={label} onMouseDown={event => event.preventDefault()}>
       {options.map((option, index) => (
         <div key={option.value} id={`${listId}-${index}`} role="option" data-value={option.value}

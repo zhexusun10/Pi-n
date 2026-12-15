@@ -30,7 +30,10 @@ test("fenced and indented blocks each get an accessible copy button without chan
 test("unfinished streamed fences remain copyable without including the cursor in code text", () => {
   const html = render("```sh\necho streaming", true);
   assert.equal(buttons(html), 1);
-  assert.ok(html.includes('echo streaming\n<span class="thinking-streaming-cursor"></span></code>'));
+  const code = html.match(/<code class="language-sh">([\s\S]*?)<\/code>/)?.[1];
+  const cursor = '<span class="thinking-streaming-cursor"></span>';
+  assert.equal(code, `echo streaming${cursor}\n`, "the caret stays on the code line, not a new empty row");
+  assert.equal(code.replace(cursor, ""), "echo streaming\n", "copy retains the trailing newline");
 });
 
 test("nested and tilde fenced blocks get one copy button per block", () => {

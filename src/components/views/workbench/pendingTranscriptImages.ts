@@ -9,7 +9,7 @@ export function waitForTranscriptImages(scroller: HTMLElement | null, onReady: (
     const sr = scroller.getBoundingClientRect();
     const pending: HTMLImageElement[] = [];
     for (const img of scroller.querySelectorAll<HTMLImageElement>(".markdown-content img")) {
-      if (img.getClientRects().length === 0) continue;
+      if (img.hasAttribute("data-deferred") || img.getClientRects().length === 0) continue;
       const isWorkspacePending =
         img.getAttribute("aria-busy") === "true" ||
         (Boolean(img.dataset.workspacePath) && !img.getAttribute("src"));

@@ -34,7 +34,7 @@
 
 .markdown-image-stack-card {
   grid-area: 1 / 1;
-  --card-ratio: 1.6; /* Placeholder until the image loads. */
+  --card-ratio: var(--deck-ratio, 1.6);
   width: min(100cqw, calc(460px * var(--card-ratio)));
   aspect-ratio: var(--card-ratio);
   border-radius: var(--radius-compact);
@@ -73,7 +73,7 @@
   pointer-events: none;
 }
 
-.markdown-content .markdown-image-stack-frame img[data-workspace-path]:not([src]),
+.markdown-content .markdown-image-stack-frame img:not([src]),
 .markdown-content .markdown-image-stack-frame img[data-workspace-path][aria-busy="true"] {
   min-height: 0;
   background: var(--bg-surface, #FCFCFC);
@@ -117,6 +117,17 @@
   transform: translate3d(0, 14px, 0) rotate(0deg) scale(0.86);
   opacity: 0.01;
   pointer-events: none;
+}
+
+/* As new charts join a live deck, fan out the new cards from behind the
+   first one. Existing cards keep their transform and active selection. */
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    .markdown-content.streaming .markdown-image-stack:not(.is-browse) .markdown-image-stack-card:not(.is-active) {
+      transform: scale(0.94);
+      opacity: 0;
+    }
+  }
 }
 
 /* Hover / focus browse mode: fanned deck ready to flip */
@@ -371,6 +382,13 @@
 
 /* Links are part of the answer, not chrome: keep them visibly distinct from
    prose and give keyboard users the same focus treatment as other controls. */
+/* Successive streaming ranges share the surrounding prose or code color. */
+@media (prefers-reduced-motion: no-preference) {
+  .markdown-content.streaming ::highlight(pi-stream-new) { color: color-mix(in srgb, currentColor 48%, transparent); }
+  .markdown-content.streaming ::highlight(pi-stream-mid) { color: color-mix(in srgb, currentColor 72%, transparent); }
+  .markdown-content.streaming ::highlight(pi-stream-end) { color: color-mix(in srgb, currentColor 90%, transparent); }
+}
+
 .markdown-content a {
   color: var(--brand-default);
   text-decoration: underline;
@@ -391,7 +409,7 @@
 }
 
 .markdown-content :is(h1, h2, h3, h4, h5, h6) {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text-primary);
   letter-spacing: -0.01em;
   margin: var(--markdown-heading-gap, 18px) 0 8px;
@@ -437,7 +455,7 @@
 }
 
 .markdown-content li {
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 
 .markdown-content li:last-child {
@@ -492,15 +510,28 @@
 .markdown-content code:not(pre code) {
   font-family: var(--font-mono, monospace);
   font-size: var(--markdown-inline-code-size, 13px);
-  line-height: 18px;
+  font-weight: var(--font-weight-regular);
+  /* Keep the same line box when prose arrives after a code-only wrap. */
+  line-height: inherit;
+  vertical-align: top;
   background: var(--inline-code-bg);
   color: var(--text-primary);
   padding: 2px 5px;
-  margin: 0 1px;
+  margin-inline-start: 1px;
   border-radius: 5px;
   border: 0;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
+}
+
+/* A growing identifier must not move as a single word when it reaches the
+   edge. Keep native word boundaries for prose, table cells and block code. */
+.markdown-content :is(p, li) code:not(pre code, table code) {
+  line-break: anywhere;
+  margin-inline-end: 0;
+  /* Cloned end padding can extend past the wrap edge and create a scrollbar. */
+  -webkit-box-decoration-break: slice;
+  box-decoration-break: slice;
 }
 
 .markdown-content pre {
@@ -604,6 +635,17 @@
 
 /* Math can be wider than a chat bubble; keep the formula readable without
    forcing the whole transcript to scroll horizontally. */
+/* A completed formula can arrive before the lazy renderer. Keep its compact
+   preview until KaTeX is ready; settled fallback text stays readable. */
+.markdown-content.streaming .math-pending {
+  font-size: 0;
+}
+.markdown-content.streaming .math-pending::before {
+  content: "⋯";
+  font-size: var(--conversation-font-size);
+  color: var(--text-secondary);
+}
+
 .markdown-content .katex-display {
   max-width: 100%;
   overflow-x: auto;
@@ -682,7 +724,7 @@
 
 /* Keep the header neutral in both accent themes. */
 .markdown-content th {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   word-break: keep-all;
   color: var(--text-primary);
   background: var(--bg-surface);
@@ -698,6 +740,12 @@
 
 .markdown-content .markdown-table-measure {
   white-space: nowrap;
+}
+
+/* Fixed live columns must wrap new values inside their own cell. */
+.markdown-content table[data-live-columns] td {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .markdown-content .markdown-table-detail {

@@ -18,6 +18,7 @@ import type { PlannerStreamState } from "../../../services/plannerStream";
 import { waitForTranscriptImages } from "./pendingTranscriptImages";
 import { useConversationPaneReflow } from "./useConversationPaneReflow";
 import { useRecordExpansion } from "./useRecordExpansion";
+import { observeWorkbenchScrollbar } from "../../ui/edgeScrollbar";
 
 interface ConversationViewportOptions {
   state: Snapshot;
@@ -436,6 +437,7 @@ export function useConversationViewport({
         }
       }
     };
+    const releaseScrollbar = observeWorkbenchScrollbar(el);
     const releaseGestures = observeScrollGestures(el, ({ event, deltaY }) => {
       // Even a small upward wheel movement releases the bottom pin. Touch
       // coordinates need a little tolerance for stationary fingers.
@@ -562,6 +564,7 @@ export function useConversationViewport({
       focusScrollPendingRef.current = false;
       if (focusFrame !== null) cancelAnimationFrame(focusFrame);
       el.removeEventListener("keydown", onKeyDown);
+      releaseScrollbar();
       releaseGestures();
       if (contentGrowthFrameRef.current !== null) {
         cancelAnimationFrame(contentGrowthFrameRef.current);

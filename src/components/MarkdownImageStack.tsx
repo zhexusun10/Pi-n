@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { REQUEST_DECK_IMAGE } from "./WorkspaceImages";
 import { ChevronLeft, ChevronRight, Maximize2 } from "lucide-react";
 import { t } from "../i18n";
-import { BoundedLruCache } from "../lib/BoundedLruCache";
+import { markdownImageSize } from "../services/markdownImageSize";
 import type { StackedMarkdownImage } from "../services/markdownImageStack";
 import { ImagePreviewModal, type PreviewImageItem } from "./modals/ImagePreviewModal";
 
@@ -9,6 +10,7 @@ interface MarkdownImageStackProps {
   images: readonly StackedMarkdownImage[];
   imageScopeKey: string;
   trailingCursor?: boolean;
+  onImageContextMenu: (event: React.MouseEvent, openPreview: () => void) => void;
 }
 
 const DRAG_ACTIVATION_PX = 8;
@@ -58,18 +60,16 @@ export function buildStackPreviewState(
   return { items, index: mappedIndex };
 }
 
-// Reserve the same space when revisiting history, without retaining image data
-// or reusing dimensions from the same path in a different run or execution.
-const workspaceRatios = new BoundedLruCache<string, number>(() => 8, 256);
-
 // Size before the transcript measures scroll position in the load handler.
 function sizeCard(img: HTMLImageElement, ratioKey?: string) {
-  const ratio = img.naturalWidth && img.naturalHeight
-    ? img.naturalWidth / img.naturalHeight
-    : ratioKey && workspaceRatios.get(ratioKey);
-  if (!ratio) return;
-  if (ratioKey && img.naturalWidth) workspaceRatios.set(ratioKey, ratio);
-  img.closest<HTMLElement>(".markdown-image-stack-card")?.style.setProperty("--card-ratio", String(ratio));
+  const card = img.closest<HTMLElement>(".markdown-image-stack-card");
+  if (!card) return;
+  const size = markdownImageSize(img, ratioKey);
+  const ratio = size ? String(size.width / size.height) : "";
+  card.style.setProperty("--card-ratio", ratio);
+  // An incoming card should not stretch a wide deck to the generic placeholder
+  // height and shrink it again a moment later when its pixels arrive.
+  if (card.dataset.index === "0") card.parentElement?.style.setProperty("--deck-ratio", ratio);
 }
 
 interface StackCardProps {
@@ -78,6 +78,7 @@ interface StackCardProps {
   index: number;
   rel: number;
   isActive: boolean;
+  loadNow: boolean;
   isBrowse: boolean;
   isDragging: boolean;
   dragOffsetX: number;
@@ -97,6 +98,7 @@ const StackCard: React.FC<StackCardProps> = React.memo(({
   index,
   rel,
   isActive,
+  loadNow,
   isBrowse,
   isDragging,
   dragOffsetX,
@@ -117,7 +119,9 @@ const StackCard: React.FC<StackCardProps> = React.memo(({
     if (node) sizeCard(node, ratioKey);
   }, [index, onRegisterImg, ratioKey]);
 
-  useEffect(() => {
+  // A missing workspace scope fails synchronously in the parent's layout
+  // effect, before passive listeners could observe the failure.
+  useLayoutEffect(() => {
     const node = imgRef.current;
     if (!node) return;
     const handleManagedError = (event: Event) => {
@@ -128,6 +132,11 @@ const StackCard: React.FC<StackCardProps> = React.memo(({
     node.addEventListener("pi-n:image-error", handleManagedError);
     return () => node.removeEventListener("pi-n:image-error", handleManagedError);
   }, [index, image.alt, image.workspacePath, onImageError, errorMessage]);
+
+  useLayoutEffect(() => {
+    const node = imgRef.current;
+    if (loadNow && node?.hasAttribute("data-deferred")) node.dispatchEvent(new Event(REQUEST_DECK_IMAGE));
+  }, [loadNow]);
 
   const absRel = Math.abs(rel);
   const clampedSlot = isBrowse
@@ -148,6 +157,9 @@ const StackCard: React.FC<StackCardProps> = React.memo(({
   };
 
   const canClickToFlip = !isActive && isBrowse && absRel <= 2;
+  // Native lazy loading cannot distinguish overlapping cards: every card has
+  // the same visible bounds. Let the shared deck window attach remote URLs.
+  const remote = typeof document !== "undefined" && /^https?:\/\//i.test(image.src ?? "") ? image.src : undefined;
 
   return (
     <div
@@ -178,7 +190,8 @@ const StackCard: React.FC<StackCardProps> = React.memo(({
           <img
             ref={setImgNode}
             onLoadCapture={event => sizeCard(event.currentTarget, ratioKey)}
-            src={image.src}
+            src={remote ? undefined : image.src}
+            data-deck-src={remote}
             alt={image.alt}
             title={image.title}
             width={image.width}
@@ -188,6 +201,7 @@ const StackCard: React.FC<StackCardProps> = React.memo(({
             referrerPolicy={image.referrerpolicy as React.HTMLAttributeReferrerPolicy | undefined}
             data-workspace-path={image.workspacePath}
             data-managed-image="true"
+            data-deck-wait={loadNow ? undefined : ""}
             draggable={false}
           />
         )}
@@ -202,6 +216,7 @@ export const MarkdownImageStack: React.FC<MarkdownImageStackProps> = React.memo(
   images,
   imageScopeKey,
   trailingCursor = false,
+  onImageContextMenu,
 }) => {
   const total = images.length;
   const [rawActiveIndex, setRawActiveIndex] = useState(0);
@@ -211,7 +226,7 @@ export const MarkdownImageStack: React.FC<MarkdownImageStackProps> = React.memo(
   const [isDragging, setIsDragging] = useState(false);
   const [dragOffsetX, setDragOffsetX] = useState(0);
   const [errorMap, setErrorMap] = useState<Record<string, string>>({});
-  const [previewState, setPreviewState] = useState<{ items: PreviewImageItem[]; index: number } | null>(null);
+  const [previewState, setPreviewState] = useState<{ items: PreviewImageItem[]; keys: string[]; index: number } | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imgNodesRef = useRef<Map<number, HTMLImageElement>>(new Map());
@@ -270,19 +285,28 @@ export const MarkdownImageStack: React.FC<MarkdownImageStackProps> = React.memo(
     });
   }, [total]);
 
+  // While the deck is growing, prefetch the two visible wings, not the
+  // wraparound predecessor (which would fetch every newly appended chart).
+  const neighbor = !isBrowse && activeIndex === 0 ? 2 : (activeIndex + total - 1) % total;
+
   const openPreviewAt = useCallback((targetIndex: number) => {
+    // The preview excludes unresolved/failed cards. Keep their filtered order
+    // by occurrence key, since multiple captions can share one blob URL.
+    const keys: string[] = [];
     const next = buildStackPreviewState(
       images,
       cardKeys,
       errorMap,
       (index, img) => {
         const node = imgNodesRef.current.get(index);
-        return node?.currentSrc || node?.getAttribute("src") || img.src || "";
+        const src = node?.currentSrc || node?.getAttribute("src") || img.src || "";
+        if (src) keys.push(cardKeys[index]);
+        return src;
       },
       targetIndex,
     );
     if (!next) return;
-    setPreviewState(next);
+    setPreviewState({ ...next, keys });
   }, [cardKeys, errorMap, images]);
 
   // Support natural two-finger horizontal swipe on trackpads when hovered,
@@ -436,8 +460,20 @@ export const MarkdownImageStack: React.FC<MarkdownImageStackProps> = React.memo(
           }
         }}
         onKeyDown={handleKeyDown}
+        onContextMenu={event => {
+          const card = event.target instanceof Element ? event.target.closest<HTMLElement>(".markdown-image-stack-card") : null;
+          // Use the same live gallery as the expand button, including cards
+          // that have not been requested yet when the menu opens.
+          if (card) onImageContextMenu(event, () => openPreviewAt(Number(card.dataset.index)));
+        }}
       >
-        <div ref={stageRef} className="markdown-image-stack-stage">
+        <div ref={stageRef} className="markdown-image-stack-stage" onLoadCapture={() => {
+          // Expand an already-open gallery as deferred images resolve without
+          // changing the slide the reader is viewing.
+          if (!previewState) return;
+          const currentIndex = cardKeys.indexOf(previewState.keys[previewState.index]);
+          if (currentIndex !== -1) openPreviewAt(currentIndex);
+        }}>
           {images.map((image, index) => {
             const rel = computeRelativeOffset(index, activeIndex, total, isBrowse);
             const key = cardKeys[index];
@@ -449,6 +485,8 @@ export const MarkdownImageStack: React.FC<MarkdownImageStackProps> = React.memo(
                 index={index}
                 rel={rel}
                 isActive={index === activeIndex}
+                loadNow={total <= 4 || !!previewState || index === activeIndex ||
+                  index === (activeIndex + 1) % total || index === neighbor}
                 isBrowse={isBrowse}
                 isDragging={isDragging}
                 dragOffsetX={dragOffsetX}

@@ -160,7 +160,7 @@ for (const [language, reducedMotion] of [["en", "no-preference"], ["zh-CN", "red
 
       // Narrow the graph itself, then exercise enlarged status copy without
       // hiding any of the approval actions or stealing the canvas's height.
-      await page.getByRole("separator").press("End");
+      await page.getByRole("separator", { name: language === "en" ? "Resize execution graph" : "调整执行拓扑图宽度" }).press("End");
       await page.locator(".approval-row > span").evaluate(status => {
         status.style.fontSize = "18px";
         status.textContent = "A_long_translated_runtime_status_".repeat(4);
@@ -597,9 +597,9 @@ test("working indicator and footer controls follow the message stream bottom ins
     const menu = page.getByRole('menu', { name: 'FixedFooter' });
     const pull = menu.getByRole('menuitem', { name: 'Pull', exact: true });
     const refresh = menu.getByRole('menuitem', { name: '刷新Git状态', exact: true });
-    assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 50);
-    assert.deepEqual(await card.evaluate(el => ['.proj-name-row strong', '.proj-path-text', '.proj-branch-name', '.proj-branch-detail']
-      .map(selector => getComputedStyle(el.querySelector(selector)).fontSize)), ['14px', '12px', '12px', '12px']);
+    assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 36);
+    assert.deepEqual(await card.evaluate(el => ['.proj-name-row strong', '.proj-branch-name', '.proj-branch-detail']
+      .map(selector => getComputedStyle(el.querySelector(selector)).fontSize)), ['14px', '12px', '12px']);
     await card.click({ button: 'right' });
     await menu.getByRole('status').waitFor();
     assert.equal(await pull.count(), 0);
@@ -616,7 +616,7 @@ test("working indicator and footer controls follow the message stream bottom ins
     await pull.waitFor();
     assert.deepEqual(branchOperations, ['fetch', 'fetch']);
     assert.match(await chip.textContent(), /main\s*1↓/);
-    assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 50);
+    assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 36);
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached' });
     assert.ok(await card.evaluate(el => document.activeElement === el));

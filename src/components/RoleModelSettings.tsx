@@ -78,7 +78,7 @@ export function RoleModelSettings({ config, setConfig, catalog, envOverrides = {
             <div className="form-grid">
               <label className="form-field">
                 <span>{t("模型")}</span>
-                <SettingsSelect label={t("模型")} {...model} disabled={busy || model.disabled} onChange={value => {
+                <SettingsSelect label={t("模型")} menuClassName="settings-model-menu" {...model} disabled={busy || model.disabled} onChange={value => {
                   setConfig(prev => normalizeModelThinkingLevels(updateRoleModelConfig(prev, role.id, { model: value }), catalog));
                 }} />
               </label>

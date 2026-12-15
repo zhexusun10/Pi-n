@@ -134,7 +134,7 @@
   border: var(--border-width) solid var(--border-default);
   background: var(--bg-surface);
   font-size: 13px;
-  font-weight: 550;
+  font-weight: var(--font-weight-semibold);
   color: var(--text-primary);
 }
 
@@ -266,7 +266,7 @@
 .card-action-btn.login-btn {
   background: var(--brand-default);
   color: #fff;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
   width: 100%;
   justify-content: center;
 }
@@ -357,7 +357,7 @@
 }
 
 .configured-title-group strong {
-  font-weight: 550;
+  font-weight: var(--font-weight-semibold);
 }
 
 .configured-list {
@@ -580,7 +580,7 @@
   border: none;
   padding: 6px 16px;
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   border-radius: var(--radius-compact);
   display: flex;
   align-items: center;
@@ -683,7 +683,7 @@
   border: var(--border-width) solid transparent;
   color: var(--text-secondary);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-regular);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -700,7 +700,7 @@
   background: var(--bg-canvas);
   border-color: var(--border-default);
   color: var(--text-primary);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   box-shadow: 0 1px 2px rgb(var(--shadow-rgb) / 0.06);
 }
 
@@ -734,7 +734,7 @@
 
 .device-code-value code {
   font-size: 16px;
-  font-weight: 700;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: 2px;
   color: var(--text-primary);
   background: rgba(6, 182, 212, 0.1);
@@ -783,7 +783,7 @@
   color: #fff;
   border-radius: var(--radius-compact);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   text-decoration: none;
   margin-top: 6px;
   align-self: flex-start;
@@ -925,7 +925,7 @@
   gap: 5px;
   padding: 7px 16px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
 }
 
 .login-status-alert {

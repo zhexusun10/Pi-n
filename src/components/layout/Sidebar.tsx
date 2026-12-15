@@ -340,7 +340,7 @@ const WorkspaceItem: React.FC<{
     <motion.button
       ref={ref}
       type="button"
-      aria-label={`${project.name}\n${normalizeWorkspacePath(project.path)}`}
+      aria-label={`${project.name}\n${workspacePathDisplay(project.path)}`}
       aria-current={isActive ? "true" : undefined}
       aria-haspopup="menu"
       aria-expanded={menuOpen}
@@ -983,6 +983,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const isProjectViewSwitch = prevProjectsState.showArchived !== showArchivedProjects;
   const projectCards = visibleProjects.map(({ project: proj, key }, index) => {
     const isActive = activeRepoKey === key;
+    // Only show live branch data for the active workspace.
+    const live = isActive ? activeBranch.status : null;
+    const branchName = live?.branch ?? live?.commit;
+    const detail = live && branchName ? branchAheadBehind(live) : null;
     const isNewProject = !isProjectViewSwitch && !restoredProjectKeys.has(key) && !prevProjectsState.keys.has(key);
     let entranceMode: CardEntranceMode = "none";
     if (!reduceMotion && isNewProject) {
@@ -1015,24 +1019,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         }}
         onContextMenu={openMenu}
       >
-        <span className="proj-details">
-          <span className="proj-name-row">
-            <strong>{proj.name}</strong>
-            {(() => {
-              // Live status only: plain folders and stale cached names never show a chip.
-              const live = isActive ? activeBranch.status : null;
-              const name = live && (live.branch ?? live.commit);
-              if (!live || !name) return null;
-              const detail = branchAheadBehind(live);
-              return (
-                <span className={`proj-branch${live.behind ? " behind" : ""}`}>
-                  <span className="proj-branch-name">{name}</span>
-                  {detail && <span className="proj-branch-detail">{detail}</span>}
-                </span>
-              );
-            })()}
-          </span>
-          <small className="proj-path-text">{workspacePathDisplay(proj.path)}</small>
+        <span className="proj-name-row">
+          <strong>{proj.name}</strong>
+          {live && branchName && (
+            <span className={`proj-branch${live.behind ? " behind" : ""}`}>
+              <span className="proj-branch-name">{branchName}</span>
+              {detail && <span className="proj-branch-detail">{detail}</span>}
+            </span>
+          )}
         </span>
       </WorkspaceItem>
     );
@@ -1216,7 +1210,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       </div>
 
       <SidebarSectionHeader
-        title="Workspace"
+        title={t("工作区")}
         className="projects-label"
         folded={projectsCollapsed}
         listId={projectsListId}
@@ -1279,7 +1273,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         moveAction={!showArchivedRuns && sectionAction(selectedIds, true)}
         onToggleAll={() => setSelection(new Set(selectedIds.length === selectableIds.length ? [] : selectableIds))}
         onDelete={onDeleteRuns} onCancel={() => setSelection(null)} /> : <SidebarSectionHeader
-        title="Conversation"
+        title={t("对话")}
         className="runs-label"
         folded={runsCollapsed}
         listId={runsListId}
@@ -1380,10 +1374,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           type="button"
           className="sidebar-bottom-btn"
           onClick={onOpenSettings}
-          aria-label="Settings"
+          aria-label={t("设置")}
         >
           <Settings2 size={18} />
-          <span>Settings</span>
+          <span>{t("设置")}</span>
           {hasUpdateAvailable && (
             <i className="sidebar-update-dot" aria-hidden="true" title={t("发现新版本")} />
           )}

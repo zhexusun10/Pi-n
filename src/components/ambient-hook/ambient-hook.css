@@ -76,8 +76,8 @@
 }
 .ambient-hook-dialog > form:focus { outline: none; }
 .ambient-hook-dialog fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-.ambient-hook-fields label { display: block; font-size: 13px; font-weight: 550; color: var(--text-primary); }
-.ambient-hook-fields textarea::placeholder, .ambient-hook-edit textarea::placeholder { color: var(--text-secondary); opacity: .85; }
+.ambient-hook-fields label { display: block; font-size: 13px; font-weight: var(--font-weight-medium); color: var(--text-primary); }
+.ambient-hook-fields textarea::placeholder, .ambient-hook-edit textarea::placeholder { color: var(--text-secondary); font-weight: var(--font-weight-regular); opacity: .85; }
 .ambient-hook-fields textarea, .ambient-hook-edit textarea {
   display: block;
   width: 100%;
@@ -87,7 +87,7 @@
   padding: 12px 14px;
   background: var(--bg-surface);
   font-size: 14px;
-  font-weight: 400;
+  font-weight: var(--font-weight-medium);
   line-height: 1.6;
   color: var(--text-primary);
   resize: vertical;
@@ -106,7 +106,7 @@
   height: 34px;
   color: var(--text-primary);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   background: var(--bg-surface);
   border: var(--border-width) solid var(--border-default);
   border-radius: 9px;
@@ -136,6 +136,7 @@
   user-select: none;
 }
 .ambient-hook-menu [role="option"] {
+  font-weight: var(--font-weight-regular);
   display: flex;
   align-items: center;
   position: relative;
@@ -147,7 +148,7 @@
 }
 .ambient-hook-menu [role="option"] > span { flex: 1; padding-right: 18px; }
 .ambient-hook-menu [aria-selected="true"] > svg:last-child { position: absolute; right: 10px; }
-.ambient-hook-menu [aria-selected="true"] { font-weight: 550; }
+.ambient-hook-menu [aria-selected="true"] { font-weight: var(--font-weight-medium); }
 .ambient-hook-menu [data-active="true"] { background: var(--bg-surface-hover); }
 .ambient-hook-menu [data-group-start="true"] { margin-top: 9px; }
 .ambient-hook-menu [data-group-start="true"]::before {
@@ -212,7 +213,7 @@
   background: var(--bg-surface-hover);
   color: var(--text-secondary);
   font-size: 11px;
-  font-weight: 550;
+  font-weight: var(--font-weight-regular);
   line-height: 15px;
   white-space: nowrap;
 }

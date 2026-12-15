@@ -192,7 +192,12 @@ test("footer toggles preserve the painted spacing of a bottom rich-text reply at
   try {
     // Emulated DPR alone leaves borders at whole CSS pixels. Reproduce the
     // fractional card heights of a scaled desktop, including offscreen rows.
-    await page.addStyleTag({ content: ".tool-call-card { zoom: 1.125 }" });
+    // Square only the code chip corners: raster tiles can vary their edge
+    // antialiasing by 1–2 color levels. Still compare all text and fills exactly.
+    await page.addStyleTag({ content: `
+      .tool-call-card { zoom: 1.125 }
+      [data-transcript-id="text_end"] .markdown-content code { border-radius: 0; }
+    ` });
     await page.evaluate(() => {
       const reply = id => ({ id, type: "text", role: "assistant", status: "success",
         content: "## Results\n\nChecked **both** files and `index.ts`.\n\n- First `item`\n- Second `item`\n\nDone." });

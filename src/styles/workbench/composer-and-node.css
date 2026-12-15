@@ -42,7 +42,7 @@
   gap: 6px;
   flex: 1;
   min-width: 0;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text-primary);
 }
 
@@ -200,11 +200,15 @@
 
 .suggestion-item-title {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-regular);
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.prompt-box-suggestion-item:is(.active, [data-model]) .suggestion-item-title {
+  font-weight: var(--font-weight-medium);
 }
 
 .suggestion-item-subtitle {
@@ -339,19 +343,27 @@
   margin-top: var(--conversation-titlebar-overlap);
 }
 
-/* Windows and browsers fade at the scroll edge without extending under chrome. */
-:is(.has-desktop-titlebar, .app-shell:not(.is-tauri-macos)) .initial-query-view:has(> .initial-query-scroll:first-child)::after {
+/* Mirror the fade at the workbench edges, independently of the floating composer. */
+:is(.has-desktop-titlebar, .app-shell:not(.is-tauri-macos)) .initial-query-view:has(> .initial-query-scroll:first-child)::after,
+.initial-query-view:has(> .initial-query-scroll)::before {
   content: "";
   position: absolute;
   inset: 0 var(--scrollbar-size) auto;
   height: var(--workbench-titlebar-inset, 20px);
   z-index: 10;
   pointer-events: none;
-  background: linear-gradient(to bottom, var(--bg-surface), transparent);
+  background: linear-gradient(var(--fade-direction, to bottom), var(--bg-surface), transparent);
   -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
-  -webkit-mask-image: linear-gradient(to bottom, black, transparent);
-  mask-image: linear-gradient(to bottom, black, transparent);
+  -webkit-mask-image: linear-gradient(var(--fade-direction, to bottom), black, transparent);
+  mask-image: linear-gradient(var(--fade-direction, to bottom), black, transparent);
+}
+
+.initial-query-view:has(> .initial-query-scroll)::before {
+  --fade-direction: to top;
+  top: auto;
+  bottom: 0;
+  height: 20px;
 }
 
 /* Paint a 6px thumb inside the existing 10px track. */
@@ -536,7 +548,7 @@
 .node-task-title {
   margin-right: auto;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: var(--font-weight-semibold);
   color: var(--text-primary);
 }
 

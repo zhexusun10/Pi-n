@@ -11,10 +11,13 @@
   --bg-surface: #FCFCFC;
   --bg-surface-hover: #F0F0F2;
   /* 侧栏导航独立于消息气泡和重点色。 */
+  --sidebar-text-inactive: #404040;
+  --sidebar-text-active: #2C2C2C;
+  --sidebar-text-primary: #242424;
   --sidebar-hover-bg: #F8F8F8;
   --sidebar-active-bg: #F4F4F4;
   --code-chip-rgb: var(--neutral-ink-rgb);
-  --inline-code-bg: #F0F0F0;
+  --inline-code-bg: #F2F2F2;
 
   /* 边框、分割线与容器圆角 */
   --radius-compact: 11px;
@@ -27,6 +30,10 @@
   --border-focus: var(--brand-default);
 
   /* 文本与图标 */
+  /* 辅助文字和未选项 / 正文、按钮和选中项 / 标题和强调 */
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
   --conversation-font-size: 14px;
   --conversation-line-height: 22px;
   --conversation-detail-size: 13px;
@@ -121,6 +128,7 @@
 
   /* 蓝色重点色：淡蓝色消息气泡 + 蓝色输入框/呼吸灯/按钮 */
   --user-bubble-bg: var(--blue-card-bg);
+  --user-bubble-text: #242424;
   --user-bubble-border: var(--blue-card-border);
   --user-bubble-shadow: none;
   --user-bubble-edit-border: var(--brand-default);
@@ -163,6 +171,7 @@
   --accent-color: var(--brand-default);
 
   --user-bubble-bg: var(--black-accent-card-bg);
+  --user-bubble-text: var(--text-primary);
   --user-bubble-border: var(--border-default);
   --user-bubble-shadow: none;
   --user-bubble-edit-border: var(--brand-default);
@@ -198,6 +207,7 @@
   --text-inverse: var(--custom-accent-inverse, #FFFFFF);
 
   --user-bubble-bg: var(--custom-accent-secondary-color, color-mix(in srgb, var(--brand-default) 8%, #FFFFFF));
+  --user-bubble-text: var(--text-primary);
   --user-bubble-border: color-mix(in srgb, var(--user-bubble-bg) 88%, var(--brand-default));
   --user-bubble-shadow: none;
   --user-bubble-edit-border: var(--brand-default);

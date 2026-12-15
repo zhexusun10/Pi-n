@@ -7,7 +7,6 @@ import type {
 } from "../../../types";
 import type { ConfirmModalState } from "../../modals/ConfirmModal";
 import { PromptBox, type PromptBoxSubmitOptions } from "../../ui/chatgpt-prompt-input";
-import { edgeScrollbarProps } from "../../ui/edgeScrollbar";
 import { EditableUserBubble } from "../ChatBubbles";
 import { NodeTaskCard } from "../NodeTaskCard";
 import { ExecutionTranscript, ExecutionTranscriptPlaceholder } from "../../ExecutionTranscript";
@@ -254,7 +253,7 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
       className={`initial-query-scroll ${isConversationReady ? "conversation-ready" : "conversation-preparing"}`}
       data-transcript-preparing={(!isConversationReady || initialFillPending) && !isUserScrolledUpRef.current ? "true" : undefined}
       data-transcript-following={!isUnrunNode && !isUserScrolledUpRef.current ? "true" : undefined}
-      {...edgeScrollbarProps}
+      data-edge-scrollbar="workbench"
       ref={chatScrollRef}
       onScroll={handleChatScroll}
       style={conversationRevealStyle}

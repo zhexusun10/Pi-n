@@ -164,6 +164,7 @@ export function usePromptSuggestions({
     if (!triggerMode) return [];
     const commandItems: SuggestionCandidate[] = triggerStart === 0 ? commands.suggestions.map(item => ({
       ...item, id: `command-${item.value}`, type: "command", _score: item.score,
+      isModel: commands.argumentMode && item.value.startsWith("/model "),
     })) : [];
     if (commands.argumentMode) return commandItems;
 

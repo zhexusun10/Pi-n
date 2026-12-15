@@ -166,6 +166,7 @@
   color: var(--text-primary);
   font-family: inherit;
   font-size: var(--conversation-font-size);
+  font-weight: var(--font-weight-medium);
   line-height: var(--conversation-line-height);
   resize: none;
   min-width: 0;
@@ -202,6 +203,7 @@
 }
 
 .prompt-box-textarea::placeholder {
+  font-weight: var(--font-weight-regular);
   color: var(--text-secondary);
   opacity: 0.7;
   text-overflow: ellipsis;
@@ -624,7 +626,7 @@
   border: none;
   font-size: 12px;
   font-family: inherit;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: #000000;
   /* 未选中时字为黑色而不是灰色 */
   padding: 0 10px;
@@ -645,13 +647,13 @@
   z-index: 1;
 }
 
-/* Reserve the bold label's width without making inactive labels bold. Both
+/* Reserve the selected label's width without changing inactive labels. Both
    layers share one grid cell, so selection never changes the button geometry. */
 .prompt-box-mode-btn::before,
 .landing-mode-measure > span::before {
   content: attr(data-label);
   grid-area: 1 / 1;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   visibility: hidden;
   pointer-events: none;
 }
@@ -702,7 +704,7 @@
 
 .prompt-box-mode-btn.active .prompt-box-mode-text {
   color: #ffffff;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 @media (max-width: 520px) {

@@ -35,11 +35,19 @@
 }
 
 .prompt-box-model-trigger,
-.prompt-box-fast-toggle {
+.composer-model-item,
+.composer-thinking-item {
+  font-size: 13px;
+}
+
+.prompt-box-fast-toggle,
+.prompt-box-container.compact .prompt-box-model-trigger,
+.composer-model-menu.is-compact .composer-model-item,
+.composer-thinking-submenu.is-compact .composer-thinking-item {
   font-size: 12.5px;
 }
 
-.prompt-box-container.compact :is(.prompt-box-model-trigger, .prompt-box-fast-toggle) {
+.prompt-box-container.compact .prompt-box-fast-toggle {
   font-size: 12px;
 }
 
@@ -70,11 +78,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text-primary);
 }
 
 .prompt-box-model-trigger.is-placeholder .prompt-box-model-trigger-name {
+  font-weight: var(--font-weight-regular);
   color: var(--text-secondary);
 }
 
@@ -86,7 +95,7 @@
 .prompt-box-model-trigger-level {
   flex-shrink: 0;
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text-secondary);
   white-space: nowrap;
 }
@@ -108,6 +117,8 @@
 
 .prompt-box-fast-toggle svg {
   color: #000;
+  /* Optically center the bolt beside the model name without moving its button. */
+  transform: translateY(1px);
 }
 
 .prompt-box-fast-toggle:focus-visible {
@@ -261,8 +272,7 @@
   background: transparent;
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 1.4;
   text-align: left;
   cursor: pointer;
@@ -273,7 +283,6 @@
 .composer-thinking-submenu.is-compact .composer-thinking-item {
   padding: 6px 10px;
   border-radius: 11px;
-  font-size: 12.5px;
 }
 
 .composer-model-item + .composer-model-item,
@@ -305,11 +314,6 @@
 .composer-thinking-item:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-
-.composer-model-item.is-selected,
-.composer-thinking-item.is-selected {
-  font-weight: 600;
 }
 
 .composer-model-item-name {
@@ -374,7 +378,7 @@
   color: var(--text-primary);
   font-family: inherit;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   cursor: pointer;
 }
 
@@ -384,7 +388,6 @@
 }
 
 @media (max-width: 360px) {
-  .prompt-box-model-trigger,
   .prompt-box-fast-toggle {
     font-size: 12px;
   }

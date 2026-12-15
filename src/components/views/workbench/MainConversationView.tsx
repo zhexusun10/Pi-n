@@ -11,7 +11,6 @@ import { openingEditTime } from "../../../services/conversationBranch";
 import type { ViewScrollState } from "../../../services/conversationScroll";
 import type { PlannerStreamState } from "../../../services/plannerStream";
 import { PromptBox, type PromptBoxSubmitOptions } from "../../ui/chatgpt-prompt-input";
-import { edgeScrollbarProps } from "../../ui/edgeScrollbar";
 import { MarkdownRenderer } from "../../MarkdownRenderer";
 import { ConversationBranches } from "../../ReplyActions";
 import { EditableUserBubble, StreamingAssistantBubble } from "../ChatBubbles";
@@ -316,7 +315,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
       className={`initial-query-scroll ${isConversationReady ? "conversation-ready" : "conversation-preparing"}`}
       data-transcript-preparing={(!isConversationReady || initialFillPending) && !isUserScrolledUpRef.current ? "true" : undefined}
       data-transcript-following={!isUnrunNode && !isUserScrolledUpRef.current ? "true" : undefined}
-      {...edgeScrollbarProps}
+      data-edge-scrollbar="workbench"
       ref={chatScrollRef}
       onScroll={handleChatScroll}
       style={conversationRevealStyle}

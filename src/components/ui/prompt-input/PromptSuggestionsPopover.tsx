@@ -113,6 +113,7 @@ export const PromptSuggestionsPopover: React.FC<PromptSuggestionsPopoverProps> =
                 <div
                   key={item.id}
                   className={`prompt-box-suggestion-item ${isActive ? "active" : ""}`}
+                  data-model={item.isModel || undefined}
                   onClick={() => applySuggestion(item)}
                   onMouseEnter={() => setActiveIndex(idx)}
                   ref={isActive ? activeItemRef : undefined}

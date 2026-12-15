@@ -617,8 +617,13 @@ for (const platform of ["Windows", "browser"]) {
       await page.locator('[data-run-id="run-desktop-1"]').first().click();
       const edge = await page.locator(".initial-query-scroll").evaluate(scroll => {
         const fade = getComputedStyle(scroll.parentElement, "::after");
+        const bottomFade = getComputedStyle(scroll.parentElement, "::before");
         return {
           top: scroll.getBoundingClientRect().top, padding: getComputedStyle(scroll).paddingTop,
+          bottom: {
+            bottom: bottomFade.bottom, height: bottomFade.height, blur: bottomFade.backdropFilter,
+            mirrored: bottomFade.maskImage.includes("to top"), pointerEvents: bottomFade.pointerEvents,
+          },
           fadeTop: fade.top, height: fade.height, blur: fade.backdropFilter,
           gradient: fade.maskImage.includes("linear-gradient"), pointerEvents: fade.pointerEvents,
         };
@@ -626,6 +631,7 @@ for (const platform of ["Windows", "browser"]) {
       assert.deepEqual(edge, {
         top: platform === "Windows" ? 32 : 0, padding: "16px", fadeTop: "0px", height: "20px",
         blur: "blur(4px)", gradient: true, pointerEvents: "none",
+        bottom: { bottom: "0px", height: "20px", blur: "blur(4px)", mirrored: true, pointerEvents: "none" },
       });
     } finally { await context.close(); }
   });

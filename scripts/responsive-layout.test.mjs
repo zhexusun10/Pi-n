@@ -124,7 +124,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
       assert.equal(workspace.scrollable, true, "additional workspaces remain scrollable");
       if (height === 800) {
         assert.equal(workspace.visible, 4, "four workspaces fit at desktop height");
-        assert.equal(workspace.height, 189, "four 45px cards with three 3px gaps");
+        assert.equal(workspace.height, 153, "four 36px cards with three 3px gaps");
         const exactFit = await page.locator(".projects-list").evaluate(list => {
           const extra = [...list.querySelectorAll(".project-workspace-item")].slice(4);
           extra.forEach(card => { card.style.display = "none"; });
@@ -164,8 +164,8 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     // position. Descenders must survive the overflow needed for ellipsis.
     const card = page.locator(".project-workspace-item").first();
     const title = card.locator(".proj-name-row strong");
-    assert.equal(await card.evaluate(el => el.querySelector(".proj-path-text").getBoundingClientRect().top
-      - el.querySelector(".proj-name-row").getBoundingClientRect().bottom), 0, "workspace title and path have no extra gap");
+    assert.ok(!(await card.innerText()).includes(repository), "workspace paths are not shown in the sidebar");
+    assert.equal(await card.getAttribute("aria-label"), `Project\n${repository}`, "the accessible name still distinguishes same-named folders");
     await title.evaluate(element => {
       element.textContent = "RSI-Agent";
       // Exercise a taller font as well as the platform's default font metrics.
@@ -197,18 +197,14 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     });
     const titleLayout = await card.evaluate(element => {
       const title = element.querySelector(".proj-name-row strong");
-      const path = element.querySelector(".proj-path-text");
-      // Measure the text, not the extra padding that protects title descenders.
-      const text = document.createRange();
-      text.selectNodeContents(title);
-      const titleBottom = text.getBoundingClientRect().bottom;
-      text.selectNodeContents(path);
+      const row = title.getBoundingClientRect();
+      const bounds = element.getBoundingClientRect();
       return { truncated: title.scrollWidth > title.clientWidth && getComputedStyle(title).textOverflow === "ellipsis",
-        separated: titleBottom <= text.getBoundingClientRect().top,
-        withinCard: path.getBoundingClientRect().bottom <= element.getBoundingClientRect().bottom };
+        centered: Math.abs(row.top + row.bottom - bounds.top - bounds.bottom) < 1,
+        withinCard: row.top >= bounds.top && row.bottom <= bounds.bottom };
     });
-    assert.deepEqual(titleLayout, { truncated: true, separated: true, withinCard: true },
-      "long titles still truncate without overlapping the path or card edge");
+    assert.deepEqual(titleLayout, { truncated: true, centered: true, withinCard: true },
+      "long titles truncate and remain vertically centered in the single-line card");
     await title.evaluate(element => { element.textContent = "Project"; });
     assert.equal(await switcher.isVisible(), false, "wide workspaces keep the split view");
     assert.ok((await page.locator(".conversation-pane").boundingBox()).width >= 279, "a stored small split does not crush the conversation");

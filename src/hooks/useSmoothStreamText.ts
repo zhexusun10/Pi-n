@@ -3,10 +3,44 @@ import { useReducedMotion } from "motion/react";
 
 /** 最小提交间隔（~30fps）：在保持字符速率不变的同时，避免 60–120Hz 逐帧重跑 Markdown + sanitize-html。 */
 const FRAME_INTERVAL_MS = 32;
-/** 流式积压时每次提交最多取出的字符数（按 32ms 折合 ~375 字/秒，与 60fps × 6 字/帧速率一致）。 */
-const MAX_STREAM_PER_TICK = 12;
-/** 后端结束后每次提交最多清空的积压字符数（按 32ms 折合 ~1250 字/秒，与 60fps × 20 字/帧速率一致）。 */
-const DRAIN_PER_TICK = 40;
+const graphemes = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+
+// A delta can start with a combining mark, skin tone or the other half of a
+// flag. Re-segment the unpainted boundary, never the entire reply.
+export function appendStreamDelta(queue: string[], start: number, delta: string) {
+  let text = queue.length > start ? queue.pop()! + delta : delta;
+  // A split surrogate can itself be the last piece of a joined emoji.
+  if (queue.length > start && /^[\uDC00-\uDFFF]/.test(delta)) text = queue.pop()! + text;
+  if (graphemes && /[\p{M}\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\u200d\uD800-\uDFFF]/u.test(text)) {
+    for (const { segment } of graphemes.segment(text)) queue.push(segment);
+  } else {
+    for (const char of text) queue.push(char);
+  }
+}
+
+const word = /^[a-zA-Z0-9_]+$/;
+const closing = /^[，。、；：？！）》」』】…,.!?;:)]$/;
+export function streamBatchEnd(queue: string[], start: number, count: number) {
+  let end = Math.min(queue.length, start + count);
+  // If a whole word is available, commit it on one line rather than showing
+  // its prefix against the right edge and moving it down a frame later.
+  if (end < queue.length && word.test(queue[end - 1]) && word.test(queue[end])) {
+    let boundary = end;
+    while (boundary < queue.length && boundary - end < 20 && word.test(queue[boundary])) boundary++;
+    if (boundary === queue.length || !word.test(queue[boundary])) end = boundary;
+  }
+  for (let i = 0; i < 3 && end < queue.length && closing.test(queue[end]); i++) end++;
+  return end;
+}
+// 小增量保持逐字感；大段突发按剩余量追赶，避免排队时间随回复长度线性增长。
+// 慢帧最多补一帧，恢复可见或重新启动时不补偿空闲时间。
+function revealCount(pending: number, visible: number, elapsed: number, streaming: boolean): number {
+  const ticks = Number.isFinite(elapsed) ? Math.min(2, elapsed / FRAME_INTERVAL_MS) : 1;
+  const base = streaming ? Math.min(12, 1 + pending / 6) : 40;
+  // 短消息先按正常速度展开，避免第一批积压把卡片瞬间撑满。
+  const catchUp = Math.min(visible / 8, pending / (streaming ? 16 : 5));
+  return Math.ceil(Math.max(base, catchUp) * ticks);
+}
 
 /**
  * 跨即时卸载/重挂（例如流式输出过程中切换「展开/收起卡片」）暂存未排空的打字机进度，
@@ -39,7 +73,7 @@ function saveSmoothStreamProgress(key: string, text: string) {
 /**
  * 打字机式逐字揭示流式模型输出：生产者-消费者模型。
  *
- * 生产者：`targetText` 增长时，把新增字符按码点拆开压入队列。
+ * 生产者：`targetText` 增长时，把新增字符按字素簇拆开压入队列。
  * 消费者：requestAnimationFrame 循环，按队列积压量弹性调速取字；
  * 队列为空或页面隐藏时立即停帧，杜绝空转 CPU 消耗。
  */
@@ -93,7 +127,19 @@ export function useSmoothStreamText(
   const streamKeyRef = useRef(streamKey);
   const initialBackfillSnapCharsRef = useRef(initialBackfillSnapChars);
   const rafRef = useRef<number | null>(null);
-  const lastTickRef = useRef(0);
+  const lastTickRef = useRef(-Infinity);
+  const commitStart = useRef<number | null>(null);
+  const commitCost = useRef(0);
+  const waitForCluster = useRef(false);
+
+  // Child Markdown layout effects have committed by the time this runs. Give
+  // expensive replies more time between parses, then recover as cost drops.
+  useLayoutEffect(() => {
+    if (commitStart.current === null) return;
+    const cost = Math.min(64, nowMs() - commitStart.current);
+    commitCost.current = commitCost.current * 0.65 + cost * 0.35;
+    commitStart.current = null;
+  }, [displayedText]);
 
   targetRef.current = targetText;
   streamingRef.current = isStreaming;
@@ -115,6 +161,10 @@ export function useSmoothStreamText(
     queueIndexRef.current = 0;
     enqueuedRef.current = target;
     displayedRef.current = target;
+    commitStart.current = null;
+    commitCost.current = 0;
+    waitForCluster.current = false;
+    lastTickRef.current = -Infinity;
     stopLoop();
     if (updateState) setDisplayedText(target);
   }, [stopLoop]);
@@ -129,30 +179,28 @@ export function useSmoothStreamText(
     // 队列为空时立即停止 rAF，等生产者入队新字符时再唤醒，避免 60–120fps 空转。
     if (pending <= 0) return;
 
-    const backendDone = !streamingRef.current;
-    let charsToPop = 0;
-    if (backendDone) {
-      charsToPop = Math.min(pending, DRAIN_PER_TICK);
-    } else if (pending > 100) {
-      charsToPop = MAX_STREAM_PER_TICK;
-    } else if (pending > 50) {
-      charsToPop = 10;
-    } else if (pending > 20) {
-      charsToPop = 6;
-    } else if (pending >= 5) {
-      charsToPop = 3;
-    } else {
-      charsToPop = 2;
-    }
-
     const elapsed = now - lastTickRef.current;
-    if (charsToPop > 0 && elapsed >= FRAME_INTERVAL_MS) {
-      lastTickRef.current = now;
+    const interval = Math.max(FRAME_INTERVAL_MS, Math.min(80, commitCost.current * 2.5));
+    if (elapsed >= interval) {
+      const charsToPop = revealCount(pending, displayedRef.current.length, elapsed, streamingRef.current);
       const start = queueIndexRef.current;
-      const end = Math.min(queue.length, start + charsToPop);
+      let end = streamBatchEnd(queue, start, charsToPop);
+      // A trailing emoji may receive a joiner or modifier in the next event.
+      // Give it one frame of lookahead. A dangling joiner or high surrogate
+      // waits for the producer or stream end, without spinning rAF while idle.
+      const atTail = streamingRef.current && end === queue.length;
+      const incomplete = atTail && /[\u200d\uD800-\uDBFF]$/.test(queue[end - 1]);
+      if (incomplete && end - start === 1) return;
+      if (atTail && (incomplete || (!waitForCluster.current &&
+          /[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(queue[end - 1])))) {
+        waitForCluster.current = !incomplete;
+        if (--end === start) { rafRef.current = requestAnimationFrame(tick); return; }
+      } else waitForCluster.current = false;
+      lastTickRef.current = now;
       displayedRef.current += queue.slice(start, end).join("");
       queueIndexRef.current = end;
       pending = queue.length - end;
+      commitStart.current = nowMs();
       setDisplayedText(displayedRef.current);
       if (end === queue.length) {
         queueRef.current = [];
@@ -175,8 +223,9 @@ export function useSmoothStreamText(
     if (!enabledRef.current || reduceMotionRef.current) return;
     if (typeof document !== "undefined" && document.hidden) return;
     if (queueRef.current.length <= queueIndexRef.current) return;
-    // 首次启动时允许下一帧立即输出，且不依赖 performance.now 与 rAF 时钟完全同源。
-    lastTickRef.current = -Infinity;
+    // Do not bypass the commit budget when a fast producer sends one token
+    // per frame, or count an idle gap toward catch-up speed.
+    if (nowMs() - lastTickRef.current > 100) lastTickRef.current = -Infinity;
     rafRef.current = requestAnimationFrame(tick);
   }, [tick]);
 
@@ -222,8 +271,7 @@ export function useSmoothStreamText(
       return;
     }
     if (target.length > enqueuedRef.current.length) {
-      // for...of 按码点迭代，避免大块内容用展开运算符 push 时超出调用栈上限。
-      for (const char of target.slice(enqueuedRef.current.length)) queueRef.current.push(char);
+      appendStreamDelta(queueRef.current, queueIndexRef.current, target.slice(enqueuedRef.current.length));
       enqueuedRef.current = target;
       if (
         streamingRef.current &&

@@ -79,6 +79,7 @@ export interface PromptBoxSubmitOptions {
 export interface SuggestionCandidate {
   id: string;
   type: "file" | "skill" | "command";
+  isModel?: boolean;
   title: string;
   subtitle?: string;
   value: string;

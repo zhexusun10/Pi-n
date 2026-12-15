@@ -1,12 +1,68 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { runtimeService } from "../services/runtime";
 import { registerImageBlobUrl, unregisterImageBlobUrl } from "../services/originalImagePreview";
-import { notifyTranscriptContentGrowth } from "../services/transcriptScroll";
+import { isTranscriptPinned, notifyTranscriptContentGrowth, transcriptScrollParent, TRANSCRIPT_SCROLL_ADJUSTED_EVENT } from "../services/transcriptScroll";
+import { markdownImageSize } from "../services/markdownImageSize";
 import { t } from "../i18n";
 
 const useIsomorphicLayoutEffect = typeof document !== "undefined" ? useLayoutEffect : useEffect;
 
 export const WORKSPACE_IMAGE_SETTLED_EVENT = "pi-n:workspace-image-settled";
+export const REQUEST_DECK_IMAGE = "pi-n:request-deck-image";
+
+// Bound requests and decodes together, across all mounted replies. Queued
+// images are still owned by the originating scope and can be retired unseen.
+const imageConcurrency = 3;
+const waiting = new Set<() => void>();
+let loading = 0;
+async function loadImage(signal: AbortSignal, load: () => Promise<string>): Promise<string> {
+  if (loading < imageConcurrency) loading++;
+  else {
+    await new Promise<void>((resolve, reject) => {
+      const resume = () => {
+        waiting.delete(resume);
+        signal.removeEventListener("abort", cancel);
+        resolve();
+      };
+      const cancel = () => { waiting.delete(resume); reject(signal.reason); };
+      signal.addEventListener("abort", cancel, { once: true });
+      waiting.add(resume);
+    });
+  }
+  try {
+    signal.throwIfAborted();
+    return await load();
+  } finally {
+    // Transfer the slot directly; a new caller must not take it before the
+    // resumed promise gets its turn in the microtask queue.
+    const resume = waiting.values().next().value;
+    if (resume) resume(); else loading--;
+  }
+}
+
+function reserveSize(image: HTMLImageElement, width: number, height: number) {
+  image.style.setProperty("--image-width", `${width}px`);
+  image.style.setProperty("--image-ratio", String(width / height));
+}
+
+// Intrinsic dimensions are available before decode completes. Resolve the
+// provisional box then, not on the frame that first shows the pixels.
+function sizeBeforeDecode(image: HTMLImageElement, probe: HTMLImageElement) {
+  if (!probe.naturalWidth || !image.isConnected || image.dataset.managedImage) return;
+  const prior = image.getBoundingClientRect();
+  reserveSize(image, probe.naturalWidth, probe.naturalHeight);
+  const height = image.offsetHeight;
+  const delta = height - prior.height;
+  if (!prior.height || Math.abs(delta) < 2) return;
+  const scroller = transcriptScrollParent(image);
+  if (scroller && !isTranscriptPinned(scroller) && prior.bottom <= scroller.getBoundingClientRect().top) {
+    scroller.scrollTop += delta;
+    scroller.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
+  } else if (Math.abs(delta) >= 48 && image.closest(".markdown-content.streaming") &&
+      !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    image.animate([{ height: `${prior.height}px` }, { height: `${height}px` }], { duration: 180, easing: "ease-out" });
+  }
+}
 
 type ImageScope = { runId: string; executionId?: string };
 const WorkspaceImageScope = createContext<ImageScope | null>(null);
@@ -33,7 +89,7 @@ function releaseImage(resource: ImageResource) {
   }
 }
 
-function decodeImageUrl(url: string, signal: AbortSignal): Promise<void> {
+function decodeImageUrl(url: string, signal: AbortSignal, onSize: (probe: HTMLImageElement) => void): Promise<void> {
   if (signal.aborted || typeof Image === "undefined") return Promise.resolve();
   return new Promise((resolve) => {
     const probe = new Image();
@@ -49,6 +105,7 @@ function decodeImageUrl(url: string, signal: AbortSignal): Promise<void> {
     };
     signal.addEventListener("abort", onAbort, { once: true });
     probe.onload = () => {
+      onSize(probe);
       if (typeof probe.decode === "function") {
         probe.decode().then(finish, finish);
       } else {
@@ -67,14 +124,15 @@ export function WorkspaceImageProvider({ runId, executionId, children }: ImageSc
 
 /** Hydrate only sanitized, inert local image placeholders. URLs belong to the
  * mounted Markdown, not the HTML/parse cache, and are revoked when no longer used. */
-export function useWorkspaceImages(root: RefObject<HTMLDivElement | null>, html: string): string {
+export function useWorkspaceImages(root: RefObject<HTMLDivElement | null>, html: string, blockMode: boolean): string {
   const scope = useContext(WorkspaceImageScope);
   const runId = scope?.runId;
   const executionId = scope?.executionId;
-  const resources = useRef<{ entries: Map<string, ImageResource> } | null>(null);
+  const scopeKey = JSON.stringify([runId, executionId]);
+  const resources = useRef<{ entries: Map<string, ImageResource>; bound: WeakSet<HTMLImageElement> } | null>(null);
 
   useIsomorphicLayoutEffect(() => {
-    const store = { entries: new Map<string, ImageResource>() };
+    const store = { entries: new Map<string, ImageResource>(), bound: new WeakSet<HTMLImageElement>() };
     resources.current = store;
     return () => {
       for (const resource of store.entries.values()) releaseImage(resource);
@@ -83,10 +141,12 @@ export function useWorkspaceImages(root: RefObject<HTMLDivElement | null>, html:
     };
   }, [runId, executionId]);
 
+  // Switching between raw HTML and parsed blocks replaces image nodes even
+  // when sanitization (for example, stripping a comment) leaves identical HTML.
   useIsomorphicLayoutEffect(() => {
     const store = resources.current;
     const container = root.current;
-    if (!store || !container) return;
+    if (!store || !container || (!store.entries.size && !html.includes("<img"))) return;
     const notifySettled = () => {
       container.dispatchEvent(new CustomEvent(WORKSPACE_IMAGE_SETTLED_EVENT, { bubbles: true }));
     };
@@ -97,9 +157,9 @@ export function useWorkspaceImages(root: RefObject<HTMLDivElement | null>, html:
       store.entries.delete(path);
       releaseImage(resource);
     }
-    let disposed = false;
+    const mounted = (image: HTMLImageElement) => resources.current === store && container.contains(image);
     const failed = (image: HTMLImageElement) => {
-      if (disposed || !container.contains(image)) return;
+      if (!mounted(image)) return;
       const message = `${t("无法加载图片")} · ${image.alt || image.dataset.workspacePath || ""}`;
       if (image.dataset.managedImage === "true") {
         image.removeAttribute("aria-busy");
@@ -119,25 +179,50 @@ export function useWorkspaceImages(root: RefObject<HTMLDivElement | null>, html:
       notifyTranscriptContentGrowth(container);
       notifySettled();
     };
-    for (const image of container.querySelectorAll<HTMLImageElement>("img")) {
-      image.onload = () => {
+    const bind = (image: HTMLImageElement) => {
+      if (!mounted(image)) return;
+      image.removeAttribute("data-deferred");
+      const path = image.dataset.workspacePath;
+      const sizeKey = path && `${scopeKey}:${path}`;
+      const managed = image.dataset.managedImage === "true";
+      const ready = () => {
+        if (!mounted(image)) return;
+        if (!managed && sizeKey) markdownImageSize(image, sizeKey);
+        image.removeAttribute("aria-busy");
+        if (image.hasAttribute("data-image-pending")) {
+          image.removeAttribute("data-image-pending");
+          if (container.classList.contains("streaming")) image.setAttribute("data-image-reveal", "");
+        }
         notifyTranscriptContentGrowth(container);
         notifySettled();
       };
+      image.onload = ready;
       image.onerror = () => failed(image);
-      if (!image.dataset.workspacePath) continue;
-      if (!runId) { failed(image); continue; }
-      const path = image.dataset.workspacePath!;
+      if (managed && image.dataset.deckSrc && !image.hasAttribute("src")) image.src = image.dataset.deckSrc;
+      // Reusing a decoded blob when two charts turn into a deck should not
+      // replay the entrance or flash a new placeholder over the front card.
+      if (path ? !store.entries.get(path)?.decoded : !image.complete) {
+        image.setAttribute("data-image-pending", "");
+        if (!managed) {
+          const size = markdownImageSize(image, sizeKey);
+          if (size) reserveSize(image, size.width, size.height);
+        }
+      }
+      if (!path) return;
+      if (!runId) { failed(image); return; }
       let resource = store.entries.get(path);
       if (!resource) {
         const abort = new AbortController();
         const entry: ImageResource = {
           abort,
-          pending: runtimeService.getWorkspaceImage(runId, path, executionId, abort.signal).then(async blob => {
+          pending: loadImage(abort.signal, async () => {
+            const blob = await runtimeService.getWorkspaceImage(runId, path, executionId, abort.signal);
             if (abort.signal.aborted || store.entries.get(path) !== entry) throw new Error("Image retired");
             const url = registerImageBlobUrl(URL.createObjectURL(blob), blob);
             entry.url = url;
-            await decodeImageUrl(url, abort.signal);
+            await decodeImageUrl(url, abort.signal, probe => {
+              if (mounted(image)) sizeBeforeDecode(image, probe);
+            });
             if (abort.signal.aborted || store.entries.get(path) !== entry) {
               releaseImage(entry);
               throw new Error("Image retired");
@@ -150,47 +235,34 @@ export function useWorkspaceImages(root: RefObject<HTMLDivElement | null>, html:
         store.entries.set(path, entry);
       }
       const attachResolvedUrl = (url: string) => {
-        if (disposed || resource!.abort.signal.aborted || !container.contains(image)) return;
-        const onReady = () => {
-          if (disposed || resource!.abort.signal.aborted || !container.contains(image)) return;
-          image.removeAttribute("aria-busy");
-          notifyTranscriptContentGrowth(container);
-          notifySettled();
-        };
-        // A decoded blob may be complete before its load event. Stack cards
-        // must run their load capture handler before the transcript is revealed.
-        const managed = image.dataset.managedImage === "true";
-        if (image.getAttribute("src") === url) {
-          if (image.complete && image.naturalWidth > 0 && !(managed && image.hasAttribute("aria-busy"))) {
-            image.removeAttribute("aria-busy");
-            notifySettled();
-          } else {
-            image.setAttribute("aria-busy", "true");
-            image.onload = onReady;
-            image.onerror = () => failed(image);
-          }
-          return;
-        }
+        if (resource!.abort.signal.aborted || !mounted(image)) return;
         image.decoding = "sync";
         if (managed) image.setAttribute("aria-busy", "true");
-        image.onload = onReady;
-        image.onerror = () => failed(image);
         image.src = url;
+        // The deck's load capture handler sizes the card before notification.
         if (!managed && image.complete && image.naturalWidth > 0) {
           image.onload = null;
-          onReady();
+          ready();
         }
       };
       if (resource.decoded && resource.url) {
         attachResolvedUrl(resource.url);
-        continue;
+        return;
       }
       if (!image.getAttribute("src")) image.setAttribute("aria-busy", "true");
       resource.pending.then(attachResolvedUrl).catch(() => failed(image));
+    };
+    for (const image of container.querySelectorAll<HTMLImageElement>("img")) {
+      if (store.bound.has(image)) continue;
+      store.bound.add(image);
+      const uncached = image.dataset.workspacePath && !store.entries.has(image.dataset.workspacePath);
+      if ((uncached || image.dataset.deckSrc) && image.hasAttribute("data-deck-wait")) {
+        image.setAttribute("data-deferred", "");
+        image.addEventListener(REQUEST_DECK_IMAGE, () => bind(image), { once: true });
+      } else bind(image);
     }
-    return () => { disposed = true; };
-  }, [root, html, runId, executionId]);
+  }, [root, html, blockMode, runId, executionId, scopeKey]);
   // Replace the DOM too when scope changes: an old blob/failure placeholder
   // must never remain visible while another conversation's image loads.
-  return JSON.stringify([runId, executionId]);
+  return scopeKey;
 }

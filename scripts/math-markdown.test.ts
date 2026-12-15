@@ -70,6 +70,25 @@ test("KaTeX ignores an inherited trust option when rendering untrusted math", ()
     "the expression exercises the trusted-rendering boundary");
 });
 
+test("unfinished streaming formulas hold one placeholder without hiding prices or changing final source", () => {
+  const block = "Intro\n\n$$\n";
+  const pending = render(block, true);
+  assert.match(pending, /katex-display/);
+  for (const tail of ["x", "x^2 + \\frac{1}{", "x^2 + \\frac{1}{2}\n$"]) {
+    assert.equal(render(block + tail, true), pending);
+  }
+  const complete = block + "x^2 + y^2\n$$";
+  assert.equal(render(complete, true), render(complete));
+  assert.equal(render("求 $x^{", true), render("求 $x", true));
+  assert.equal(render("求 $x^2$ 后续", true), render("求 $x^2$ 后续"));
+  assert.equal(render(display("a\n\nb"), true), render(display("a\n\nb")), "a blank line does not reopen a completed display");
+  for (const literal of ["$12", "成本 $5 and $6", "`$x`", "\\$x", "```sh\n$x\n```", "$HOME",
+    "执行 $(pwd) 命令即可。", "echo ${USER} in the shell", "读取 $x 后输出结果。", "使用 $A1 作为单元格引用"]) {
+    assert.equal(render(literal, true), render(literal));
+  }
+  assert.match(render("求 $x^{"), /\$x\^\{/);
+});
+
 test("incremental math Markdown matches a full parse at every streaming prefix", () => {
   const cases = [
     display(formula),

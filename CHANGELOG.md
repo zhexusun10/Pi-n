@@ -9,16 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sidebar scrollbars keep their rounded ends. In main and node conversations, hovering anywhere along the full height of the conversation’s right edge reveals the scrollbar without a click, even over the header or composer.
 - Workspace and conversation scrollbars now appear without a click near the sidebar’s right edge and hide when the pointer moves away. The resize handle leaves more room to scroll.
 - Failed dialog and graph downloads now offer a local retry without blanking the app or discarding the current composer. Escape can dismiss a loading dialog without closing Settings.
 - Home drafts can still be shortened, cleared or submitted when browser storage is full. Rejected sends restore multiline drafts even during a partial storage upgrade.
 - Math rendering retries after a temporary download failure and recovers in place on reconnect.
 - Tab and Shift+Tab follow conversation order even after scrolling the focused card out of view. Folding a large group keeps keyboard focus on its heading.
 - First graph previews retain their entrance animation while the canvas loads.
+- Streaming replies keep inline paths and surrounding text on stable lines, avoid splitting buffered emoji and words, and show a compact placeholder for unfinished formulas. A late screenshot above the viewport no longer moves the paragraph being read.
+- Completed tables return to natural column widths, and corrected code blocks no longer keep a deleted blank line. Streaming previews preserve formatting across line breaks and no longer hide text after shell substitutions.
+- Workspace images stay visible when a reply adds an HTML comment. Opening an image deck from the context menu now includes deferred images and keeps the selected slide as they load.
 - Streaming a long, unbroken line no longer repeatedly rescans it for a Markdown heading.
 - Reopening a conversation from a checkpoint no longer counts stored inline logs as conversation events.
 - Image-only follow-ups no longer replace the running status in the sidebar. Reopening history rechecks stored images after repairs.
-- Workspace names and paths stay in place when switching workspaces or loading Git branch information.
+- Workspace names stay in place when switching workspaces or loading Git branch information.
 - Retrying a message that a node already picked up from its queue no longer interrupts the current reply.
 - Long messages and image attachments no longer appear stuck in the queue after delivery. Viewing an earlier conversation version no longer counts messages beyond its saved position as delivered.
 - Interrupting a reply to send a queued message no longer displays the cancelled reply as an error in Planner or node conversations.
@@ -27,6 +31,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Conversation text now fades over the bottom 20px of the workbench on all platforms while scrolling behind the floating composer.
+- The interface now uses the system font on macOS instead of Helvetica Neue. The composer model name matches the menu size: 13px by default and 12.5px in compact mode.
+- Streaming tables keep column widths steady. Growing tables and code blocks update their last rows or lines without rebuilding the whole block, and the typing pace adapts to rendering cost.
+- Streaming charts and screenshots reserve space while loading and ease into a deck when a third image arrives. Large decks load the visible cards first, with up to three workspace image requests and decodes at once. Tables show their headers sooner and keep existing rows, text selections and horizontal scroll positions as more data arrives.
+- Streaming Markdown fades in new text, previews bold and inline code before their closing markers arrive, and catches up more quickly after long bursts. Text selections and horizontal code scrolling stay in place as replies grow.
+- Collapsed tool summaries now have equal spacing above and below when shown between replies.
+- Markdown replies have more space between lines and list items. Inline code uses regular weight on a lighter background.
+- Sent messages use slightly softer text in the blue theme.
+- The Chinese sidebar now uses 工作区, 对话 and 设置 for Workspace, Conversation and Settings.
+- Wider sidebar cards have balanced padding and align with their headings. Workspace and Conversation both have 8px below their headings. Workspace cards show the name and active Git branch on one line, with the smaller branch label aligned to the bottom. The folder path remains available through the context menu.
+- Sidebar text now matches the medium weight of conversation text. Workspace and conversation titles use softer grays and darken equally on hover and selection, without changing weight.
+- Conversation messages, drafts and all model names now use medium weight. The composer’s model and thinking level menus use medium weight for all options and indicate selection with a checkmark.
 - Reduced disk writes during streaming replies. New events and checkpoints in the same Run now share repeated large image data. Earlier versions cannot reopen conversations that use the new image references.
 - Long conversations now open and search faster, especially after many Planner turns or when messages contain many email addresses.
 - Large conversation lists now render only nearby cards while retaining drag reordering and keyboard focus.

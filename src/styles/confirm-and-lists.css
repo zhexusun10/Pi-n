@@ -310,10 +310,10 @@
   height: 32px;
   font-size: 13.5px;
   letter-spacing: 0.02em;
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   text-transform: none;
   color: var(--text-secondary);
-  padding-inline-end: var(--sidebar-heading-inset, 4px);
+  padding-inline-end: var(--sidebar-action-inset);
   box-sizing: border-box;
   transition: padding var(--sidebar-width-duration) var(--sidebar-anim-ease);
 }
@@ -330,16 +330,9 @@
 
 .runs-label {
   margin-top: 8px;
-  margin-bottom: 2px;
-  flex-shrink: 0;
   transition:
     margin-top var(--sidebar-width-duration) var(--sidebar-anim-ease),
     margin-bottom var(--sidebar-width-duration) var(--sidebar-anim-ease);
-}
-
-.runs-label .sidebar-section-title {
-  /* Centering 16px in the 32px row leaves 8px, plus 2px below the row. */
-  line-height: 16px;
 }
 
 .runs-list {
@@ -449,11 +442,11 @@
   align-items: center;
   /* Keep the actions aligned with Add, independent of the scrollbar gutter. */
   width: min(var(--sidebar-content-width, 230px), 100%);
-  margin: 6px 0 2px;
-  padding-inline: var(--sidebar-heading-inset);
+  margin: 6px 0 var(--sidebar-heading-card-gap);
+  padding-inline: var(--sidebar-heading-inset) var(--sidebar-action-inset);
   font-size: 11px;
   line-height: 16px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text-secondary);
 }
 
@@ -515,7 +508,6 @@
   flex-shrink: 0;
   box-sizing: border-box;
   text-align: left;
-  padding: 6px 10px;
   margin-bottom: var(--run-card-gap);
   border-radius: var(--sidebar-card-radius);
   border: var(--border-width) solid transparent;
@@ -540,6 +532,7 @@
 
 .project-workspace-item:hover,
 .run-item:hover {
+  --sidebar-title-color: var(--sidebar-text-active);
   background: var(--sidebar-hover-bg);
 }
 
@@ -558,6 +551,7 @@
 .project-workspace-item.active,
 .run-item.chosen,
 .run-item[aria-pressed="true"] {
+  --sidebar-title-color: var(--sidebar-text-active);
   background: var(--sidebar-active-bg);
 }
 
@@ -572,9 +566,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 500;
-  color: var(--text-primary);
-  transition: opacity 0.2s ease, color 0.15s ease;
+  color: var(--sidebar-title-color);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .proj-name-row strong,
+  .run-title-text {
+    transition: opacity 0.2s ease, color 0.15s ease;
+  }
 }
 
 .run-title-text.is-resolving {
@@ -755,7 +754,7 @@
   background: transparent;
   color: var(--text-secondary);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   cursor: pointer;
   transition:
     background-color 0.15s ease,

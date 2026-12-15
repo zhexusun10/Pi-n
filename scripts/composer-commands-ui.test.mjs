@@ -640,7 +640,7 @@ test('Fast bolt toggles independently to the left of OpenAI/Codex models without
     assert.equal(icon.width, 12);
     assert.equal(icon.height, 12);
     const offset = (icon.y + icon.height / 2) - (label.y + label.height / 2);
-    assert.ok(Math.abs(offset) < 0.1, `bolt vertical offset: ${offset}px`);
+    assert.ok(Math.abs(offset - 1) < 0.1, `expected 1px optical offset, got ${offset}px`);
     await expect(pill).toHaveCSS('padding-left', '10px');
     await toggle.hover();
     await toggle.evaluate(el => el.getAnimations().forEach(animation => animation.finish()));
@@ -1416,8 +1416,15 @@ test("inline composer model selector uses white rounded cards with a thinking-le
     // Clicking the currently selected model opens its Level-2 thinking submenu; keyboard selects medium.
     await trigger.click();
     await menu.waitFor();
-    await menu.locator('[data-model-key="test/two"]').click();
+    await expect(trigger.locator('.prompt-box-model-trigger-name')).toHaveCSS('font-size', '13px');
+    await expect(menu.locator('.composer-model-item-name').first()).toHaveCSS('font-size', '13px');
+    await expect(trigger.locator('.prompt-box-model-trigger-name')).toHaveCSS('font-weight', '500');
+    await expect(menu.locator('.composer-model-item.is-selected .composer-model-item-name')).toHaveCSS('font-weight', '500');
+    await expect(menu.locator('.composer-model-item:not(.is-selected) .composer-model-item-name').first()).toHaveCSS('font-weight', '500');
+    await twoItem.click();
     await submenu.waitFor();
+    await expect(checkedLevel).toHaveCSS('font-weight', '500');
+    await expect(submenu.getByRole('menuitemradio', { checked: false }).first()).toHaveCSS('font-weight', '500');
     await page.keyboard.press("ArrowUp");
     await page.keyboard.press("ArrowUp");
     await page.keyboard.press("ArrowUp");

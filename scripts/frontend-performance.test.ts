@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { marked } from "marked";
 import { appendItemDelta } from "../src/services/transcriptUpdates.ts";
+import { appendStreamDelta, streamBatchEnd } from "../src/hooks/useSmoothStreamText.ts";
 import { closeThinkingItems, updateThinkingItems, finalizeThinkingItems } from "../src/services/thinkingTranscript.ts";
 import { shareById, shareJson } from "../src/services/structuralSharing.ts";
 import { StreamingMarkdownCache, repairStreamingMarkdown, sanitizeHtml } from "../src/services/streamingMarkdown.ts";
@@ -270,6 +271,35 @@ test("Markdown caching preserves mixed/repeated blocks and loose task-list repla
   }
   for (const content of ["- [x] same\n\n- [ ] same\n", "- [ ] same\n\n- [x] same\n", "- [x] same\n- [ ] same\n"]) {
     assert.equal(cache.render(content, true), fullMarkdown(content, true));
+  }
+});
+
+test("stream batches keep pending graphemes, words and closing punctuation together", () => {
+  const queue = ["already painted"];
+  for (const part of ["👩", "🏽‍", "\uD83D", "\uDCBB", "🇨", "🇳", "e", "\u0301", "好", "。", "Mark", "down", "！"]) {
+    appendStreamDelta(queue, 1, part);
+  }
+  assert.deepEqual(queue.slice(0, 6), ["already painted", "👩🏽‍💻", "🇨🇳", "é", "好", "。"]);
+  assert.equal(streamBatchEnd(queue, 1, 4), 6);
+  assert.equal(streamBatchEnd(queue, 6, 2), queue.length);
+  assert.equal(streamBatchEnd(Array(100).fill("a"), 0, 5), 5, "do not drain an entire ID in one frame");
+});
+
+test("growing Markdown tables and fences reparse only the live suffix and safely exit on structural edits", () => {
+  for (const [initial, updates] of [
+    ["| A | B |\n| :- | -: |\n" + "| 中文 | x |\n".repeat(150) + "| end | y", ["2", " |\n| **more** | 3 |", "\n| next | `x` |", "\n\n[ref]: https://example.org"]],
+    ["```html\n" + "<p>x & y</p>\n".repeat(300) + "<b", [">", "next\n<", "script>alert(1)</script>", "\n```\n\n<script>hidden</script>"]],
+  ] as const) {
+    let text: string = initial;
+    const cache = new StreamingMarkdownCache();
+    cache.render(text, true);
+    for (const addition of updates) {
+      text += addition;
+      assert.equal(cache.render(text, true), fullMarkdown(text, true));
+    }
+    assert.equal(cache.stats.tailUpdates, 3);
+    assert.equal(cache.render(text, false), fullMarkdown(text, false));
+    assert.equal(cache.render("unrelated", true), "<p>unrelated</p>\n");
   }
 });
 

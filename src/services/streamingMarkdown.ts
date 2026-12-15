@@ -2,6 +2,7 @@ import type Katex from "katex";
 import { marked, type Token, type Tokens, type TokenizerAndRendererExtension } from "marked";
 import sanitize from "sanitize-html";
 import { shareJson } from "./structuralSharing";
+import { rememberLiveTail, renderLiveTail } from "./markdownLiveTail";
 import { retryModuleUrl } from "./moduleRetry";
 import { isSafeInlineImageDataUrl, workspaceImagePath } from "./workspaceImages";
 
@@ -458,40 +459,149 @@ function tokenizeBareLink(this: InstanceType<typeof marked.Tokenizer<string, str
 
 marked.use({ tokenizer: { url: tokenizeBareLink } });
 
+// Preview only the active line. Never invent a link/image destination: until
+// its closing parenthesis arrives the label is enough. The preview still goes
+// through the same Markdown parser and HTML allowlist as the final source.
+function previewInlineTail(line: string): string {
+  if (!/[*`\[$]/.test(line) || /^(?: {4}|\t)/.test(line)) return line;
+  if (/^ {0,3}(?:\*|``)$/.test(line)) return "";
+  let strong = -1;
+  let code = -1;
+  let label = -1;
+  let destination = -1;
+  let depth = 0;
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i];
+    if (code >= 0) {
+      if (char === "`") code = -1;
+      continue;
+    }
+    if (char === "\\") { i++; continue; }
+    if (depth) {
+      if (char === "(") depth++;
+      if (char === ")") {
+        depth--;
+        if (!depth) label = -1;
+      }
+      continue;
+    }
+    if (char === "$") {
+      const pair = line[i + 1] === "$";
+      const delimiter = pair ? "$$" : "$";
+      const close = findUnescapedDelimiter(line, i + delimiter.length, delimiter);
+      if (close >= 0) { i = close + delimiter.length - 1; continue; }
+      // Reserve a math run and start loading KaTeX, without typesetting a new
+      // error for every partial command. Do not swallow prices or shell vars.
+      const body = line.slice(i + delimiter.length);
+      if (pair || /^(?:\\[a-zA-Z]|[a-zA-Z]\s*(?:$|[+\-*=<>^_\\]))/.test(body)) {
+        line = line.slice(0, i) + delimiter + "⋯" + delimiter;
+        break;
+      }
+      continue;
+    }
+    // Leave raw HTML and ambiguous delimiter runs to Marked.
+    if (char === "<") return line;
+    if (char === "`") {
+      if (line[i + 1] === "`") return line;
+      code = i;
+    } else if (char === "[") {
+      label = i;
+    } else if (char === "]" && label >= 0) {
+      if (line[i + 1] === "(") {
+        destination = i;
+        depth = 1;
+        i++;
+      } else label = -1;
+    } else if (char === "*" && line[i + 1] === "*") {
+      if (line[i + 2] === "*") return line;
+      if (strong >= 0) strong = -1;
+      else if (!/\s/.test(line[i + 2] ?? "")) strong = i;
+      i++;
+    } else if (char === "*" && i === line.length - 1) {
+      if (strong >= 0) return line + "*";
+      if (line.indexOf("*") === i) return line.slice(0, i);
+    }
+  }
+  if (depth) {
+    // An empty href renders just the label, without autolinking a URL in it.
+    const start = line[label - 1] === "!" ? label - 1 : label;
+    line = line.slice(0, start) + line.slice(label, destination + 1) + "()";
+  }
+  if (code >= 0) line = code === line.length - 1 ? line.slice(0, code) : line + "`";
+  if (strong >= 0) return line.length === strong + 2 ? line.slice(0, strong) : line.trimEnd() + "**";
+  return line;
+}
+
+// A partial GFM divider otherwise displays as a second line of pipes and
+// dashes until the last column arrives. Only infer missing rules for a simple
+// pipe-bounded header, never for a row inside an existing table.
+function previewTableDivider(lines: string[]): string | undefined {
+  const divider = lines.at(-1)!;
+  if (!/^ {0,3}\|[-:| \t]*$/.test(divider)) return;
+  const header = lines.at(-2)?.trimEnd();
+  if (!header || !/^ {0,3}\|/.test(header) || !header.endsWith("|") || header.includes("\\|") ||
+      /^ {0,3}\|/.test(lines.at(-3) ?? "")) return;
+  const columns = header.split("|").length - 2;
+  if (columns < 2 || columns > 128) return;
+  const rules = divider.trim().slice(1).split("|").map(cell => cell.trim());
+  if (!rules.at(-1)) rules.pop();
+  if (rules.at(-1) === ":") rules[rules.length - 1] = ":---";
+  else if (rules.length === columns) return; // Already complete; keep the source intact.
+  if (rules.length > columns || !rules.every(rule => /^:?-+:?$/.test(rule))) return;
+  return "|" + rules.map(rule => rule + "|").join("") + "---|".repeat(columns - rules.length);
+}
+
 export function repairStreamingMarkdown(text: string): string {
   const normalized = text.replace(/\r\n|\r/g, "\n");
   const lines = normalized.split("\n");
-  let inside = false;
+  let close: RegExp | undefined;
   let fenceChar = "";
   let fenceLen = 0;
   let fenceIndent = "";
-  for (const line of lines) {
-    if (!inside) {
+  let paragraphStart = 0;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (!close) {
+      if (!line.trim() || /^ {0,3}\|/.test(line)) paragraphStart = index + 1;
+      const math = /^ {0,3}\$\$/.exec(line);
+      if (math && findUnescapedDelimiter(line, math[0].length, "$$") === -1) {
+        // A complete display can span blank lines. Only stop hiding an
+        // unfinished formula at a paragraph break if no closer exists.
+        let end = index + 1;
+        let paragraphBreak = false;
+        while (end < lines.length && findUnescapedDelimiter(lines[end], 0, "$$") === -1) {
+          if (!lines[end].trim() && end < lines.length - 1) paragraphBreak = true;
+          end++;
+        }
+        if (end < lines.length) {
+          if (end === lines.length - 1) return normalized;
+          index = end;
+          paragraphStart = end + 1;
+          continue;
+        }
+        if (!paragraphBreak) {
+          lines[index] = math[0] + "⋯$$";
+          return lines.slice(0, index + 1).join("\n");
+        }
+      }
       const open = /^([ \t]*)(`{3,}|~{3,})(.*)$/.exec(line);
       if (open) {
         const marker = open[2];
         // Backtick fence info strings may not contain backticks (CommonMark §4.5).
         if (marker[0] === "`" && open[3].includes("`")) continue;
-        inside = true;
         fenceChar = marker[0];
         fenceLen = marker.length;
         fenceIndent = open[1];
+        // CommonMark §4.5: a 4-space nested fence cannot close a top-level one.
+        const indent = !/\t/.test(fenceIndent) && fenceIndent.length <= 3 ? " {0,3}" : "[ \\t]*";
+        close = new RegExp(`^${indent}\\${fenceChar}{${fenceLen},}[ \\t]*$`);
       }
-    } else {
-      // CommonMark §4.5: a closing code fence for a top-level (0–3 space) fence
-      // may only be indented 0–3 spaces, so 4-space nested fences inside e.g. a
-      // ```markdown block stay literal content rather than prematurely closing it.
-      const closeIndent = !/\t/.test(fenceIndent) && fenceIndent.length <= 3 ? " {0,3}" : "[ \\t]*";
-      const close = new RegExp(`^${closeIndent}\\${fenceChar}{${fenceLen},}[ \\t]*$`);
-      if (close.test(line)) {
-        inside = false;
-        fenceChar = "";
-        fenceLen = 0;
-        fenceIndent = "";
-      }
+    } else if (close.test(line)) {
+      close = undefined;
+      paragraphStart = index + 1;
     }
   }
-  if (inside) {
+  if (close) {
     const chars = fenceChar.repeat(fenceLen);
     // Strip a partial closing fence at EOF (`\n` or `\n  ``) so the streaming
     // preview does not add a transient line and collapse when the fence closes.
@@ -510,7 +620,16 @@ export function repairStreamingMarkdown(text: string): string {
       /\S/.test(lines[lines.length - 2])) {
     return normalized.slice(0, -lines[lines.length - 1].length - 1);
   }
-  return normalized;
+  const last = lines[lines.length - 1];
+  const preview = previewTableDivider(lines) ?? previewInlineTail(last);
+  if (preview === last) return normalized;
+  if (paragraphStart < lines.length - 1 && /[*`]/.test(last)) {
+    // A delimiter at the soft-wrapped tail can close an earlier line. Don't
+    // strip a real closing marker or append a second, synthetic one.
+    const paragraph = lines.slice(paragraphStart).join("\n");
+    if (previewInlineTail(paragraph) === paragraph) return normalized;
+  }
+  return normalized.slice(0, normalized.length - last.length) + preview;
 }
 
 type InlineEntry = { context: string; tokens: Token[]; state: InstanceType<typeof marked.Lexer>["state"] };
@@ -536,10 +655,23 @@ export class StreamingMarkdownCache {
   private inline = new Map<string, InlineEntry[]>();
   private blocks = new Map<string, BlockEntry>();
   private links = "";
-  readonly stats = { inlineCharacters: 0, parsedBlocks: 0 };
+  private tail: ReturnType<typeof rememberLiveTail>;
+  private previous = "";
+  readonly stats = { inlineCharacters: 0, parsedBlocks: 0, tailUpdates: 0 };
 
   renderBlocks(content: string, streaming: boolean): { html: string; blocks: string[] | null } {
-    const source = (streaming ? repairStreamingMarkdown(content) : content).replace(/\r\n|\r/g, "\n");
+    const source = streaming ? repairStreamingMarkdown(content) : content.replace(/\r\n|\r/g, "\n");
+    const tail = streaming && this.tail && content.startsWith(this.previous) ? this.tail : undefined;
+    this.previous = streaming ? content : "";
+    this.tail = undefined;
+    if (tail) {
+      const next = renderLiveTail(tail, source, sanitizeHtml);
+      if (next) {
+        this.tail = next.tail;
+        this.stats.tailUpdates++;
+        return { html: next.blocks.join(""), blocks: next.blocks };
+      }
+    }
     const options = { ...marked.defaults, gfm: true, breaks: true };
     const lexer = new marked.Lexer(options);
     lexer.blockTokens(source, lexer.tokens);
@@ -599,6 +731,9 @@ export class StreamingMarkdownCache {
     // When raw HTML tokens exist, dangerous tags can span blocks so sanitize joined HTML.
     if (hasRawHtml) {
       return { html: sanitizeHtml(rawHtmlParts.join("")), blocks: null };
+    }
+    if (streaming && !Object.keys(lexer.tokens.links).length) {
+      this.tail = rememberLiveTail(source, lexer.tokens.at(-1), sanitizedParts);
     }
     return { html: sanitizedParts.join(""), blocks: sanitizedParts };
   }

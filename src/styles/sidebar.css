@@ -1,5 +1,8 @@
 /* 侧边栏：贴边白底，仅在右侧分隔主内容区。 */
 .sidebar {
+  --text-primary: var(--sidebar-text-primary);
+  color: var(--text-primary);
+  font-weight: var(--font-weight-medium);
   /* The original responsive width is also the resize limit. */
   --sidebar-max-width: min(100vw, calc(
     280px
@@ -7,13 +10,17 @@
     + clamp(0px, (100vw - 1920px) * 150 / 1920, 150px)
   ));
   --sidebar-width: min(var(--sidebar-max-width), var(--sidebar-preferred-width, 100vw));
-  --sidebar-padding-x: 14px;
-  --sidebar-heading-inset: 4px;
+  --sidebar-padding-x: 10px;
+  --sidebar-heading-inset: 8px;
+  /* Center the 26px Add button over the card's 12px status slot. */
+  --sidebar-action-inset: calc(var(--sidebar-heading-inset) - 7px);
   --sidebar-section-gap: 13px;
   --sidebar-card-radius: var(--radius-compact);
   --sidebar-card-gap: 3px;
+  --sidebar-heading-card-gap: 2px;
   --sidebar-content-width: calc(var(--sidebar-width) - 2 * var(--sidebar-padding-x));
-  --sidebar-scrollbar-offset: var(--scrollbar-size, 10px);
+  /* Keep 4px clear between the scrollbar track and the sidebar edge. */
+  --sidebar-scrollbar-offset: calc(var(--sidebar-padding-x) - 4px);
   --sidebar-anim-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --sidebar-width-duration: 0.32s;
   --sidebar-content-duration: 0.2s;
@@ -74,11 +81,17 @@
 
 .sidebar .projects-list,
 .sidebar .runs-list {
+  --scrollbar-size: var(--sidebar-scrollbar-offset);
   width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px));
   min-width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px));
   margin-right: calc(-1 * var(--sidebar-scrollbar-offset, 10px));
   padding-right: 0;
   box-sizing: border-box;
+}
+
+.sidebar :is(.projects-list, .runs-list)::-webkit-scrollbar-thumb {
+  /* On a 6px track, the default 3px end borders consume the whole radius. */
+  border-width: 1px;
 }
 
 /* The workspace list may shrink before the pinned footer. Otherwise a short
@@ -125,7 +138,7 @@
 .sidebar-brand-row {
   /* The 18px mark already leaves 4px below it in its 26px row. */
   margin-bottom: calc(var(--sidebar-section-gap) - 4px);
-  padding: 0 4px;
+  padding: 0 var(--sidebar-heading-inset);
 }
 
 /* Leave a buffer between the lists' scrollbar tracks and the resize target. */
@@ -264,16 +277,14 @@
   border: var(--border-width) solid var(--border-default);
   border-radius: 4px;
   padding: 2px 4px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text-secondary);
 }
 
-/* 工作区列表 */
-.projects-label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
+/* Centering 16px labels in 32px headers leaves 8px above each list. */
+.projects-label,
+.runs-label {
+  flex-shrink: 0;
 }
 
 .sidebar-section-main {
@@ -288,7 +299,7 @@
 .sidebar-section-title {
   overflow: hidden;
   text-overflow: ellipsis;
-  line-height: 1.2;
+  line-height: 16px;
   padding-inline-end: 4px;
 }
 
@@ -375,7 +386,7 @@
 .projects-list {
   /* Keep the viewport aligned to whole cards, including the gaps between them.
      Reserve room for the conversation and pinned footer in short windows. */
-  --workspace-card-height: 45px;
+  --workspace-card-height: 36px;
   --workspace-card-gap: var(--sidebar-card-gap);
   --workspace-card-step: calc(var(--workspace-card-height) + var(--workspace-card-gap));
   --workspace-viewport: 100vh;
@@ -428,15 +439,16 @@
 
 .project-workspace-item,
 .run-item {
+  --sidebar-title-color: var(--sidebar-text-inactive);
   font-size: 14px;
+  /* Align card text with the headings, accounting for the drag border. */
+  padding: 6px calc(var(--sidebar-heading-inset) - var(--border-width));
 }
 
 .project-workspace-item {
   text-align: left;
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 2px 10px 4px;
   border-radius: var(--sidebar-card-radius);
   border: var(--border-width) solid transparent;
   background: transparent;
@@ -450,18 +462,14 @@
   box-sizing: border-box;
 }
 
-.proj-details {
-  flex: 1;
-  min-width: 0;
-  /* Keep the title and path separate with 19px-tall Microsoft YaHei glyphs. */
-  line-height: 19px;
-}
-
 .proj-name-row {
   display: flex;
-  /* The active workspace's smaller branch label must not enlarge the row. */
-  align-items: center;
-  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  line-height: 19px;
+  /* Keep the smaller Git label flush with the bottom of the name's line box. */
+  align-items: flex-end;
+  gap: 6px;
 }
 
 .proj-name-row strong {
@@ -469,18 +477,8 @@
   /* Ellipsis clips vertically too; allow room for descenders in fallback fonts. */
   padding-block: 2px;
   margin-block: -2px;
-  font-weight: 500;
-  color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.proj-path-text {
-  display: block;
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--text-secondary);
+  font-weight: inherit;
+  color: var(--sidebar-title-color);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -495,6 +493,7 @@
   min-width: 0;
   max-width: 45%;
   font-size: 12px;
+  line-height: 16px;
   color: var(--text-secondary);
   white-space: nowrap;
 }
@@ -620,7 +619,7 @@
   gap: 8px;
   padding: 6px 9px;
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   border-radius: 5px;
   color: var(--text-primary);
   width: 100%;

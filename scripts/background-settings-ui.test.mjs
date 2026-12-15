@@ -648,12 +648,12 @@ test("Graph status labels and sidebar logo keep their colors when display prefer
         const color = selector => getComputedStyle(sidebar.querySelector(selector)).color;
         return {
           project: color('.proj-name-row strong'), conversation: color('.run-title-text'),
-          path: color('.proj-path-text'), heading: color('.nav-section'), add: color('.sidebar-add-btn svg'),
+          heading: color('.nav-section'), add: color('.sidebar-add-btn svg'),
           settings: color('.sidebar-bottom-btn'), muted: getComputedStyle(sidebar).getPropertyValue('--text-muted').trim(),
         };
       });
-      const primary = 'rgb(24, 24, 24)', secondary = 'rgb(114, 114, 114)';
-      assert.deepEqual(colors, { project: primary, conversation: primary, path: secondary, heading: secondary,
+      const selected = 'rgb(44, 44, 44)', secondary = 'rgb(114, 114, 114)';
+      assert.deepEqual(colors, { project: selected, conversation: selected, heading: secondary,
         add: secondary, settings: secondary, muted: '#A0A0A0' }, 'accent changes preserve neutral text and icons');
       assert.equal(await runningLabel.evaluate(element => getComputedStyle(element).color), "rgb(43, 102, 229)");
       assert.equal(await completedLabel.evaluate(element => getComputedStyle(element).color), "rgb(16, 185, 129)");
@@ -1368,6 +1368,7 @@ test("accent color stages with Settings, keeps sidebar cards gray and updates bu
         attr: document.documentElement.dataset.accentColor,
         bubbleBg: bubble.backgroundColor,
         bubbleBorder,
+        bubbleText: bubble.color,
         chosenBg: chosen ? getComputedStyle(chosen).backgroundColor : null,
         latestBg: latest ? getComputedStyle(latest).backgroundColor : null,
         runningToolBorder: runningTool ? getComputedStyle(runningTool).borderTopColor : null,
@@ -1377,6 +1378,7 @@ test("accent color stages with Settings, keeps sidebar cards gray and updates bu
     });
     assert.equal(blueConv.attr, "blue");
     assert.equal(blueConv.bubbleBg, bluePreview.bubbleBg);
+    assert.equal(blueConv.bubbleText, "rgb(36, 36, 36)");
     assert.equal(blueConv.bubbleBorder, bluePreview.bubbleBorder);
     assert.equal(blueConv.chosenBg, bluePreview.sidebarBg);
     assert.equal(blueConv.latestBg, "rgb(43, 102, 229)");
