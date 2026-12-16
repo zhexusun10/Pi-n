@@ -115,12 +115,31 @@ try {
       assert.ok(html.includes(`aria-label="${t('{0}扩展 {1}', t('移除'), 'probe')}"`));
     }
     if (name === "ApprovalModal") {
-      // Verify the rendered disclosure, not a particular translation call or sentence.
+      const shared = locale === "en" ? /edit project files directly/i : /直接修改项目文件/;
+      const isolated = locale === "en" ? /private source snapshot/i : /私有源快照/;
       const copy = html.replace(/<[^>]*>/g, " ");
-      assert.match(copy, locale === "en" ? /private source snapshot/i : /私有源快照/);
-      assert.match(copy, locale === "en" ? /does not stage, commit, move your branch, or replace your index/i : /不会暂存、提交或移动你的分支与索引/);
-      assert.match(copy, locale === "en" ? /without creating a commit/i : /不创建提交/);
-      assert.match(copy, locale === "en" ? /Git\/Pi\^n internals are excluded/i : /Git\/Pi\^n 内部文件除外/);
+      assert.match(copy, shared);
+      assert.match(copy, isolated);
+      assert.match(copy, locale === "en" ? /4 or more nodes/ : /4 个及以上节点/);
+      assert.match(copy, locale === "en" ? /entire batch succeeds/ : /整批成功后/);
+      assert.match(copy, locale === "en" ? /does not stage, commit, move your branch, or replace your index/i : /不创建提交，不改变分支或暂存区/);
+      assert.match(copy, locale === "en" ? /excludes Git and Pi\^n internal files/i : /跳过 Git 和 Pi\^n 内部文件/);
+      assert.match(copy, locale === "en" ? /up to 4 automatic rework rounds/ : /最多触发 4 次自动返工/);
+      // The saved Run takes precedence over current global settings.
+      const preview = (settings, graph = state.graph) => renderToStaticMarkup(React.createElement(module[name], {
+        ...props, state: { ...state, graph, config: { ...config, ...settings } },
+      }));
+      for (const sharedOnly of [
+        preview({ isolateParallelNodes: false, strictWorkspaceIsolation: true }),
+        preview({ maxParallel: 3 }),
+        preview({}, { nodes: state.graph.nodes.slice(0, 3), edges: [] }),
+      ]) {
+        assert.match(sharedOnly, shared);
+        assert.doesNotMatch(sharedOnly, isolated);
+      }
+      const strict = preview({ strictWorkspaceIsolation: true, maxParallel: 2 });
+      assert.match(strict, isolated);
+      assert.doesNotMatch(strict, shared);
     }
     if (name === "Sidebar") {
       const emptyProjects = locale === "en" ? "No workspaces yet" : "暂无项目";

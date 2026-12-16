@@ -1227,7 +1227,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             disabled={isOpeningProject}
             aria-busy={isOpeningProject}
           >
-            {isOpeningProject ? <Loader2 size={16} className="sidebar-btn-spin" /> : <Plus size={18} />}
+            {isOpeningProject ? <Loader2 size={15} className="sidebar-btn-spin" /> : <Plus size={15} />}
           </button>
         )}
       >
@@ -1238,7 +1238,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           aria-pressed={showArchivedProjects}
           onClick={toggleArchivedProjects}
         >
-          <ArchiveDrawer size={16} />
+          <ArchiveDrawer size={15} />
         </button>
       </SidebarSectionHeader>
 
@@ -1288,7 +1288,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             aria-label={t("新建对话")}
             onClick={handleNewConversationClick}
           >
-            <Plus size={18} />
+            <Plus size={15} />
           </button>
         )}
       >
@@ -1299,11 +1299,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           aria-pressed={showArchivedRuns}
           onClick={toggleArchivedRuns}
         >
-          <ArchiveDrawer size={16} />
+          <ArchiveDrawer size={15} />
         </button>
         <button type="button" className="icon-tiny-btn" aria-label={t("选择对话")}
           disabled={!selectableIds.length} onClick={beginSelection}>
-          <ListChecks size={16} />
+          <ListChecks size={15} />
         </button>
         {onOpenSearch && (
           <button
@@ -1312,7 +1312,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             aria-label={t("搜索当前项目对话 (⌘G / Ctrl+G)")}
             onClick={onOpenSearch}
           >
-            <Search size={15} />
+            <Search size={14} />
           </button>
         )}
       </SidebarSectionHeader>}

@@ -362,7 +362,9 @@ test("explicit /goal tasks survive paste and draft restoration; other pasted and
     await expect(input).toHaveCount(0);
     await toggle.click();
     await expect(input).toHaveValue("/goal ");
-    await input.press("End");
+    // Paste immediately into the restored draft. End scrolls on macOS and
+    // must not be needed to put the caret after the command.
+    await expect(input).toBeFocused();
     await paste("你来执行第一阶段");
     await sendGoal("/goal 你来执行第一阶段");
     await paste("/goal verify it");

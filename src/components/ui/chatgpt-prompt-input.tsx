@@ -235,6 +235,15 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
 
     const [cursorPos, setCursorPos] = useState<number>(0);
 
+    // A remounted textarea can start at offset zero even with a restored
+    // draft. Position it before autofocus, never on subsequent edits.
+    useLayoutEffect(() => {
+      const textarea = internalTextareaRef.current;
+      if (textarea?.value && textarea.selectionEnd === 0) {
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      }
+    }, []);
+
     // 同步外部 value 变化（如编辑消息回填或清除）
     useEffect(() => {
       if (value === undefined) return;
@@ -951,7 +960,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
           <ComposerTools key={key} repository={repository} runId={runId} compact={compact}
             allowHook={!!(!node || conversationModel)} direct={!!runId && planMode === "serial"}
             disabled={disabled || isBusy || isPreparing || isSubmitting} verifying={isVerifyingModel}
-            onAttach={() => fileInputRef.current?.click()} />
+            fileInputRef={fileInputRef} />
 
           {/* Right Action Button: Model Selector + Mode Selector + Send/Interrupt Button */}
           <div className="prompt-box-right-actions">

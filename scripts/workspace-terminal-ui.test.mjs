@@ -411,6 +411,19 @@ test("browser terminal icon stays centered while the dock loads on first click",
     dock.resolve();
     await waitForTerminalText(page, "welcome:");
     assert.equal(await iconOffset(), before);
+
+    const shortcut = page.locator('.composer-tool-items [data-terminal]');
+    await shortcut.evaluate(button => {
+      button.addEventListener('transitionstart', event => {
+        if (event.target === button && event.propertyName === 'opacity') {
+          button.dataset.fadeLeft = getComputedStyle(button).left;
+        }
+      });
+    });
+    const pinnedLeft = await shortcut.evaluate(button => getComputedStyle(button).left);
+    await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
+    await shortcut.waitFor({ state: 'hidden' });
+    assert.equal(await shortcut.getAttribute('data-fade-left'), pinnedLeft, 'shortcut must not jump before fading out');
   } finally {
     dock.resolve();
     await context.close();

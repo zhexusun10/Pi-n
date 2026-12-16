@@ -2,8 +2,8 @@ import { t, localizePlanWarning } from "../../i18n";
 import React, { useId } from "react";
 import { createPortal } from "react-dom";
 import { motion, useReducedMotion } from "motion/react";
-import { ShieldCheck, Play, X } from "lucide-react";
-import { Snapshot, Config, normalizeMaxFeedback } from "../../types";
+import { Folder, FolderPen, Layers, Network, Play, Gauge, X } from "lucide-react";
+import { Snapshot, Config, normalizeMaxFeedback, normalizeMaxParallel } from "../../types";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 
 interface ApprovalModalProps {
@@ -28,10 +28,17 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = React.memo(({
   const reduceMotion = useReducedMotion();
   const titleId = useId();
   const dialogRef = useDialogFocus<HTMLElement>({ open: isOpen, onClose: busy ? null : onClose });
-  const maxFeedback = normalizeMaxFeedback(state.config?.maxFeedback ?? config.maxFeedback);
-  const feedbackActive = (state.config?.feedbackEnabled ?? config.feedbackEnabled ?? false) || state.graph.edges.some(edge => edge.feedback);
-
   if (!isOpen) return null;
+
+  const run = state.config ?? config;
+  const maxParallel = normalizeMaxParallel(run.maxParallel);
+  const count = state.graph.nodes.length;
+  // Match workspace_policy.rs: the scheduler chooses per ready group, not per
+  // topology layer. A low worker cap can rule out a private batch altogether.
+  const isolate = run.isolateParallelNodes !== false;
+  const strict = isolate && run.strictWorkspaceIsolation === true;
+  const adaptive = isolate && !strict && Math.min(count, maxParallel) >= 4;
+  const feedbackActive = state.graph.edges.some(edge => edge.feedback);
 
   const content = (
     <motion.div
@@ -58,27 +65,37 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = React.memo(({
         transition={{ duration: reduceMotion ? 0 : 0.18, ease: [0.16, 1, 0.3, 1] }}
       >
         <header>
-          <h2 id={titleId}>{t("审批执行图计划")}</h2>
+          <h2 id={titleId}>{t("审批执行计划")}</h2>
           <button type="button" className="icon-button" aria-label={t("关闭弹窗")} disabled={busy} onClick={onClose}>
             <X size={18} />
           </button>
         </header>
 
         <div className="approval-summary">
-          <ShieldCheck size={32} />
-          <h3>{state.graph.nodes.length}{t(" 个节点，")}{state.plan?.executionBatches.length ?? 0}{t(" 个执行层")}</h3>
-          <ul>
-            <li>
-              {t("Compile 模式的节点在用户仓库旁的 .pi-n-worktrees 中执行，完成后以文件形式写回用户仓库。")}</li>
-            <li>{t("Planner 已直接修改源项目；拒绝计划不会撤销这些修改。")}</li>
-            <li>{t("批准会先生成私有源快照，不会暂存、提交或移动你的分支与索引；节点结果最终以文件形式写回源目录，不创建提交。Git/Pi^n 内部文件除外。")}</li>
-            <li>{feedbackActive
-              ? t("每个节点分配独立隔离会话；若配置反馈边，最多自动反馈重试 {0} 次。", maxFeedback)
-              : t("每个节点分配独立隔离会话。")}</li>
-            <li>{t("节点执行期间在隔离工作区内修改文件；整图完成后会将结果写回 {0}。", state.config?.repository || config.repository)}</li>
-            <li className="warning">
-              {t("Execution Instance 可执行 shell 指令并调用模型，请审视节点任务定义后再行批准。")}</li>
-          </ul>
+          <div className="approval-project"><Folder size={16} aria-hidden="true" />{run.repository || config.repository}</div>
+          <div className="approval-stats">
+            <span><Network size={14} aria-hidden="true" />{t("节点")} <strong>{count}</strong></span>
+            {state.plan && <span><Layers size={14} aria-hidden="true" />{t("执行层")} <strong>{state.plan.executionBatches.length}</strong></span>}
+            <span><Gauge size={14} aria-hidden="true" />{t("并发上限")} <strong>{maxParallel}</strong></span>
+          </div>
+          <div className="approval-policy">
+            {!strict && <div>
+              <h3><FolderPen size={16} aria-hidden="true" />{t("共享源项目")}
+                {adaptive && <small>{t("同批可启动 1–3 个节点")}</small>}
+              </h3>
+              <p>{t("节点直接修改项目文件，执行失败时不会自动回滚。")}</p>
+            </div>}
+            {(strict || adaptive) && <div>
+              <h3><Layers size={16} aria-hidden="true" />{t("独立工作区")}
+                {adaptive && <small>{t("同批可启动 4 个及以上节点")}</small>}
+              </h3>
+              <p>{t("节点基于私有源快照工作，整批成功后统一写回项目文件。")}</p>
+              <p>{t("写回跳过 Git 和 Pi^n 内部文件，不创建提交，不改变分支或暂存区。")}</p>
+            </div>}
+          </div>
+          {feedbackActive && <p>{t("每条反馈边最多触发 {0} 次自动返工。", normalizeMaxFeedback(run.maxFeedback))}</p>}
+          <p>{t("批准后，节点可以执行 Shell 命令并调用模型。")}<br />
+            {t("调整或拒绝计划不会撤销 Planner 对源项目的修改。")}</p>
           {state.plan?.warnings.map((warning) => (
             <p className="warning" key={warning}>{localizePlanWarning(warning)}</p>
           ))}
@@ -97,7 +114,7 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = React.memo(({
             disabled={busy}
             onClick={onApprove}
           >
-            <Play size={14} />{t("确认审批并启动")}</button>
+            <Play size={14} aria-hidden="true" />{t("批准并启动")}</button>
         </footer>
       </motion.section>
     </motion.div>

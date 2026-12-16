@@ -8,10 +8,12 @@ import {
   foldPath,
   hostPath,
   isCaseInsensitive,
+  macosPathVariants,
   mapPhysicalPath,
   msysHostInput,
   pathStartsWith,
   pathWithin,
+  projectRootSpellings,
   relativePreservingCase,
   resolveSourceCaseInsensitive,
   setMsysHostAliases,
@@ -22,11 +24,13 @@ import {
 
 // Backend-described deny set for private executions. Diagnostic only: it never
 // grants access, and the platform profile/mount layout stays the boundary.
-function parseDeniedPaths(raw) {
+function parseDeniedPaths(raw, caseInsensitive) {
   if (!raw) return undefined;
   try {
     const parsed = JSON.parse(raw);
-    const list = value => Array.isArray(value) ? value.filter(entry => typeof entry === 'string' && entry.length > 0) : [];
+    const list = value => Array.isArray(value)
+      ? value.filter(entry => typeof entry === 'string' && entry.length > 0)
+          .flatMap(path => macosPathVariants(path, caseInsensitive)) : [];
     const read = list(parsed?.read);
     const write = list(parsed?.write);
     const allowed = list(parsed?.allowed);
@@ -497,7 +501,8 @@ export function createWorkspacePaths(
     workspaceCaseInsensitive,
     options?.sourceCaseInsensitive,
   );
-  const denied = parseDeniedPaths(process.env.PI_N_DENIED_PATHS);
+  const anyCaseInsensitive = workspaceCaseInsensitive || sourceCaseInsensitive;
+  const denied = parseDeniedPaths(process.env.PI_N_DENIED_PATHS, anyCaseInsensitive);
   const variants = value => {
     const source = unicodeVariants(hostPath(value));
     if (process.platform !== 'win32') return source;
@@ -514,9 +519,10 @@ export function createWorkspacePaths(
         doubled, doubledSlash, msysPath(slash)];
     });
   };
-  const activeRoots = [...new Set([resolve(directory), root])];
-  const allWorkspaces = [...new Set([...activeRoots, ...extraWorkspaces.map(workspace => resolve(workspace))])];
-  const projectRoots = [...new Set([base, resolve(sourceAlias)])].sort((a, b) => b.length - a.length);
+  const workspaceSpellings = path => macosPathVariants(resolve(path), workspaceCaseInsensitive);
+  const activeRoots = [...new Set([directory, root].flatMap(workspaceSpellings))];
+  const allWorkspaces = [...new Set([...activeRoots, ...extraWorkspaces.flatMap(workspaceSpellings)])];
+  const projectRoots = projectRootSpellings(base, sourceAlias, sourceCaseInsensitive);
   const tempHostSlash = process.platform === 'win32' ? hostPath(tmpdir()).replaceAll('\\', '/') : '';
   const msysRoots = process.platform === 'win32'
     ? [...new Set([...allWorkspaces, ...projectRoots, tempHostSlash]
@@ -600,7 +606,6 @@ export function createWorkspacePaths(
     [...new Set([...activePrefixes, ...allWorkspaces.slice(activeRoots.length).flatMap(variants)])]
       .sort((a, b) => b.length - a.length),
   );
-  const anyCaseInsensitive = workspaceCaseInsensitive || sourceCaseInsensitive;
   const sourceReplacements = encodeAliases(projects);
   const replacements = [...new Map([...workspaceReplacements, ...sourceReplacements].reverse()).entries()]
     .sort(([a], [b]) => b.length - a.length);

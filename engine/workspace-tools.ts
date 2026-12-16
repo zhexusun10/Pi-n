@@ -4,6 +4,7 @@ import {
   isCaseInsensitive,
   mapPhysicalPath,
   msysHostInput,
+  projectRootSpellings,
   resolveSourceCaseInsensitive,
   toHostInput,
 } from './path-identity.mjs';
@@ -34,10 +35,10 @@ export function workspacePathMapper(
   const hostProject = toHostInput(project);
   const hostAlias = toHostInput(alias);
   if (![hostWorkspace, hostProject, hostAlias].every(isAbsolute)) throw new Error('Execution roots must be absolute');
-  const roots = [...new Set([resolve(hostProject), resolve(hostAlias)])].sort((a, b) => b.length - a.length);
   const mappedWorkspace = resolve(hostWorkspace);
   const workspaceCaseInsensitive = options.workspaceCaseInsensitive ?? isCaseInsensitive(mappedWorkspace);
   const sourceCaseInsensitive = resolveSourceCaseInsensitive(workspaceCaseInsensitive, options.sourceCaseInsensitive);
+  const roots = projectRootSpellings(hostProject, hostAlias, sourceCaseInsensitive);
   return (input: string) => {
     if (typeof input !== 'string' || !input || input.includes('\0')) throw new Error('Invalid file path');
     // Accept file URLs, /c/... and registered Git Bash mounts such as /tmp

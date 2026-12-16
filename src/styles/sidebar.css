@@ -113,10 +113,6 @@
   .sidebar .nav-section .section-actions button:not(.selection-all) { width: 22px; }
 }
 
-@container sidebar (max-width: 222px) {
-  .sidebar-section-title { font-size: 12px; letter-spacing: 0; }
-}
-
 .sidebar :is(.projects-list, .runs-list) {
   /* Only animate the list itself. A pending thumb-color transition can keep
      WebKit from repainting on the next pointer entry. */
@@ -299,8 +295,13 @@
 .sidebar-section-title {
   overflow: hidden;
   text-overflow: ellipsis;
+  font-size: 14px;
   line-height: 16px;
   padding-inline-end: 4px;
+}
+
+@container sidebar (max-width: 222px) {
+  .sidebar-section-title { font-size: 12px; letter-spacing: 0; }
 }
 
 .section-actions {

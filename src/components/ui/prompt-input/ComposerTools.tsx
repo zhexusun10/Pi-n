@@ -26,10 +26,10 @@ interface Props {
   disabled: boolean;
   verifying: boolean;
   compact: boolean;
-  onAttach: () => void;
+  fileInputRef: React.RefObject<HTMLInputElement | null>;
 }
 
-export function ComposerTools({ repository, runId, direct, allowHook, disabled, verifying, compact, onAttach }: Props) {
+export function ComposerTools({ repository, runId, direct, allowHook, disabled, verifying, compact, fileInputRef }: Props) {
   const buttons = useComposerButtons();
   const terminal = useWorkspaceTerminalControl();
   const models = useContext(ComposerModels);
@@ -37,6 +37,7 @@ export function ComposerTools({ repository, runId, direct, allowHook, disabled, 
   const [expanded, setExpanded] = useState(false);
   const pill = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const pickingFile = useRef(false);
   const menuId = useId();
   const [hookOpen, setHookOpen] = useState(false);
   const project = repository || models?.config.repository;
@@ -49,7 +50,13 @@ export function ComposerTools({ repository, runId, direct, allowHook, disabled, 
   const actions: Tool[] = [];
   if (buttons.attachment) actions.push({
     id: "attachment", label: t("附件"), name: t("添加文本、代码或图片附件"),
-    icon: Paperclip, disabled, run: onAttach,
+    icon: Paperclip, disabled, run: () => {
+      const input = fileInputRef.current;
+      if (!input) return;
+      // Keep the user gesture for the picker, but defer the animation until it closes.
+      pickingFile.current = true;
+      input.click();
+    },
   });
   if (showTerminal) actions.push({
     id: "terminal", label: terminalLabel, icon: TerminalSquare,
@@ -77,15 +84,35 @@ export function ComposerTools({ repository, runId, direct, allowHook, disabled, 
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !pill.current?.contains(event.target)) setExpanded(false);
     };
+    const input = fileInputRef.current;
+    let closeFrame = 0;
+    const finishPicking = () => {
+      if (!pickingFile.current || closeFrame) return;
+      // Let the WebView paint once after the native picker releases the window.
+      closeFrame = requestAnimationFrame(() => {
+        closeFrame = requestAnimationFrame(() => {
+          pickingFile.current = false;
+          closeToTrigger();
+        });
+      });
+    };
+    input?.addEventListener("change", finishPicking);
+    input?.addEventListener("cancel", finishPicking);
     document.addEventListener("pointerdown", outside, true);
-    return () => document.removeEventListener("pointerdown", outside, true);
-  }, [open]);
+    return () => {
+      cancelAnimationFrame(closeFrame);
+      pickingFile.current = false;
+      input?.removeEventListener("change", finishPicking);
+      input?.removeEventListener("cancel", finishPicking);
+      document.removeEventListener("pointerdown", outside, true);
+    };
+  }, [open, fileInputRef]);
 
   return <div className="prompt-box-left-actions" data-terminal-pinned={showTerminal && terminal.running && !open || undefined}>
     {showMenu && <div ref={pill} className="composer-tools-pill" data-expanded={open || undefined}
       style={{ "--tool-count": actions.length } as CSSProperties} tabIndex={-1}
       onBlur={event => {
-        if (open && !event.currentTarget.contains(event.relatedTarget)) setExpanded(false);
+        if (open && !pickingFile.current && !event.currentTarget.contains(event.relatedTarget)) setExpanded(false);
       }}
       onKeyDown={event => {
         if (!open) return;
@@ -123,7 +150,9 @@ export function ComposerTools({ repository, runId, direct, allowHook, disabled, 
             data-testid={pinned ? "composer-terminal-toggle" : open && isTerminal ? "composer-terminal-action" : undefined}
             onClick={event => {
               event.stopPropagation();
-              if (isTerminal) {
+              if (id === "attachment") {
+                run();
+              } else if (isTerminal) {
                 // Admit the session and collapse the pill in one render so the
                 // same button and SVG travel with the moving composer.
                 run();
@@ -135,7 +164,7 @@ export function ComposerTools({ repository, runId, direct, allowHook, disabled, 
             }}>
             <Icon size={id === "hook" ? size + 2 : size} aria-hidden="true" />
             {open && <span aria-hidden="true" className="composer-tool-tip">{label}</span>}
-            {pinned && <span className="prompt-box-terminal-dot" aria-hidden="true" />}
+            {isTerminal && <span className="prompt-box-terminal-dot" aria-hidden="true" />}
           </button>;
         })}
       </div>

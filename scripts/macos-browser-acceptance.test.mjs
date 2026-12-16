@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
 import { createServer as createViteServer } from 'vite';
+import { verifyPiDependencies } from './pi-dependencies.mjs';
 
 const root = resolve('.');
 const delay = ms => new Promise(done => setTimeout(done, ms));
@@ -23,8 +24,9 @@ async function freePort() {
   return port;
 }
 
-test('macOS browser drives Graph publication and a persistent Serial follow-up',
+test('macOS browser drives /goal through Compile publication and a persistent Direct follow-up',
   { skip: process.platform !== 'darwin', timeout: 360_000 }, async () => {
+    verifyPiDependencies(root);
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'pi-n-macos-browser-')));
     const project = join(directory, 'Cafe\u0301 中文 # % project');
     const agent = join(directory, 'agent');
@@ -50,8 +52,26 @@ test('macOS browser drives Graph publication and a persistent Serial follow-up',
         assert.ok(results.every(result => !JSON.stringify(result.content).includes('exited with code')),
           `Native tool failed: ${JSON.stringify(results)}`);
         const planner = body.tools?.some(tool => tool.function.name === 'edit_graph');
+        const review = prompt.includes('re-check the task');
+        const continued = prompt.includes('Continue working on the original task');
+        const direct = prompt.includes('BROWSER_MAC_SERIAL');
+        const context = JSON.stringify(messages);
+        if (planner || direct || review || continued) {
+          assert.match(context, /<completion_signal>/);
+          assert.doesNotMatch(context, /\/goal BROWSER_MAC/);
+          assert.ok(context.includes(planner ? 'BROWSER_MAC create' : 'BROWSER_MAC_SERIAL'));
+        } else if (!prompt.includes('BROWSER_MAC_FOLLOWUP')) {
+          assert.doesNotMatch(context, /<completion_signal>/, 'Compile workers must not inherit the Planner goal');
+        }
         let tools = [], text = 'Planner ready';
-        if (planner) {
+        if (review) {
+          text = planner ? 'UI_PLAN_REVIEWED' : 'UI_SERIAL_DONE';
+        } else if (continued) {
+          // The initial Direct answer deliberately omits the completion tag.
+          // Verify the real file before claiming completion on the next round.
+          if (!results.length) tools = [{ name: 'bash', arguments: { command: 'test "$(cat serial.txt)" = first' } }];
+          text = 'UI_SERIAL_VERIFIED';
+        } else if (planner) {
           if (results.length === 0) tools = [
             { id: 'alpha', task: 'BROWSER_MAC_ALPHA' },
             { id: 'beta', task: 'BROWSER_MAC_BETA' },
@@ -77,10 +97,11 @@ test('macOS browser drives Graph publication and a persistent Serial follow-up',
           assert.ok(command, `Unexpected node prompt: ${prompt}`);
           if (!results.length) tools = [{ name: 'bash', arguments: { command } }];
           text = prompt.includes('BROWSER_MAC_JOIN') ? 'UI_JOIN_DONE'
-            : prompt.includes('BROWSER_MAC_SERIAL') ? 'UI_SERIAL_DONE'
+            : prompt.includes('BROWSER_MAC_SERIAL') ? 'UI_SERIAL_WRITTEN'
               : prompt.includes('BROWSER_MAC_FOLLOWUP') ? 'UI_FOLLOWUP_DONE' : 'UI_NODE_DONE';
         }
-        calls.push({ role: planner ? 'planner' : 'node', tool: tools[0]?.name ?? null });
+        if (!tools.length && (planner || continued || review)) text += '\n\n<promise>task_complete</promise>';
+        calls.push({ role: planner ? 'planner' : 'node', tool: tools[0]?.name ?? null, review, continued });
         const delta = tools.length ? { role: 'assistant', tool_calls: tools.map((tool, index) => ({ index,
           id: `call-${calls.length}-${index}`, type: 'function',
           function: { name: tool.name, arguments: JSON.stringify(tool.arguments) } })) }
@@ -173,21 +194,25 @@ test('macOS browser drives Graph publication and a persistent Serial follow-up',
       await page.getByRole('button', { name: 'Compile', exact: true }).click();
       // Four dispatchable nodes exceed the private threshold after the worker
       // cap. The single join runs source-native after that batch is delivered.
-      await composer.fill('BROWSER_MAC create four branches and combine their results');
+      await composer.fill('/goal BROWSER_MAC create four branches and combine their results');
       await composer.press('Enter');
       const approve = page.getByRole('button', { name: 'Approve', exact: true });
-      await approve.waitFor({ timeout: 120_000 });
+      await until(() => approve.isVisible(), 'Planner approval');
       const runs = (await api('bootstrap')).runs;
       assert.equal(runs.length, 1);
       const runId = runs[0];
       graphRunId = runId;
       const planned = await api('snapshot', { runId });
       assert.equal(planned.phase, 'awaiting_approval');
+      assert.deepEqual(calls.filter(call => call.review).map(call => call.role), ['planner']);
       assert.equal(planned.graph.nodes.length, 5);
       assert.equal(planned.graph.edges.length, 4);
       await assert.rejects(readFile(join(project, 'result.txt')), { code: 'ENOENT' }, 'no node runs before approval');
       await approve.click();
-      await page.getByRole('button', { name: 'Approve and start', exact: true }).click();
+      const approval = page.getByRole('dialog', { name: 'Review execution plan' });
+      await approval.getByText('1–3 nodes can start together', { exact: true }).waitFor();
+      await approval.getByText('4 or more nodes can start together', { exact: true }).waitFor();
+      await approval.getByRole('button', { name: 'Approve and start', exact: true }).click();
       const completed = await until(async () => {
         const state = await api('snapshot', { runId });
         if (['needs_attention', 'failed', 'publication_failed'].includes(state.phase)) throw new Error(JSON.stringify(state));
@@ -234,9 +259,9 @@ test('macOS browser drives Graph publication and a persistent Serial follow-up',
       await page.getByRole('button', { name: 'New conversation', exact: true }).click();
       await page.getByRole('button', { name: 'Direct', exact: true }).click();
       const serialComposer = page.locator('.landing-screen textarea');
-      await serialComposer.fill('BROWSER_MAC_SERIAL create a serial file');
+      await serialComposer.fill('/goal BROWSER_MAC_SERIAL create a serial file');
       await serialComposer.press('Enter');
-      await page.getByText('UI_SERIAL_DONE', { exact: true }).waitFor({ timeout: 60_000 });
+      await until(() => page.getByText('UI_SERIAL_DONE', { exact: true }).isVisible(), 'Direct review', 60_000);
       serialRunId = await until(async () => (await api('bootstrap')).runs.find(id => id !== runId), 'Serial Run');
       const firstTurn = await until(async () => {
         const state = await api('snapshot', { runId: serialRunId });
@@ -262,7 +287,7 @@ test('macOS browser drives Graph publication and a persistent Serial follow-up',
       const response = await sent;
       let retried = false;
       if (!response.ok()) {
-        assert.equal(response.status(), 400);
+        assert.equal(response.status(), 409);
         assert.match((await response.json()).error, /Node execution is no longer running/);
         await page.waitForFunction(value => {
           const input = document.querySelector('.pane-bottom-chat textarea');
@@ -293,6 +318,10 @@ test('macOS browser drives Graph publication and a persistent Serial follow-up',
       assert.ok(parked && resumed, 'Serial must park and resume the real Pi process');
       assert.equal(resumed.pid, parked.pid, 'the follow-up uses the same process');
       assert.deepEqual(browserErrors, []);
+      assert.deepEqual(calls.filter(call => call.continued).map(call => call.tool), ['bash', null],
+        'Direct must continue unfinished work before reviewing it');
+      assert.deepEqual(calls.filter(call => call.review).map(call => call.role), ['planner', 'node'],
+        'only the Planner and initial Direct task should trigger one /goal review each');
       assert.ok(calls.some(call => call.role === 'planner' && call.tool === 'edit_graph'));
       assert.ok(calls.filter(call => call.role === 'node' && call.tool === 'bash').length >= 5);
       success = true;

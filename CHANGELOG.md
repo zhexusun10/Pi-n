@@ -7,13 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.2] - 2026-12-16
+
 ### Added
 
 - [Ambient Hooks](docs/user-guide.md#choose-when-an-ambient-hook-runs) can opt into repeated turn endings in the same chain of wakes with `"reentrant":true`. The default behavior and event ID deduplication are unchanged.
 
 ### Changed
 
-- Open attachments, the workspace terminal, and Ambient Hooks from the composer’s plus button. It expands into a horizontal row of icons with hover labels. A terminal shortcut stays beside the plus while its workspace session exists.
+- Updated `pi-simple-timeout` to 0.4.4. Background Bash prompts are shorter; timeout and job handling are unchanged.
+- Increased the default Workspace and Conversation sidebar title size to 14px and reduced the header icons without changing their click targets.
+- Open attachments, the workspace terminal, and Ambient Hooks from the composer’s plus button. It expands into a horizontal row of icons with hover labels. When attaching files, the menu waits until the file picker closes before easing back to the plus button. A terminal shortcut stays beside the plus while its workspace session exists and fades back toward the plus when the last terminal closes.
 
 - Private Compile workspaces reuse unchanged large files, use copy-on-write clones where supported and preserve holes in eligible sparse files on NTFS and Unix. When space is tight, the scheduler tests whether the destination can use those savings. Model weights stay visible to each node. Missing or damaged cached copies fall back to the recorded Git snapshot.
 
@@ -23,13 +27,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Compile approval dialog now explains when nodes edit the source project directly and when a private batch writes files back, based on the conversation’s isolation settings and worker limit.
+
+- On macOS, Compile file tools and Bash now use the current private workspace even when a project path switches between `/var`, `/tmp` or `/etc` and its `/private` spelling. This prevents permission errors during execution and after resume.
+
 - A malformed queued event or a backlog behind a finishing Ambient Hook no longer blocks other Hooks. Damaged internal events cannot claim external sender IDs, and an unreadable event label no longer hides recent activity. The Hook card also records failures when an internal event is missing a field required by the prompt.
 
 - When a private Compile node needs more disk space than is available, the scheduler checks whether another ready node can run with a smaller copy or reuse its parent’s workspace, even with a single worker slot. An unfinished workspace no longer gets credit for storage savings that require a fresh checkout.
 
 - Compile now considers the files that actually need updating in an available private workspace. If a clone or cached copy becomes unavailable after dispatch, the worker must reserve any extra space before Git writes files. If the extra space is unavailable, the graph pauses for **Resume** without stopping sibling nodes or charging the same copy twice.
 
-- The composer recognizes `/goal <task>` after pasting or restoring a draft selected from the slash menu. Other pasted commands remain plain text.
+- The composer recognizes `/goal <task>` after pasting or restoring a draft selected from the slash menu. Restored drafts open with the caret at the end so pasting a task on macOS no longer puts it before `/goal`. Other pasted commands remain plain text.
 
 - Reply timestamps, Copy and Branch no longer appear between `/goal` review rounds or when a background Bash result resumes the same turn.
 
@@ -2321,7 +2329,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.7.1...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.7.2...HEAD
+[2.7.2]: https://github.com/zhexusun10/pi-n/compare/v2.7.1...v2.7.2
 [2.7.1]: https://github.com/zhexusun10/pi-n/compare/v2.7.0...v2.7.1
 [2.7.0]: https://github.com/zhexusun10/pi-n/compare/v2.6.2...v2.7.0
 [2.6.2]: https://github.com/zhexusun10/pi-n/compare/v2.6.1...v2.6.2

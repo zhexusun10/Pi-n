@@ -355,6 +355,13 @@ test('private-execution denials report permission, not a platform errno', { skip
     // macOS denies a read with EPERM.
     assert.equal(paths.view(`EPERM: operation not permitted, open '${join(source, 'secret')}'`),
       "EACCES: permission denied, open './secret'");
+    if (process.platform === 'darwin') {
+      const short = path => path.replace(/^\/private(?=\/(?:var|tmp)\/)/, '');
+      assert.equal(paths.view(`EPERM: operation not permitted, open '${short(source)}/secret'`),
+        "EACCES: permission denied, open './secret'");
+      assert.equal(paths.view(`ENOENT: no such file or directory, access '${short(workspace)}/missing'`),
+        "ENOENT: no such file or directory, access './missing'");
+    }
     // A sibling workspace is denied the same way and keeps its external path.
     assert.equal(paths.view(`EROFS: read-only file system, open '${join(worktrees, 'run', 'other', 'x')}'`),
       `EACCES: permission denied, open '${join(worktrees, 'run', 'other', 'x')}'`);
@@ -375,6 +382,50 @@ test('private-execution denials report permission, not a platform errno', { skip
     if (previous === undefined) delete process.env.PI_N_DENIED_PATHS;
     else process.env.PI_N_DENIED_PATHS = previous;
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('macOS system aliases select the private workspace without probing the source', { skip: process.platform !== 'darwin' }, () => {
+  const temp = mkdtempSync('/tmp/pi-n-mapping-');
+  try {
+    const workspace = join(realpathSync.native(temp), 'private node');
+    mkdirSync(workspace);
+    const source = join(temp, 'Café'); // intentionally absent, as under Seatbelt
+    const canonical = `/private${source}`;
+    const suffix = 'SubDir/File.txt';
+    const expected = join(workspace, suffix);
+    for (const [configured, operand] of [[canonical, source], [source, canonical]]) {
+      const paths = createWorkspacePaths(workspace, configured);
+      const input = join(operand.normalize('NFD'), suffix);
+      const url = pathToFileURL(input).href;
+      assert.equal(paths.physical(input), expected);
+      assert.equal(paths.physical(url), expected);
+      assert.equal(paths.command(`cat '${input}'`), `cat '${expected}'`);
+      assert.equal(paths.command(`cat ${operand}/*.txt`), `cat '${workspace}'/*.txt`);
+      assert.equal(paths.command(`echo ${url}`), `echo ${pathToFileURL(expected).href}`);
+      assert.equal(paths.visible(input), `./${suffix}`);
+      assert.equal(paths.visible(join(temp, 'private node', suffix)), `./${suffix}`);
+      assert.equal(paths.command(`cat ${operand}-other/x`), `cat ${operand}-other/x`);
+      assert.equal(paths.physical(`${operand}-other/x`), `${operand}-other/x`);
+
+      // Root aliases must respect the source volume, not the worker's volume.
+      const upper = configured.replace(/^(?:\/private)?\/tmp/, prefix => prefix.toUpperCase());
+      for (const insensitive of [true, false]) {
+        const mixed = createWorkspacePaths(workspace, upper, upper, [], {
+          sourceCaseInsensitive: insensitive, workspaceCaseInsensitive: !insensitive,
+        });
+        assert.equal(mixed.physical(input), insensitive ? expected : input);
+        assert.equal(mixed.command(`cat '${input}'`), `cat '${insensitive ? expected : input}'`);
+        assert.equal(mixed.visible(input), insensitive ? `./${suffix}` : input);
+      }
+    }
+    // An already-active nested workspace must not be rebased into itself.
+    const nested = createWorkspacePaths(workspace, realpathSync.native(temp));
+    const active = join(temp, 'private node', suffix);
+    assert.equal(nested.physical(active), active);
+    assert.equal(nested.command(`cat '${active}'`), `cat '${active}'`);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
   }
 });
 

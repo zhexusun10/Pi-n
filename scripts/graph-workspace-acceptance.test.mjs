@@ -28,7 +28,10 @@ test('private Graph paths stay separate from the source Planner across recovery'
   const agent = join(directory, 'agent');
   const runtime = join(directory, 'runtime');
   const filename = '状态 marker.txt';
-  const sourcePath = join(source, filename);
+  // On macOS tools may use $TMPDIR (/var/...) even when the project picker
+  // supplied its canonical /private/var/... spelling. Keep both across resume.
+  const toolRoot = process.platform === 'darwin' ? source.replace(/^\/private(?=\/(?:var|tmp)\/)/, '') : source;
+  const sourcePath = join(toolRoot, filename);
   const uri = pathToFileURL(sourcePath).href;
   const write = content => tool('write', { path: sourcePath, content });
   const edit = (oldText, newText) => tool('edit', { path: sourcePath, edits: [{ oldText, newText }] });

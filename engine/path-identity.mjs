@@ -2,7 +2,7 @@
 // This module compares real paths, converts Node/Git Bash spellings and maps
 // source-project paths to the current private workspace. It is not a sandbox.
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, parse, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -151,6 +151,30 @@ export function resolveSourceCaseInsensitive(workspaceCaseInsensitive, explicit)
   if (process.env.PI_N_SOURCE_CASE_INSENSITIVE === '1') return true;
   if (process.env.PI_N_SOURCE_CASE_INSENSITIVE === '0') return false;
   return workspaceCaseInsensitive;
+}
+
+// Seatbelt can deny access to the project itself. Verify only the system
+// links, never realpath a project operand or follow links inside the project.
+const privateAliases = process.platform === 'darwin' ? ['/var', '/tmp', '/etc'].filter(alias => {
+  try { return resolve('/', readlinkSync(alias)) === `/private${alias}`; }
+  catch { return false; }
+}) : [];
+
+/** Expand only configured roots, not arbitrary paths in model input. */
+export function macosPathVariants(path, caseInsensitive) {
+  const key = privateAliases.length && caseInsensitive ? path.toLowerCase() : path;
+  for (const alias of privateAliases) {
+    const canonical = `/private${alias}`;
+    if (key === alias || key.startsWith(`${alias}/`)) return [path, `/private${path}`];
+    if (key === canonical || key.startsWith(`${canonical}/`)) return [path, path.slice('/private'.length)];
+  }
+  return [path];
+}
+
+export function projectRootSpellings(project, alias, caseInsensitive) {
+  const roots = [resolve(project), resolve(alias)];
+  return [...new Set(roots.flatMap(root => macosPathVariants(root, caseInsensitive)))]
+    .sort((a, b) => b.length - a.length);
 }
 
 export function relativePreservingCase(root, target, caseInsensitive) {
@@ -321,10 +345,12 @@ export function mapPhysicalPath(
   // Paths already in the target workspace need no source-prefix work. This
   // keeps file-tool calls on already-mapped paths cheap on Windows.
   const workspacePath = resolve(workspace);
-  if (relativePreservingCase(workspacePath, path, false) !== undefined) return path;
-  if (workspaceCaseInsensitive) {
-    const suffix = relativePreservingCase(workspacePath, path, true);
-    if (suffix !== undefined) return resolve(workspacePath, suffix);
+  for (const active of macosPathVariants(workspacePath, workspaceCaseInsensitive)) {
+    if (relativePreservingCase(active, path, false) !== undefined) return path;
+    if (workspaceCaseInsensitive) {
+      const suffix = relativePreservingCase(active, path, true);
+      if (suffix !== undefined) return resolve(workspacePath, suffix);
+    }
   }
   for (const root of roots) {
     const suffix = relativePreservingCase(root, path, false);
