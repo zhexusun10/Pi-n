@@ -182,7 +182,7 @@ test("topology Pause/Continue controls running nodes and distinguishes paused at
   page.setDefaultTimeout(10_000);
   page.on("pageerror", error => errors.push(String(error)));
   try {
-    await page.goto(ui.origin, { waitUntil: "networkidle" });
+    await page.goto(ui.origin, { waitUntil: "networkidle", timeout: 20_000 });
     await page.locator(`[data-run-id="${current.runId}"]`).click();
     const bottom = page.locator(".graph-bottom");
     const checkPlanningControl = async (label, planningId) => {
@@ -215,15 +215,26 @@ test("topology Pause/Continue controls running nodes and distinguishes paused at
     await bottom.getByText("Continue first resumes paused tasks; retry other failed nodes afterward.").waitFor();
     await page.locator(".back-to-query-btn").click();
     await checkPlanningControl("Resume", "resume-planner");
+    current = { ...current, events: [{ type: "workspace_disk_paused", sequence: 1, timestamp: 3000,
+      path: "/work", required_bytes: 3 * 2 ** 30, available_bytes: 2 ** 30 }] };
+    const diskWarning = bottom.getByRole("alert");
+    await diskWarning.waitFor();
+    assert.match(await diskWarning.innerText(), /disk space.*\/work.*3\.00 GiB.*1\.00 GiB.*Resume/);
     await bottom.getByRole("button", { name: "Resume", exact: true }).click();
     await page.locator('[data-node-id="task"] .status', { hasText: "Running" }).waitFor();
+    await diskWarning.waitFor({ state: "detached" });
     await page.locator('[data-node-id="broken"] .status', { hasText: "Failed" }).waitFor();
+    // Free space may disappear after dispatch. This fails the node before
+    // it produces a transcript, without a new workspace_disk_paused event.
     current = { ...current, canResume: true, phase: "needs_attention",
-      nodes: { ...current.nodes, task: { ...current.nodes.task, status: "completed" } },
+      nodes: { ...current.nodes, task: { ...current.nodes.task, status: "completed" },
+        broken: { ...current.nodes.broken, error: "Cannot compose Graph workspace /work/broken: 独立工作区磁盘空间不足：/work/broken。预计需要 120 MiB，可用 60 MiB。请释放该磁盘的空间后重试。" } },
       executions: current.executions.map(item => item.id === "second" ? { ...item, status: "completed", completedAt: 3000 } : item) };
     await bottom.getByRole("button", { name: "Resume", exact: true }).waitFor();
+    assert.match(await diskWarning.innerText(), /disk space.*\/work\/broken.*120 MiB.*60 MiB/);
     await bottom.getByRole("button", { name: "Resume", exact: true }).click();
     await page.locator('[data-node-id="broken"] .status', { hasText: "Running" }).waitFor();
+    await diskWarning.waitFor({ state: "detached" });
     // A paused Run can still project a completed phase after a restart. The
     // explicit pause state must keep Continue usable instead of latching the
     // terminal-phase disable rule.

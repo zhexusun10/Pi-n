@@ -47,19 +47,9 @@ pub(super) fn admit(lifecycle: &Lifecycle, mut request: TurnRequest) -> ApiResul
         .unwrap_or(0);
     let config = &request.config;
     let repository = PathBuf::from(&config.repository);
-    if should_check_plan_goal_admission_size(
-        request.revision_run_id.as_deref(),
-        kind == TurnKind::InitialRetry,
-    ) {
-        validate_run_admission_with_size_check(
-            &repository,
-            config,
-            Some(request.mode),
-            crate::workspace::cached_check_workspace_size,
-        )?;
-    } else {
-        crate::workspace::validate_binding(&repository)?;
-    }
+    // Reject invalid paths before resolving a lock key (which canonicalizes
+    // the path), then revalidate in case the binding changed while waiting.
+    crate::workspace::validate_binding(&repository)?;
     let source = source_lock(&repository)?;
     {
         let _guard = source.lock()?;

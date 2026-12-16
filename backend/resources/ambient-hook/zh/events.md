@@ -6,6 +6,10 @@
 
 项目一轮工作结束的 payload 只有 runId 和 status（completed/failed/stopped）。按来源 runId 过滤，不要把目标对话当来源。内部事件的本地程序可读实际来源 PI_N_SOURCE_LOG 的前 PI_N_SOURCE_LOG_BYTES 字节，缺少日志时均未设置。找最终回复时，取 JSONL 中最后一条 type=message、message.role=assistant、message.stopReason=stop 的记录，拼接 message.content 里 type=text 的 text。按需筛选，不要先把整份日志读进上下文。
 
+默认同一 Hook 不会再次接收其唤醒链上的轮结束。需要持续迭代、互相唤醒时设顶层 `"reentrant":true`，`--check-hook` 会显示该值。每轮有独立事件 ID，重试同一 ID 仍去重。
+
+没有对应的内置事件时，先看哪里能观察到所需的变化。`listen` 可自行读取来源、判断条件并发出自定义事件，类型不以 `pi:` 开头。涉及对话内容时，可按 `history.md` 定位只读记录，先限定本项目和来源对话。需要跨重启接续时，用 `PI_N_LOCAL_DATA` 保存进度，并为同一次变化沿用相同的事件 ID。
+
 Pi-n 在 Hook 目录托管常驻监听程序，项目路径为 PI_N_PROJECT。用 `"listen":{"stdout":"scripts/watch.py"}` 接收程序输出，每次输出一行 JSON 并刷新，诊断走 stderr。无需 HTTP、令牌或依赖包。多个进程可共用代码，例如 `"listen":[{"stdout":{"program":"node","args":["scripts/watch.cjs","a"]}},{"stdout":{"program":"node","args":["scripts/watch.cjs","b"]}}]`。
 
 监听程序即使正常退出也会重启。配置了至少一个 `listen` 监听程序时，可在 `hook.json` 顶层设置 `restartDelayMs`，指定退出后等待多少毫秒再重启。取值为 100 到 86400000 的整数，默认 2000。

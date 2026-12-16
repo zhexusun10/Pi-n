@@ -244,6 +244,7 @@ fn capture_source_view(
     fs::create_dir(&pending).map_err(|e| e.to_string())?;
     let mut pending_guard = PendingDirGuard::new(pending.clone());
     copy_project_repositories(source, &pending, &view)?;
+    super::checkout::save_hints(source, &pending, &view, &stats.large_files);
     let (after, _) = inspect_scoped_with_stats(
         source,
         source,
@@ -310,6 +311,7 @@ pub(super) fn capture_node_view(
     record: ViewRecord<'_>,
     inherited: Option<&Path>,
     launchable: bool,
+    large_files: &[String],
 ) -> Result<(), String> {
     let view = record.view;
     let target = record_path(source, head)?;
@@ -335,6 +337,7 @@ pub(super) fn capture_node_view(
         copy_recorded_repositories(record, &pending, view)?;
     } else {
         copy_project_repositories(path, &pending, view)?;
+        super::checkout::save_hints(path, &pending, view, large_files);
     }
     record.save(&pending)?;
     if let Err(error) = fs::rename(&pending, &target) {

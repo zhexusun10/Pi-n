@@ -12,6 +12,8 @@ mod inputs;
 pub(crate) mod internal;
 mod listeners;
 mod models;
+#[cfg(test)]
+mod observation_tests;
 mod output;
 mod prompt;
 mod stream;
@@ -1174,7 +1176,8 @@ fn internal(error: impl std::fmt::Display) -> HttpFailure {
 // that may contain raw handler output, input names, model settings or paths.
 fn delivery_error(reason: &str) -> &str {
     match reason {
-        "Expected one handler JSON object or no stdout"
+        internal::INVALID_PENDING
+        | "Expected one handler JSON object or no stdout"
         | "Empty handler prompt"
         | "Handler requested wake without a prompt"
         | "Expanded Hook prompt is empty"

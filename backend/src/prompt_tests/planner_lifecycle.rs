@@ -300,6 +300,13 @@ fn planner_uses_source_cwd_and_creates_only_session_data_before_approval() {
     let project = temp.path().join("project");
     let repo = crate::fixture::repository(&project).unwrap();
     fs::write(repo.join("source-marker"), "source only").unwrap();
+    // Planning with isolation enabled must not measure the source tree. A
+    // sparse file crosses the former admission limit without writing 16 GiB.
+    #[cfg(unix)]
+    fs::File::create(repo.join("large.bin"))
+        .unwrap()
+        .set_len(16 << 30)
+        .unwrap();
     let script = temp.path().join("planning-source.sh");
     fs::write(&script, r#"cat >/dev/null
 test -f source-marker || exit 17

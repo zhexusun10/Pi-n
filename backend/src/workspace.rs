@@ -11,12 +11,19 @@ use std::{
 
 #[path = "workspace_blob.rs"]
 mod blob;
+mod checkout_space;
 mod collection;
 mod git_command;
 mod shadow_gc;
 mod snapshot;
 
 pub(crate) use blob::verify_git_blob;
+#[cfg(test)]
+pub(crate) use checkout_space::TEST_DISK_SPACE;
+pub(crate) use checkout_space::{
+    available_bytes, check as check_checkout_space, checkout_bytes, checkout_requirement,
+    checkout_shortage, record_checkout_bytes, rewrite_bytes, DISK_HEADROOM,
+};
 #[cfg(test)]
 pub(crate) use collection::collection_excluded;
 #[cfg(all(test, target_os = "macos"))]
@@ -495,55 +502,6 @@ mod workspace_guard_tests {
             mac_env
         ));
     }
-
-    #[test]
-    fn workspace_size_limit_rejects_oversized_directories() {
-        let temp = tempfile::tempdir().unwrap();
-        let project = temp.path().join("my-project");
-        fs::create_dir_all(&project).unwrap();
-
-        // Write small files: total 200 bytes
-        fs::write(project.join("a.txt"), vec![b'a'; 100]).unwrap();
-        fs::write(project.join("b.txt"), vec![b'b'; 100]).unwrap();
-
-        // Under limit (1000 bytes) succeeds
-        assert!(check_workspace_size(&project, 1000).is_ok());
-
-        // Over limit (150 bytes) fails with actionable message
-        let err = check_workspace_size(&project, 150).unwrap_err();
-        assert!(err.contains("15GB"));
-        assert!(err.contains("并行节点独立工作区"));
-        assert_eq!(MAX_WORKSPACE_BYTES, 15 * 1024 * 1024 * 1024);
-        assert!(check_workspace_size(&project, 200).is_ok());
-        assert!(check_workspace_size(&project, 199).is_err());
-        // Size is admission policy, not a reason to invalidate a live binding.
-        assert!(validate_binding(&project).is_ok());
-        assert!(err.contains("数据集"));
-
-        // Files in .git and .pi-n* are excluded from project size
-        let git_dir = project.join(".git");
-        fs::create_dir_all(&git_dir).unwrap();
-        fs::write(git_dir.join("large_pack"), vec![b'x'; 500]).unwrap();
-
-        let pi_n_dir = project.join(".pi-n-worktrees");
-        fs::create_dir_all(&pi_n_dir).unwrap();
-        fs::write(pi_n_dir.join("worktree_cache"), vec![b'y'; 500]).unwrap();
-
-        // Still passes with 200 bytes of actual project files
-        assert!(check_workspace_size(&project, 250).is_ok());
-
-        // Exercise the parallel multi-branch walk across nested subdirectories.
-        for branch in ["alpha", "beta", "gamma", "delta"] {
-            for leaf in ["one", "two"] {
-                let nested = project.join(branch).join(leaf);
-                fs::create_dir_all(&nested).unwrap();
-                fs::write(nested.join("data.bin"), vec![b'z'; 50]).unwrap();
-            }
-        }
-        // Total is now 200 + (4 * 2 * 50) = 600 bytes.
-        assert!(check_workspace_size(&project, 600).is_ok());
-        assert!(check_workspace_size(&project, 599).is_err());
-    }
 }
 
 /// Desktop folders are not valid project workspaces. Runtime collection is
@@ -589,244 +547,6 @@ fn is_desktop_workspace(
     };
     let target = normalize(candidate);
     roots.iter().any(|root| normalize(root) == target)
-}
-
-pub const MAX_WORKSPACE_BYTES: u64 = 15 * 1024 * 1024 * 1024; // 15 GB
-
-const WORKSPACE_SIZE_EXCEEDED_ERROR: &str = "工作区体积超过 15GB 限制。请将大型文件（例如数据集、模型权重或构建缓存）移至目录外，或进入更里层的子文件夹建立工作区。\n也可以在设置中关闭「并行节点独立工作区」以解决此问题。";
-
-pub fn check_workspace_size(root: &Path, max_bytes: u64) -> Result<(), String> {
-    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-
-    let scan_dir = |dir: &Path, total: &mut u64, subdirs: &mut Vec<PathBuf>| -> Result<(), String> {
-        let entries = match fs::read_dir(dir) {
-            Ok(entries) => entries,
-            Err(_) => return Ok(()),
-        };
-        for entry in entries.flatten() {
-            #[cfg(windows)]
-            {
-                // On Windows `FindNextFile` already populates metadata; check
-                // `is_link` so both symlinks and directory junctions are skipped.
-                let metadata = match entry.metadata() {
-                    Ok(m) => m,
-                    Err(_) => continue,
-                };
-                if crate::workspace_symlinks::is_link(&metadata) {
-                    continue;
-                }
-                if metadata.is_dir() {
-                    if crate::path_identity::is_runtime_metadata_name(&entry.file_name()) {
-                        continue;
-                    }
-                    subdirs.push(entry.path());
-                } else if metadata.is_file() {
-                    *total = total.saturating_add(metadata.len());
-                    if *total > max_bytes {
-                        return Err(WORKSPACE_SIZE_EXCEEDED_ERROR.to_string());
-                    }
-                }
-            }
-            #[cfg(not(windows))]
-            {
-                // `DirEntry::file_type` never follows symlinks and avoids `lstat`
-                // syscalls on Unix filesystems that populate `d_type`.
-                let file_type = match entry.file_type() {
-                    Ok(ft) => ft,
-                    Err(_) => continue,
-                };
-                if file_type.is_symlink() {
-                    continue;
-                }
-                if file_type.is_dir() {
-                    // Exclude .git and internal .pi-n* directories.
-                    if crate::path_identity::is_runtime_metadata_name(&entry.file_name()) {
-                        continue;
-                    }
-                    subdirs.push(entry.path());
-                } else if file_type.is_file() {
-                    let metadata = match entry.metadata() {
-                        Ok(m) => m,
-                        Err(_) => continue,
-                    };
-                    if metadata.file_type().is_symlink() {
-                        continue;
-                    }
-                    *total = total.saturating_add(metadata.len());
-                    if *total > max_bytes {
-                        return Err(WORKSPACE_SIZE_EXCEEDED_ERROR.to_string());
-                    }
-                }
-            }
-        }
-        Ok(())
-    };
-
-    let mut top_bytes: u64 = 0;
-    let mut depth1: Vec<PathBuf> = Vec::new();
-    scan_dir(root, &mut top_bytes, &mut depth1)?;
-    if depth1.is_empty() {
-        return Ok(());
-    }
-
-    // Fan out depth-1 directories (e.g. `node_modules/*`, `pi/*`, `backend/*`)
-    // before spawning workers so all work units are ready for lock-free stealing.
-    let mut work_items: Vec<PathBuf> = Vec::new();
-    for dir in &depth1 {
-        scan_dir(dir, &mut top_bytes, &mut work_items)?;
-    }
-    if work_items.is_empty() {
-        return Ok(());
-    }
-
-    // Small single-branch trees walk inline without thread-spawn overhead.
-    if work_items.len() == 1 {
-        let mut total_bytes = top_bytes;
-        let mut stack = work_items;
-        while let Some(current_dir) = stack.pop() {
-            scan_dir(&current_dir, &mut total_bytes, &mut stack)?;
-        }
-        return Ok(());
-    }
-
-    let worker_count = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .min(8)
-        .min(work_items.len())
-        .max(2);
-    let total = AtomicU64::new(top_bytes);
-    let exceeded = AtomicBool::new(false);
-    let next_index = AtomicUsize::new(0);
-
-    std::thread::scope(|scope| {
-        for _ in 0..worker_count {
-            scope.spawn(|| {
-                let mut local_stack: Vec<PathBuf> = Vec::new();
-                while !exceeded.load(Ordering::Relaxed) {
-                    let index = next_index.fetch_add(1, Ordering::Relaxed);
-                    let Some(seed) = work_items.get(index) else {
-                        return;
-                    };
-                    local_stack.push(seed.clone());
-                    while let Some(current_dir) = local_stack.pop() {
-                        if exceeded.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        let mut dir_bytes: u64 = 0;
-                        if scan_dir(&current_dir, &mut dir_bytes, &mut local_stack).is_err() {
-                            exceeded.store(true, Ordering::Relaxed);
-                            return;
-                        }
-                        if dir_bytes > 0 {
-                            let prev = total
-                                .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-                                    Some(cur.saturating_add(dir_bytes))
-                                })
-                                .unwrap_or(u64::MAX);
-                            if prev.saturating_add(dir_bytes) > max_bytes {
-                                exceeded.store(true, Ordering::Relaxed);
-                                return;
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    });
-
-    if exceeded.load(Ordering::Relaxed) {
-        Err(WORKSPACE_SIZE_EXCEEDED_ERROR.to_string())
-    } else {
-        Ok(())
-    }
-}
-
-pub(crate) fn cached_check_workspace_size(root: &Path) -> Result<(), String> {
-    use std::collections::{HashMap, HashSet};
-    use std::sync::{Condvar, Mutex, OnceLock};
-    use std::time::{Duration, Instant};
-
-    struct SizeCacheState {
-        entries: HashMap<PathBuf, (Instant, Result<(), String>)>,
-        in_flight: HashSet<PathBuf>,
-    }
-    struct SizeCache {
-        state: Mutex<SizeCacheState>,
-        ready: Condvar,
-    }
-    struct InFlightGuard<'a> {
-        cache: &'a SizeCache,
-        key: Option<PathBuf>,
-    }
-    impl Drop for InFlightGuard<'_> {
-        fn drop(&mut self) {
-            if let Some(key) = self.key.take() {
-                if let Ok(mut state) = self.cache.state.lock() {
-                    state.in_flight.remove(&key);
-                    self.cache.ready.notify_all();
-                }
-            }
-        }
-    }
-
-    static CACHE: OnceLock<SizeCache> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| SizeCache {
-        state: Mutex::new(SizeCacheState {
-            entries: HashMap::new(),
-            in_flight: HashSet::new(),
-        }),
-        ready: Condvar::new(),
-    });
-
-    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let ttl = Duration::from_secs(30);
-
-    // Coalesce concurrent cold scans (e.g. startup `detect_repository` +
-    // `repository_status`) so only one thread walks the workspace tree.
-    let mut guard = {
-        let mut state = cache
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        loop {
-            let now = Instant::now();
-            if let Some((timestamp, cached_res)) = state.entries.get(&canonical_root) {
-                if now.duration_since(*timestamp) < ttl {
-                    return cached_res.clone();
-                }
-            }
-            if !state.in_flight.contains(&canonical_root) {
-                state.in_flight.insert(canonical_root.clone());
-                break InFlightGuard {
-                    cache,
-                    key: Some(canonical_root.clone()),
-                };
-            }
-            state = cache
-                .ready
-                .wait(state)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-    };
-
-    let result = check_workspace_size(&canonical_root, MAX_WORKSPACE_BYTES);
-    let completed = Instant::now();
-
-    if let Ok(mut state) = cache.state.lock() {
-        if state.entries.len() > 50 {
-            state
-                .entries
-                .retain(|_, (t, _)| completed.duration_since(*t) < ttl);
-        }
-        state
-            .entries
-            .insert(canonical_root.clone(), (completed, result.clone()));
-        state.in_flight.remove(&canonical_root);
-        guard.key = None;
-        cache.ready.notify_all();
-    }
-
-    result
 }
 
 fn prohibited_workspace_reason(candidate: &Path) -> Option<String> {
@@ -1756,8 +1476,6 @@ pub fn pick_repository() -> Result<PickResult, String> {
 
 /// Navigation needs a directory identity, not a Git repository or its state.
 /// Preserve the selected directory even when its .git metadata is unavailable.
-/// Workspace size is not checked on folder discovery or binding; it is deferred
-/// to Compile Runs that isolate parallel node workspaces.
 pub fn inspect_directory(target: Option<&Path>) -> Result<Option<WorkspaceDirectory>, String> {
     let candidate = match target {
         Some(path) => path.to_path_buf(),
@@ -1807,8 +1525,7 @@ fn detect_git_metadata_fast(candidate: &Path) -> Option<(PathBuf, String, String
 }
 
 /// Git-aware metadata for execution and internal discovery. Sidebar navigation
-/// uses `inspect_directory` instead. Workspace size is deferred to Compile Runs
-/// that isolate parallel node workspaces.
+/// uses `inspect_directory` instead.
 pub fn detect(target: Option<&Path>) -> Result<Option<RepositoryInfo>, String> {
     let candidate = match target {
         Some(path) => {
@@ -1946,25 +1663,8 @@ pub(crate) fn working_tree_git(repository: &Path, args: &[&str]) -> Result<Strin
     }
 }
 
-/// Admission for a new Compile (graph) Run with isolated parallel node workspaces.
-/// Direct (serial) Runs, shared-source Compile Runs (`!isolate_parallel_nodes`),
-/// and existing Runs use `validate_binding` so directory size never blocks them
-/// or interrupts scheduling, snapshotting, native tools, or publication.
-pub fn validate_admission(repository: &Path) -> Result<(), String> {
-    validate_admission_with_size_check(repository, cached_check_workspace_size)
-}
-
-pub(crate) fn validate_admission_with_size_check(
-    repository: &Path,
-    check_size: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<(), String> {
-    validate_binding(repository)?;
-    check_size(repository)
-}
-
 /// Read-only validation of the original binding. Never search, rebind, create a
 /// shadow repository, or resolve a missing path relative to the backend cwd.
-/// Size is deliberately excluded: it is not a live execution failure.
 pub fn validate_binding(repository: &Path) -> Result<(), String> {
     if !repository.is_absolute() || !repository.is_dir() {
         return Err(format!(
@@ -2127,6 +1827,27 @@ pub(crate) fn prepare_with_merger_expected_for_run_scoped(
     run_id: Option<&str>,
     exclusions: &[String],
     prepare_view: bool,
+    resolve: impl FnMut() -> Result<(), String>,
+) -> Result<String, String> {
+    prepare_with_checkout_gate(
+        repository, path, base, parents, expected_source_head, run_id, exclusions,
+        prepare_view, checkout_space::check, resolve,
+    )
+}
+
+/// Select the final space gate explicitly. Only dispatched private jobs have
+/// a live reservation. Both paths verify staged clones before Git writes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_with_checkout_gate(
+    repository: &Path,
+    path: &Path,
+    base: &str,
+    parents: &[String],
+    expected_source_head: &str,
+    run_id: Option<&str>,
+    exclusions: &[String],
+    prepare_view: bool,
+    check_space: impl Fn(&Path, &str, bool) -> Result<(), String>,
     mut resolve: impl FnMut() -> Result<(), String>,
 ) -> Result<String, String> {
     let run_id = run_id.or_else(|| {
@@ -2248,9 +1969,6 @@ pub(crate) fn prepare_with_merger_expected_for_run_scoped(
     // Graph metadata is never an agent .git, including during composition.
     allocate_private_git(path)?;
     if private_slot_layout(path) {
-        if prepare_view {
-            crate::workspace_view::clear_ready(path)?;
-        }
         if let Some(metadata) = private_git_dir(path) {
             let _lease = SlotGitGuard::acquire(path)?;
             for lock_name in ["index.lock", "HEAD.lock", "config.lock"] {
@@ -2354,7 +2072,52 @@ pub(crate) fn prepare_with_merger_expected_for_run_scoped(
         // No fetch or pack copying: pin just the needed refs in this isolated repo.
         git(path, &["update-ref", "refs/pi-n/base", &base_head])?;
     }
-    let (workers, threshold) = checkout_parallelism();
+    let checkout = |target: &str| -> Result<(), String> {
+        // Keep the partial index used to validate cloned leaves private until
+        // checkout has installed the full tree. Git helpers re-enter this lease.
+        let _checkout_lease = SlotGitGuard::acquire(path)?;
+        let private = private_slot_layout(path);
+        let indexed = graph_metadata.join("index").is_file();
+        let head = if target == "refs/pi-n/base" {
+            &base_head
+        } else {
+            target
+        };
+        // A new, empty slot may fit via CoW even if a full checkout would
+        // not. Materialize only bounded, independent seeds first. Check the
+        // remaining Git delta, never a promised saving from a hint file.
+        let cold = private
+            && !indexed
+            && (!destination_exists
+                || fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none()));
+        let staged = cold
+            .then(|| crate::workspace_view::prime_checkout(&canonical_repo, path, head, true));
+        let incremental = indexed || staged.as_ref().is_some_and(|stage| stage.indexed);
+        if let Err(error) = check_space(path, target, incremental) {
+            if let Some(stage) = staged {
+                if stage.indexed {
+                    let _ = fs::remove_file(graph_metadata.join("index"));
+                }
+                stage.discard(path);
+            }
+            return Err(error);
+        }
+        // Keep the last complete view valid if the space check rejects reuse.
+        if private && prepare_view {
+            crate::workspace_view::clear_ready(path)?;
+        }
+        if private && indexed && crate::workspace_view::is_bound(path) {
+            crate::workspace_view::prime_checkout(&canonical_repo, path, head, false);
+        }
+        let (workers, threshold) = checkout_parallelism();
+        git(
+            path,
+            &[
+                "-c", &workers, "-c", threshold, "checkout", "-q", "-f", "-B", "pi-n-node", target,
+            ],
+        )?;
+        Ok(())
+    };
     let resolve_parent = |parent: &String| -> Result<String, String> {
         // Commit IDs use immutable pins; named parents require a Run scope.
         let is_head =
@@ -2412,59 +2175,16 @@ pub(crate) fn prepare_with_merger_expected_for_run_scoped(
                 .is_ok()
                 .then(|| parent_head.clone());
                 resolved_heads.push(parent_head);
-                let checkout_target = direct.as_deref().unwrap_or("refs/pi-n/base");
-                git(
-                    path,
-                    &[
-                        "-c",
-                        &workers,
-                        "-c",
-                        threshold,
-                        "checkout",
-                        "-q",
-                        "-f",
-                        "-B",
-                        "pi-n-node",
-                        checkout_target,
-                    ],
-                )?;
+                checkout(direct.as_deref().unwrap_or("refs/pi-n/base"))?;
                 direct
             }
             Err(error) => {
-                let _ = git(
-                    path,
-                    &[
-                        "-c",
-                        &workers,
-                        "-c",
-                        threshold,
-                        "checkout",
-                        "-q",
-                        "-f",
-                        "-B",
-                        "pi-n-node",
-                        "refs/pi-n/base",
-                    ],
-                );
+                let _ = checkout("refs/pi-n/base");
                 return Err(error);
             }
         }
     } else {
-        git(
-            path,
-            &[
-                "-c",
-                &workers,
-                "-c",
-                threshold,
-                "checkout",
-                "-q",
-                "-f",
-                "-B",
-                "pi-n-node",
-                "refs/pi-n/base",
-            ],
-        )?;
+        checkout("refs/pi-n/base")?;
         for parent in parents {
             resolved_heads.push(resolve_parent(parent)?);
         }

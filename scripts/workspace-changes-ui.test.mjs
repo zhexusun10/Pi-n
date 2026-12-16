@@ -678,7 +678,16 @@ test("clicking the open action opens a file in scope; deleted files omit the ope
     const trigger = page.getByTestId("workspace-changes-trigger");
     await trigger.click();
     const panel = page.getByTestId("workspace-changes-panel");
-    await panel.locator('[data-file-path="src/components/Button.tsx"] .changed-file-open-btn').click();
+    const item = panel.locator('[data-file-path="src/components/Button.tsx"]');
+    const open = item.locator(".changed-file-open-btn");
+    await item.locator(".changed-file-row").click();
+    await page.mouse.move(0, 0);
+    await expect(open).toHaveCSS("opacity", "0");
+    await open.click();
+    await page.mouse.move(0, 0);
+    await expect(open).toHaveCSS("opacity", "0");
+    await page.keyboard.press("Shift+Tab");
+    await expect(open).toHaveCSS("opacity", "1");
     await expect.poll(() => page.evaluate(() => window.changesAudit.openRequests.length)).toBe(1);
     const scoped = await page.evaluate(() => window.changesAudit.openRequests[0]);
     assert.deepEqual(scoped, {

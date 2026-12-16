@@ -109,9 +109,10 @@ impl<T> From<std::sync::PoisonError<T>> for ApiError {
 impl From<ExecutionFailure> for ApiError {
     fn from(failure: ExecutionFailure) -> Self {
         let code = match failure.kind() {
-            FailureKind::WorkspaceConflict | FailureKind::UserPaused | FailureKind::UserStopped => {
-                ErrorCode::Conflict
-            }
+            FailureKind::WorkspaceConflict
+            | FailureKind::WorkspaceDisk
+            | FailureKind::UserPaused
+            | FailureKind::UserStopped => ErrorCode::Conflict,
             FailureKind::Authentication => ErrorCode::InvalidRequest,
             FailureKind::Persistence
             | FailureKind::Protocol

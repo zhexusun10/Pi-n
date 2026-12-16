@@ -32,18 +32,20 @@ fn source() -> (tempfile::TempDir, Runtime, PathBuf) {
             config,
         )
         .unwrap();
-    runtime.set_route("graph").unwrap();
+    runtime.set_route("serial").unwrap();
+    runtime.approve().unwrap();
+    let execution = runtime.jobs().unwrap().remove(0).execution;
     runtime
         .emit(EventKind::ConversationRenamed {
             title: "My title".into(),
         })
         .unwrap();
     let run = &runtime.state.run_id;
-    let dir = runtime.root.join("planner-sessions").join(run);
+    let dir = runtime.root.join("sessions").join(&execution.id);
     fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("pi_{run}.jsonl"));
+    let path = dir.join(format!("pi_n_{}.jsonl", execution.session_id));
     let records = line(
-        json!({"type":"session", "id":run, "piNRunId":run, "version":3, "piNFormat":1, "cwd":repo}),
+        json!({"type":"session", "id":execution.session_id, "piNRunId":run, "version":3, "piNFormat":1, "cwd":repo}),
     ) + &line(
         json!({"type":"message","id":"u1","parentId":null,"message":{"role":"user","timestamp":5,"content":[
             {"type":"text","text":"Opening"},{"type":"image","mimeType":"image/png","data":"AAAA"}]}}),
@@ -54,7 +56,34 @@ fn source() -> (tempfile::TempDir, Runtime, PathBuf) {
         )
         + &reply("a2", "u2", 20, "same");
     fs::write(&path, records).unwrap();
+    runtime
+        .emit(EventKind::Finished {
+            execution_id: execution.id,
+            head: String::new(),
+            output: String::new(),
+            output_bytes: 0,
+            metrics: None,
+        })
+        .unwrap();
+    runtime.emit(EventKind::Settled).unwrap();
     (temp, runtime, path)
+}
+
+#[test]
+fn compile_rejects_sidebar_and_reply_branches() {
+    let (_temp, mut runtime, _) = source();
+    runtime.state.plan_type = Some("graph".into());
+    let point = Checkpoint {
+        execution_id: Some(runtime.state.executions[0].id.clone()),
+        timestamp: Some(10),
+        entry_id: None,
+    };
+    for checkpoint in [None, Some(&point)] {
+        assert_eq!(
+            import(&runtime, checkpoint).err().as_deref(),
+            Some("Only Direct conversations can be branched")
+        );
+    }
 }
 
 #[test]

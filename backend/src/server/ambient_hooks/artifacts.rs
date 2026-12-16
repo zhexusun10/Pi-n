@@ -122,8 +122,11 @@ pub(in crate::server) fn list(body: &Value, service: &Arc<Service>) -> Result<Va
         };
         let recent = activity.query_map(params![project, id], |row| {
             let status: String = row.get(1)?;
+            // SQLite json_valid accepts some strings that aren't UTF-8. A damaged
+            // historical label must not hide all other activity or Hook cards.
+            let event = row.get_ref(3)?.as_str().ok();
             let mut item = json!({"at":row.get::<_, Option<i64>>(0)?, "status":receipt_status(&status),
-                "runId":row.get::<_, Option<String>>(2)?, "event":row.get::<_, Option<String>>(3)?});
+                "runId":row.get::<_, Option<String>>(2)?, "event":event});
             if let Some(error) = row.get::<_, Option<String>>(4)? {
                 item["error"] = json!(delivery_error(&error));
             }

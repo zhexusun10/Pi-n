@@ -4,7 +4,7 @@ import { t } from "../../i18n";
 import React, { useState } from "react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import { Plus, Settings2, Trash2, Copy, Split, Loader2, createLucideIcon, RotateCcw, Search, Pin, PinOff, Check, ChevronDown } from "lucide-react";
-import { DEFAULT_PIN_DOT_COLOR, PIN_DOT_COLORS, type PinDotColor, type ProjectItem } from "../../types";
+import { DEFAULT_PIN_DOT_COLOR, PIN_DOT_COLORS, type PinDotColor, type PlanMode, type ProjectItem } from "../../types";
 import { readStorageString, STORAGE_KEYS, storedPinColor, writeStorageString } from "../../services/appStorage";
 import { SidebarFrame } from "./SidebarFrame";
 import type { RunIndicator } from "../../services/runIndicators";
@@ -483,6 +483,7 @@ interface SidebarProps {
   onOpenSettings: () => void;
   hasUpdateAvailable?: boolean;
   runLabels?: Record<string, string>;
+  runModes?: Record<string, PlanMode>;
   runUpdatedAt?: Record<string, number>;
   runCardKeys?: Record<string, string>;
   initialRunIds?: readonly string[];
@@ -566,6 +567,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onOpenSettings,
   hasUpdateAvailable = false,
   runLabels = {},
+  runModes = {},
   runUpdatedAt = {},
   runCardKeys = {},
   initialRunIds = [],
@@ -1499,7 +1501,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             <Copy size={14} />
             <span>{t("复制提示词")}</span>
           </button>
-          {onBranchRun && (
+          {onBranchRun && runModes[runContextMenu.runId] === "serial" && (
             <button
               type="button"
               role="menuitem"

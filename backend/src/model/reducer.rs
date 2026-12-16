@@ -357,6 +357,10 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                 }
             }
         }
+        EventKind::WorkspaceDiskPaused { .. } => {
+            state.paused = true;
+            state.phase = "paused".into();
+        }
         EventKind::Paused { paused } => {
             state.paused = *paused;
             if !paused {

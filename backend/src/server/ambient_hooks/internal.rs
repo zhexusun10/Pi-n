@@ -211,14 +211,24 @@ fn enqueue(
         } else {
             &event
         };
-        if ancestors.contains(&id)
+        let repeated = ancestors.contains(&id);
+        let reentrant = active
+            .definition
+            .compact
+            .as_ref()
+            .is_some_and(|p| p.reentrant);
+        if (repeated && !reentrant)
             || !same_repository_binding(&seal.repository, &active.repository)
             || !active.definition.matches_event(event)
         {
             continue;
         }
         let mut lineage: Vec<_> = ancestors.iter().cloned().collect();
-        lineage.push(id.clone());
+        // Re-entry admits new event IDs, not duplicate ancestry. Keep the
+        // context bounded by distinct Hooks, even across arbitrarily many turns.
+        if !repeated {
+            lineage.push(id.clone());
+        }
         let origin = Origin {
             lineage,
             source_log: if needs_log(&active.definition) {
@@ -228,15 +238,83 @@ fn enqueue(
             },
         };
         let path = serde_json::to_string(&origin).map_err(|e| e.to_string())?;
-        queued |= tx.execute(
+        queued |= tx
+            .execute(
                 "INSERT OR IGNORE INTO internal_pending(hook,event,definition,body,path)
                  SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS
                     (SELECT 1 FROM hook_state WHERE id=?1 AND status='finished')",
                 params![id, event.id, encoded, json!(event).to_string(), path],
-            ).map_err(|e| e.to_string())? != 0;
+            )
+            .map_err(|e| e.to_string())?
+            != 0;
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(queued)
+}
+
+pub(super) const INVALID_PENDING: &str = "Invalid queued Hook event";
+
+// Only the turn producer may attach an Origin. In particular, a mixed Hook's
+// external selectors must never accept a damaged internal queue entry.
+fn queued_turn(key: &str, body: &Value, compact: bool) -> bool {
+    let (prefix, kind) = if compact {
+        (
+            "pi:turn:",
+            body["type"].as_str().and_then(|s| s.strip_prefix("pi:")),
+        )
+    } else {
+        ("turn:", body["type"].as_str())
+    };
+    let Some((run, seq)) = key.strip_prefix(prefix).and_then(|s| s.rsplit_once(':')) else {
+        return false;
+    };
+    kind == Some(EVENT)
+        && body["id"] == key
+        && seq.parse::<u64>().is_ok()
+        && body["payload"]["runId"] == run
+        && body["payload"]
+            .as_object()
+            .is_some_and(|fields| fields.contains_key("status") && validate_filters(fields).is_ok())
+}
+
+// Never copy a corrupt body into activity, or let an untrusted key consume an
+// external sender's receipt. Retire the row in the same transaction so a retry
+// cannot produce a second diagnostic under a fresh ID.
+fn reject_pending(
+    db: &Connection,
+    id: &str,
+    row: i64,
+    key: Option<&str>,
+    reason: &str,
+) -> Result<(), String> {
+    let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+    let inserted = tx
+        .execute(
+            "INSERT OR IGNORE INTO deliveries(hook,event,body,run_id,status,error,received_at)
+         SELECT p.hook,COALESCE(?3,'pi:invalid:'||hex(randomblob(16))),
+                CASE WHEN ?4 THEN '{}' ELSE CAST(p.body AS TEXT) END,'','failed',?5,unixepoch()
+         FROM internal_pending p JOIN file_hooks f ON f.id=p.hook
+         WHERE p.hook=?1 AND p.rowid=?2 AND f.active_definition=p.definition",
+            params![
+                id,
+                row,
+                key,
+                reason == INVALID_PENDING,
+                delivery_error(reason)
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM internal_pending WHERE hook=?1 AND rowid=?2 AND definition=
+                (SELECT active_definition FROM file_hooks WHERE id=?1)",
+        params![id, row],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    if inserted != 0 {
+        sse::notify_hook_activity(id);
+    }
+    Ok(())
 }
 
 /// Returns true if another pass is needed even without a new enqueue notification.
@@ -253,69 +331,109 @@ pub(super) fn drain(
     const BATCH: usize = 32;
     // A failed handoff must not prevent previously admitted work from running.
     let backlog = outbox::forward(store, db, BATCH, retained);
+    // A final handoff may be slow or fail. Exclude its whole queue before
+    // LIMIT, and retry parked rows even if no subsequent events arrive.
+    let ending = completion::pending_ids();
+    let retry_parked = if let Some(ids) = &ending {
+        db.prepare_cached(
+            "SELECT 1 FROM internal_pending WHERE hook IN (SELECT value FROM json_each(?1))",
+        )
+        .and_then(|mut q| q.exists([ids]))
+        .map_err(|e| e.to_string())?
+    } else {
+        false
+    };
     let rows = {
         let mut q = db
             .prepare_cached(
-                "SELECT p.hook,p.event,p.body,p.path,h.project,
-                    CASE WHEN f.active_definition=p.definition THEN p.definition END
+                "SELECT p.hook,p.event,CAST(p.body AS BLOB),CAST(p.path AS BLOB),h.project,
+                    CASE WHEN f.active_definition=p.definition THEN CAST(p.definition AS BLOB) END,p.rowid
              FROM internal_pending p JOIN hooks h ON h.id=p.hook JOIN file_hooks f ON f.id=p.hook
              WHERE f.active_definition IS NOT NULL
+               AND p.hook NOT IN (SELECT value FROM json_each(?2))
              ORDER BY p.rowid LIMIT ?1",
             )
             .map_err(|e| e.to_string())?;
         let rows = q
-            .query_map([BATCH], |r| {
+            .query_map(params![BATCH, ending], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
+                    // Retire malformed event keys by rowid, not lossy UTF-8.
+                    r.get::<_, String>(1).ok(),
+                    r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
                     r.get::<_, String>(4)?,
-                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<Vec<u8>>>(5)?,
+                    r.get::<_, i64>(6)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?
     };
-    let more = rows.len() == BATCH;
+    let mut more = retry_parked || rows.len() == BATCH;
     let mut remove = db
-        .prepare_cached("DELETE FROM internal_pending WHERE hook=?1 AND event=?2")
+        .prepare_cached("DELETE FROM internal_pending WHERE hook=?1 AND rowid=?2")
         .map_err(|e| e.to_string())?;
-    for (id, event, body, path, project, definition) in rows {
+    for (id, event, body, path, project, definition, row) in rows {
         if let Some(encoded) = definition {
             // Avoid opening a worker connection on every busy retry. Admission
             // still acquires the real slot atomically in receive().
             if WORKERS.load(Ordering::Acquire) >= WorkerSlot::LIMIT {
                 return Ok(true);
             }
-            let active: ActiveHook = serde_json::from_str(&encoded).map_err(|e| e.to_string())?;
-            // The project can go offline while an admitted turn waits for a slot.
+            let decoded = || {
+                let snapshot = std::str::from_utf8(&encoded).ok()?;
+                let active: ActiveHook = serde_json::from_str(snapshot).ok()?;
+                let body: Value = serde_json::from_slice(&body).ok()?;
+                let compact = active.definition.compact.is_some();
+                if !matches!(active.definition.source, Source::Internal {})
+                    || !queued_turn(event.as_deref()?, &body, compact)
+                {
+                    return None;
+                }
+                let origin = Origin::from_queue(std::str::from_utf8(&path).ok()?).ok()?;
+                let directory = hook_directory(root, &project, &id).ok()?;
+                Some((snapshot, active, body, origin, directory))
+            };
+            let Some((snapshot, active, body, origin, directory)) = decoded() else {
+                let reserved = event.as_deref().filter(|key| key.starts_with("pi:turn:"));
+                reject_pending(db, &id, row, reserved, INVALID_PENDING)?;
+                continue;
+            };
+            // The project can go offline while an admitted event waits for a slot.
             // Let the synchronizer suspend it rather than consume a failed claim.
             if !Path::new(&active.repository).is_dir() {
                 changes::refresh(root, id);
                 continue;
             }
-            let directory = hook_directory(root, &project, &id)?;
             match receive(
                 database(root)?,
                 service,
                 id.clone(),
                 active,
-                Some(&encoded),
+                Some(snapshot),
                 false,
                 &directory,
-                serde_json::from_str(&body).map_err(|e| e.to_string())?,
-                Origin::from_queue(&path)?,
+                body,
+                origin,
             ) {
-                Err((429, _)) => return Ok(true),
+                Err((429, _)) => {
+                    // A final handoff can block this Hook, not other ready Hooks.
+                    more = true;
+                    continue;
+                }
                 Err((500, e)) => return Err(e),
+                Err((400, reason)) => {
+                    reject_pending(db, &id, row, event.as_deref(), &reason)?;
+                    continue;
+                }
                 Err((_, e)) => eprintln!("Invalid internal Hook delivery: {e}"),
                 Ok(_) => {}
             }
         }
         remove
-            .execute(params![id, event])
+            .execute(params![id, row])
             .map_err(|e| e.to_string())?;
     }
     backlog.map(|pending| pending || more)

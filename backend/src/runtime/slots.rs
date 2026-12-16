@@ -67,7 +67,7 @@ impl Runtime {
         }
     }
 
-    fn existing_workspace_paths(&self) -> Vec<PathBuf> {
+    pub(super) fn existing_workspace_paths(&self) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(self.run_workspace_root()) else {
             return Vec::new();
         };

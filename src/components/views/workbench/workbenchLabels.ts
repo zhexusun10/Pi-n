@@ -1,6 +1,33 @@
 import { t, localizeError } from "../../../i18n";
-import type { RuntimeActivity } from "../../../types";
+import type { GraphEvent, RuntimeActivity, Snapshot } from "../../../types";
 import type { PlannerSteerRow } from "../../../services/plannerSteers";
+
+export function diskPauseText(events: GraphEvent[]): string | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
+    if (event.type === "paused") break; // A later user pause or resume supersedes the warning.
+    if (event.type !== "workspace_disk_paused" || !event.path) continue;
+    if (event.available_bytes == null || event.required_bytes == null) {
+      return t("无法估算独立工作区的磁盘空间。请检查 {0} 的访问权限，然后点击「继续」重试。", event.path);
+    }
+    const size = (bytes: number) => bytes >= 2 ** 30
+      ? `${(bytes / 2 ** 30).toFixed(2)} GiB` : `${(bytes / 2 ** 20).toFixed(1)} MiB`;
+    return t("独立工作区磁盘空间不足：{0} 预计需要 {1}，可用 {2}。释放空间后点击「继续」重试。",
+      event.path, size(event.required_bytes), size(event.available_bytes));
+  }
+}
+
+// A checkout can fail after scheduling but before a transcript exists. Use
+// current node state, not a historical Failed event that survives a retry.
+export function checkoutSpaceErrorText(nodes: Snapshot["nodes"]): string | undefined {
+  for (const { status, error } of Object.values(nodes)) {
+    if (status !== "failed" || !error?.startsWith("Cannot compose Graph workspace ")) continue;
+    // Only surface the two host diagnostics, not arbitrary tool output or
+    // merge errors. The diagnostic already includes the destination path.
+    const detail = error.match(/: ((?:独立工作区磁盘空间不足|无法查询独立工作区的可用磁盘空间)：[\s\S]+)$/)?.[1];
+    if (detail) return localizeError(detail);
+  }
+}
 
 export function plannerSteerLabel(row: PlannerSteerRow): string | undefined {
   switch (row.status) {

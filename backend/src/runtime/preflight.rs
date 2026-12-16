@@ -16,12 +16,21 @@ struct Request {
     git_marker: bool,
     mode: DispatchMode,
     new_batch: bool,
+    worktrees: PathBuf,
+    head: String,
+    capture: bool,
+    inputs: disk::Inputs,
     automatic: bool,
     policy: Option<EnvironmentConfig>,
     has_baseline: bool,
 }
 
-type Events = Result<Vec<EventKind>, String>;
+enum Prepared {
+    Ready(Vec<EventKind>, disk::Budget),
+    Deferred(disk::Shortage),
+}
+
+type Events = Result<Prepared, String>;
 
 // Only the freshly allocated UUID manifest belongs to this preparation. Blobs
 // and launch records are content-addressed and may be shared with older inputs.
@@ -33,6 +42,20 @@ struct ProvisionalVersion {
 
 impl Request {
     fn execute(&self, provisional: &mut Option<ProvisionalVersion>) -> Events {
+        let estimate = match disk::Estimate::measure(
+            &self.repository,
+            self.worktrees.clone(),
+            &self.head,
+            self.capture,
+            &self.inputs,
+        ) {
+            Ok(estimate) => estimate,
+            Err(shortage) => return Ok(Prepared::Deferred(shortage)),
+        };
+        let mut budget = match estimate.reserve() {
+            Ok(budget) => budget,
+            Err(shortage) => return Ok(Prepared::Deferred(shortage)),
+        };
         #[cfg(not(feature = "fixture"))]
         if self.new_batch {
             crate::native::require_graph_execution()?;
@@ -60,8 +83,15 @@ impl Request {
                 id: result.environment_ref.clone(),
             });
             events.push(EventKind::EnvironmentInitialized { result });
+            // Baseline commands can take minutes and consume space on either
+            // volume. Refresh the free-space sample without rescanning source.
+            drop(budget);
+            budget = match estimate.reserve() {
+                Ok(budget) => budget,
+                Err(shortage) => return Ok(Prepared::Deferred(shortage)),
+            };
         }
-        Ok(events)
+        Ok(Prepared::Ready(events, budget))
     }
 }
 
@@ -77,6 +107,7 @@ enum Stage {
 #[derive(Default)]
 pub(crate) struct BatchPreflight {
     stage: Stage,
+    pub(super) budget: Option<disk::Budget>,
     provisional: Option<ProvisionalVersion>,
 }
 
@@ -84,6 +115,7 @@ impl BatchPreflight {
     pub(super) fn inline() -> Self {
         Self {
             stage: Stage::Inline,
+            budget: None,
             provisional: None,
         }
     }
@@ -97,6 +129,7 @@ impl BatchPreflight {
     }
 
     fn discard_unclaimed(&mut self) {
+        self.budget = None;
         let Some(version) = self.provisional.take() else {
             return;
         };
@@ -149,18 +182,26 @@ impl Runtime {
     /// None means yield before reserving *any* batch, slot or Started event.
     /// The next pass must reach the same policy decision on the live snapshot.
     pub(super) fn private_environment_events(
-        &self,
+        &mut self,
         repository: &Path,
         mode: DispatchMode,
         new_batch: bool,
+        ready: &[Node],
+        alternatives: &[Node],
         slot: &mut BatchPreflight,
     ) -> Result<Option<Vec<EventKind>>, String> {
         let config = self.state.config.as_ref().ok_or("Missing config")?;
         let automatic = config.environment.is_none() && self.state.environment_policy.is_some();
         let has_baseline = self.state.environment_baseline.is_some();
-        let check_native = new_batch && !cfg!(feature = "fixture");
-        if !check_native && !automatic && (config.environment.is_none() || has_baseline) {
-            return Ok(Some(Vec::new()));
+        let head = if new_batch {
+            ""
+        } else {
+            self.latest_source_head()
+        };
+        // Immediate refills race the first worker's source capture. Wait for
+        // the pinned tree rather than scanning the same project a second time.
+        if !new_batch && head.is_empty() && !self.disk_permits.is_empty() {
+            return Ok(None);
         }
         let metadata = fs::metadata(repository).map_err(|e| e.to_string())?;
         let request = Request {
@@ -192,19 +233,35 @@ impl Runtime {
                 .map_err(|e| e.to_string())?,
             mode,
             new_batch,
+            worktrees: self.run_workspace_root(),
+            head: head.to_owned(),
+            capture: head.is_empty() && !self.active(),
+            inputs: disk::Inputs::for_batch(self, ready, alternatives),
             automatic,
             policy: config.environment.clone(),
             has_baseline,
         };
-        if matches!(slot.stage, Stage::Inline) {
-            return request.execute(&mut slot.provisional).map(Some);
-        }
-        if let Stage::Prepared(previous, result) = std::mem::take(&mut slot.stage) {
-            if request == *previous {
-                return result.map(Some);
+        let result = match std::mem::take(&mut slot.stage) {
+            Stage::Inline => request.execute(&mut slot.provisional)?,
+            Stage::Prepared(previous, result) if request == *previous => result?,
+            _ => {
+                slot.stage = Stage::Requested(Box::new(request));
+                return Ok(None);
+            }
+        };
+        match result {
+            Prepared::Ready(events, budget) => {
+                slot.budget = Some(budget);
+                Ok(Some(events))
+            }
+            Prepared::Deferred(shortage) => {
+                // Let active siblings drain and release their reservations.
+                // Never stop them, or admit a smaller group in source instead.
+                if !self.active() {
+                    self.emit(shortage.event())?;
+                }
+                Ok(None)
             }
         }
-        slot.stage = Stage::Requested(Box::new(request));
-        Ok(None)
     }
 }

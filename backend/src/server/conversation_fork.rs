@@ -24,6 +24,9 @@ pub(super) fn create(
 }
 
 fn import(runtime: &Runtime, checkpoint: Option<&Checkpoint>) -> Result<Snapshot, String> {
+    if !runtime.is_serial() {
+        return Err("Only Direct conversations can be branched".into());
+    }
     let state = &runtime.state;
     let root = &runtime.root;
     let mut config = state
@@ -37,11 +40,7 @@ fn import(runtime: &Runtime, checkpoint: Option<&Checkpoint>) -> Result<Snapshot
     config.environment = None;
     let mut goal = state.graph.original_goal.clone();
     let source = if let Some(id) = checkpoint.and_then(|point| point.execution_id.as_deref()) {
-        let (bucket, attempts) = if state.mergers.iter().any(|e| e.id == id) {
-            ("mergers", &state.mergers)
-        } else {
-            ("sessions", &state.executions)
-        };
+        let attempts = &state.executions;
         let selected = attempts
             .iter()
             .find(|e| e.id == id)
@@ -50,12 +49,7 @@ fn import(runtime: &Runtime, checkpoint: Option<&Checkpoint>) -> Result<Snapshot
             .iter()
             .find(|e| e.session_id == selected.session_id && e.node == selected.node)
             .ok_or("Missing Pi session origin")?;
-        if !runtime.is_serial() {
-            if let Some(node) = state.graph.nodes.iter().find(|n| n.id == selected.node) {
-                goal.clone_from(&node.task);
-            }
-        }
-        session_export::session_file(root, bucket, &origin.id, &origin.session_id)?
+        session_export::session_file(root, "sessions", &origin.id, &origin.session_id)?
     } else {
         session_export::main_session_file(root, state)?
     };

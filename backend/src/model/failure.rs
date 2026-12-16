@@ -10,6 +10,7 @@ pub enum FailureKind {
     UserStopped,
     HostInterrupted,
     ProcessInterrupted,
+    WorkspaceDisk,
     Authentication,
     Transport,
     SessionStart,
@@ -49,7 +50,11 @@ impl FailureKind {
     pub(crate) fn interrupted(self) -> bool {
         matches!(
             self,
-            Self::UserPaused | Self::UserStopped | Self::HostInterrupted | Self::ProcessInterrupted
+            Self::UserPaused
+                | Self::UserStopped
+                | Self::HostInterrupted
+                | Self::ProcessInterrupted
+                | Self::WorkspaceDisk
         )
     }
 

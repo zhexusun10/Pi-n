@@ -322,7 +322,10 @@ test("branch from a sidebar card or an exact reply and copy only its final text"
       lineage: [{ parent: "a", ordinal: 2, entry_id: "entry2" }] }] };
   const { context, page, calls, errors } = await openApp(async (route, command, body) => {
     let result;
-    if (command === "branch_conversation" && body.runId === "fork") result = { ...snapshot("earlier", "Opening"), title: "(3) Old summary a" };
+    if (command === "bootstrap") result = { config, snapshot: empty, runs: ["a", "b"], dataPath: "/mock", repositoryInfo: null,
+      conversations: ["a", "b"].map(runId => ({ runId, repository, title: `Old summary ${runId}`, phase: "completed",
+        planType: runId === "a" ? "serial" : "graph" })) };
+    else if (command === "branch_conversation" && body.runId === "fork") result = { ...snapshot("earlier", "Opening"), title: "(3) Old summary a" };
     else if (command === "branch_conversation" || (["snapshot", "history"].includes(command) && body.runId === "fork")) result = history;
     else if (command === "snapshot" && body.runId === "earlier") result = { ...snapshot("earlier", "Opening"), title: "(3) Old summary a" };
     else if (command === "get_execution_output") result = { runId: "fork", executionId: "import", content: log, startOffset: 0,
@@ -331,6 +334,10 @@ test("branch from a sidebar card or an exact reply and copy only its final text"
     await route.fulfill({ json: { result } }); return true;
   }, "zh-CN");
   try {
+    await page.locator('.run-item[data-run-id="b"]').click({ button: "right" });
+    await expect(page.getByRole("menu")).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "创建分支" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await page.locator('.run-item[data-run-id="a"]').click({ button: "right" });
     await page.getByRole("menuitem", { name: "创建分支" }).click();
     await expect(page.locator('.run-item[data-run-id="fork"]')).toContainText("(2) Old summary a");

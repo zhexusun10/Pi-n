@@ -116,7 +116,7 @@ Start with one diagnosis of an OAuth refresh race. Implement in-process `single-
   <img src="assets/readme-branches.png" width="520" alt="The Auth &amp; sessions section groups the original conversation with its numbered branch. The menu shows Create branch, Pin conversation, and Move to section.">
 </p>
 
-- **Session forks** — Branch from any completed reply or the sidebar into an independent Direct session with the message and tool history up to that point. Each conversation keeps its own text draft.
+- **Session forks** — In Direct mode, branch from any completed reply or the sidebar into an independent Direct session with the message and tool history up to that point. Each conversation keeps its own text draft.
 - **Workspace organization** — Move conversations into named sections in bulk, collapse groups, drag to reorder, and pin threads with colored dots. Search across conversations with `⌘G` / `Ctrl+G`. Drag the sidebar edge to resize or collapse it. [Branches and sections →](docs/user-guide.md#branch-and-organize-conversations)
 
 ### Docked Native Terminal & Instant Slash Commands (`/`)
@@ -320,7 +320,7 @@ npm run dev
 
 - **Desktop installers:** Network access and model provider auth only.
 - **Archives &amp; source builds:** Node.js 22.19+, Git, and npm; source builds also require stable Rust and native toolchains (macOS Xcode Command Line Tools; Windows MSVC Build Tools).
-- **[Workspace isolation](docs/user-guide.md#choose-node-workspace-isolation):** With *Isolate parallel node workspaces* enabled, new Compile runs have a 15 GB project size limit. macOS uses Seatbelt, Linux uses `bubblewrap` with unprivileged namespaces, and Windows uses separate directories with the current user's filesystem permissions.
+- **[Workspace isolation](docs/user-guide.md#choose-node-workspace-isolation):** Compile has no project size limit. Pi^n adjusts private workspace concurrency to available disk space. If scheduling pauses, free space on the indicated drive and click **Resume**. macOS uses Seatbelt, Linux uses `bubblewrap` with unprivileged namespaces, and Windows uses separate directories with the current user's filesystem permissions.
 - **Keep screen on:** On macOS and Windows, turn on **Settings → Desktop → Keep screen on** to prevent idle sleep from pausing agents. Off by default.
 
 </details>

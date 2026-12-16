@@ -3,6 +3,7 @@ import { Code2, Loader2, Pause, Play, AlertCircle } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { t, localizeError } from "../../../i18n";
 import type { Snapshot } from "../../../types";
+import { checkoutSpaceErrorText, diskPauseText } from "./workbenchLabels";
 import { graphFeedbackEnabled } from "../../../hooks/useGraphElements";
 import { lazySurface } from "../../ui/lazySurface";
 import { WorkspaceChangesPane } from "../../changes/WorkspaceChangesPanel";
@@ -37,7 +38,7 @@ type GraphRightPaneProps = {
     changesOverlaySettled: boolean;
   };
   graph: {
-    state: Pick<Snapshot, "graph" | "config" | "approved" | "phase" | "runMetrics">;
+    state: Pick<Snapshot, "graph" | "config" | "approved" | "phase" | "runMetrics" | "paused" | "events" | "nodes">;
     draftFeedbackEnabled: boolean;
     paneRef: RefObject<HTMLDivElement | null>;
     canvasRef: RefObject<HTMLDivElement | null>;
@@ -99,6 +100,8 @@ export function GraphRightPane({
     graphPhase, footerStatusKey, footerControlKey, resumingPausedWork, hasOtherFailures, canContinue, controlPending,
     onReject, onRetryPublication, onOpenApproval, onToggleExecution,
   } = footer;
+  const diskWarning = (state.paused ? diskPauseText(state.events) : undefined)
+    ?? (hasOtherFailures && !publicationFailedNow ? checkoutSpaceErrorText(state.nodes) : undefined);
   const {
     showRightPane, hasGraphPane, showingChangesPane, isResizing,
     splitRatio, reduceMotion, graphViewportKey, changesOverlaySettled,
@@ -272,14 +275,14 @@ export function GraphRightPane({
                             ) : null}
                           </FooterControlsGroup>
                         </div>
-                        {publicationErrorText && (
+                        {(diskWarning || publicationErrorText) && (
                           <motion.p
                             className="publication-failure"
                             role="alert"
                             initial={reduceMotion ? false : { opacity: 0, y: -4 }}
                             animate={{ opacity: 1, y: 0 }}
                             transition={footerMotion}
-                          >{localizeError(publicationErrorText)}</motion.p>
+                          >{diskWarning ?? localizeError(publicationErrorText)}</motion.p>
                         )}
                       </motion.div>
                     )}

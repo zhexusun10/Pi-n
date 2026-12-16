@@ -196,6 +196,8 @@ struct Manifest {
     name: Option<String>,
     project: Option<String>,
     on: Many<Selector>,
+    #[serde(default)]
+    reentrant: bool,
     listen: Option<Many<Listener>>,
     #[serde(rename = "restartDelayMs", default, deserialize_with = "present")]
     restart_delay_ms: Option<u64>,
@@ -208,6 +210,8 @@ struct Manifest {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Plan {
     selectors: Vec<Selector>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reentrant: bool,
     pub listeners: Vec<Listener>,
     // Pending deliveries are bound to the serialized snapshot. Preserve its
     // original bytes for existing Hooks and explicitly selected defaults.
@@ -285,6 +289,7 @@ pub(super) fn parse(bytes: &[u8], current: Option<&str>) -> Result<Definition, P
         if value.get("wakeEvent").is_none()
             || [
                 "listen",
+                "reentrant",
                 "restartDelayMs",
                 "handler",
                 "prompt",
@@ -323,7 +328,8 @@ pub(super) fn parse(bytes: &[u8], current: Option<&str>) -> Result<Definition, P
         }
         if let Some(kind) = pattern.strip_prefix(BUILTIN) {
             if !wake::matches(kind, internal::EVENT) {
-                return Err(Problem::new("invalid_on",path(),"Unknown Pi event","Use a pattern matching pi:conversation.turn.ended for internal events. External types cannot start with pi:."));
+                return Err(Problem::new("invalid_on", path(), "Unknown Pi event",
+                    "Use pi:conversation.turn.ended for a settled turn. For other signals, use listen to observe the source and emit your own non-pi: event. See events.md and history.md."));
             }
             internal = true;
             if let Selector::Filter { fields, .. } = rule {
@@ -339,7 +345,7 @@ pub(super) fn parse(bytes: &[u8], current: Option<&str>) -> Result<Definition, P
                     fields.insert("runId".into(), json!(run));
                 }
                 internal::validate_filters(fields).map_err(|_| Problem::new("invalid_on",path(),
-                    "Invalid internal event filter","Only runId and status are available. Use a nonempty runId and a status of completed, failed or stopped."))?;
+                    "Invalid internal event filter","Use a nonempty runId and a status of completed, failed or stopped. For content conditions, inspect the source log in a handler or observe changes with listen. See events.md."))?;
             }
         }
     }
@@ -348,6 +354,7 @@ pub(super) fn parse(bytes: &[u8], current: Option<&str>) -> Result<Definition, P
         .unwrap_or_else(|| selectors[0].pattern().to_owned());
     let plan = Plan {
         selectors,
+        reentrant: manifest.reentrant,
         listeners: manifest.listen.map(Many::items).unwrap_or_default(),
         restart_delay_ms: manifest
             .restart_delay_ms
@@ -355,6 +362,10 @@ pub(super) fn parse(bytes: &[u8], current: Option<&str>) -> Result<Definition, P
         handler: manifest.handler,
         current: current.map(str::to_owned),
     };
+    if plan.reentrant && !internal {
+        return Err(Problem::new("invalid_field", "$.reentrant", "No turn subscription",
+            "Use reentrant only with pi:conversation.turn.ended. External events already allow repeated triggers."));
+    }
     if manifest.restart_delay_ms.is_some() && plan.listeners.is_empty() {
         return Err(Problem::new(
             "invalid_restart_delay",

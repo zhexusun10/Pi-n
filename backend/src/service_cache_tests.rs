@@ -154,17 +154,19 @@ fn workspace_deletion_fixture() -> (tempfile::TempDir, PathBuf, Arc<Service>, Ve
 }
 
 #[test]
-fn workspace_size_limit_applies_only_to_compile_with_isolated_parallel_nodes() {
-    let (_temp, source, primary, ids) = workspace_deletion_fixture();
+fn private_checkout_space_does_not_gate_graph_creation_or_draft_isolation() {
+    let (_temp, source, primary, _ids) = workspace_deletion_fixture();
+    // A sparse file exceeds the former limit without allocating its contents.
+    #[cfg(unix)]
+    fs::File::create(source.join("large.bin"))
+        .unwrap()
+        .set_len(16 << 30)
+        .unwrap();
     let repository = source
         .join("child")
         .join("..")
         .to_string_lossy()
         .into_owned();
-    let oversized = |path: &std::path::Path| crate::workspace::check_workspace_size(path, 0);
-
-    // Adding/opening a workspace and polling binding status must not enforce
-    // or warn on workspace size, because Direct mode does not isolate copies.
     assert!(
         detect_repository(Some(repository.clone()))
             .unwrap()
@@ -177,54 +179,12 @@ fn workspace_size_limit_applies_only_to_compile_with_isolated_parallel_nodes() {
     assert_eq!(status["missing"], false);
     assert!(status["error"].is_null());
 
-    // Direct mode never scans workspace size, even with isolation enabled.
-    let mut isolated_config: Config = serde_json::from_value(serde_json::json!({
-        "repository": repository, "model": "mock/model", "maxParallel": 1, "isolateParallelNodes": true
+    let isolated_config: Config = serde_json::from_value(serde_json::json!({
+        "repository": repository, "model": "mock/model", "maxParallel": 1,
+        "isolateParallelNodes": true, "strictWorkspaceIsolation": true
     }))
     .unwrap();
-    assert!(validate_run_admission_with_size_check(
-        std::path::Path::new(&repository),
-        &isolated_config,
-        Some("serial"),
-        |_| panic!("Direct mode must not scan workspace size"),
-    )
-    .is_ok());
-
-    // Default (omitted) mode is Direct and does not scan workspace size.
-    assert!(validate_run_admission_with_size_check(
-        std::path::Path::new(&repository),
-        &isolated_config,
-        None,
-        |_| panic!("Default Direct mode must not scan workspace size"),
-    )
-    .is_ok());
-
-    // Compile mode WITH `isolateParallelNodes` enabled enforces the size limit
-    // and instructs the user that disabling isolation resolves it.
-    let err = validate_run_admission_with_size_check(
-        std::path::Path::new(&repository),
-        &isolated_config,
-        Some("graph"),
-        oversized,
-    )
-    .unwrap_err();
-    assert!(err.contains("15GB"));
-    assert!(err.contains("并行节点独立工作区"));
-
-    // Compile mode with `isolateParallelNodes` disabled skips size scanning.
-    isolated_config.isolate_parallel_nodes = false;
-    assert!(validate_run_admission_with_size_check(
-        std::path::Path::new(&repository),
-        &isolated_config,
-        Some("graph"),
-        |_| panic!("shared-source Compile mode must not scan workspace size"),
-    )
-    .is_ok());
-
-    // Manual Graph IR creation and draft edits obey the same isolation gate:
-    // creating with isolation off skips scanning, but flipping isolation on
-    // while editing that draft enforces the size limit before committing.
-    let draft_service = service_for_run(&primary, "draft-size-gate", true).unwrap();
+    let draft_service = service_for_run(&primary, "draft-space-check", true).unwrap();
     let draft_graph = crate::model::Graph {
         original_goal: "manual graph".into(),
         nodes: vec![crate::model::Node {
@@ -233,34 +193,44 @@ fn workspace_size_limit_applies_only_to_compile_with_isolated_parallel_nodes() {
         }],
         edges: vec![],
     };
-    let created = save_graph_with_size_check(
+    let created = save_graph(
         draft_graph.clone(),
         isolated_config.clone(),
         None,
         &draft_service,
-        |_| panic!("shared-source manual graph must not scan workspace size"),
     )
     .unwrap();
-    let mut enabled_config = isolated_config.clone();
-    enabled_config.isolate_parallel_nodes = true;
-    let draft_err = save_graph_with_size_check(
-        draft_graph,
-        enabled_config,
+    assert_eq!(created.phase, "awaiting_approval");
+    let mut shared = isolated_config.clone();
+    shared.isolate_parallel_nodes = false;
+    save_graph(
+        draft_graph.clone(),
+        shared,
+        Some(created.run_id.clone()),
+        &draft_service,
+    )
+    .unwrap();
+    let edited = save_graph(
+        draft_graph.clone(),
+        isolated_config.clone(),
         Some(created.run_id),
         &draft_service,
-        oversized,
     )
-    .unwrap_err();
-    assert!(draft_err.message.contains("15GB"));
-    assert!(draft_err.message.contains("并行节点独立工作区"));
+    .unwrap();
+    assert!(edited.config.unwrap().isolate_parallel_nodes);
+    assert!(edited.executions.is_empty());
+    assert!(crate::workspace::shadow_repo_if_exists(&source)
+        .unwrap()
+        .is_none());
 
     // Missing bindings still report an explicit error.
     fs::remove_dir_all(&source).unwrap();
+    let error = save_graph(draft_graph, isolated_config, None, &draft_service).unwrap_err();
+    assert!(error.message.contains("项目绑定已失效"));
     let status = repository_status(repository).unwrap();
     assert_eq!(status["valid"], false);
     assert_eq!(status["missing"], true);
     assert_eq!(status["sizeLimitExceeded"], false);
-    let _ = ids;
     let root = primary.runtime.lock().unwrap().root.clone();
     invalidate_service_cache(&root, None);
 }
@@ -577,14 +547,7 @@ fn startup_recovers_historical_deleted_owners_without_cleanup_tasks() {
 }
 
 #[test]
-fn plan_goal_initial_continuation_and_active_service_guards() {
-    // New runs and retries of failed initial planning turns (which replace
-    // `state.config` and can toggle `isolate_parallel_nodes` from off -> on
-    // or retry an auto-routed size failure) must enforce the admission size check.
-    assert!(should_check_plan_goal_admission_size(None, false));
-    assert!(should_check_plan_goal_admission_size(Some("run-1"), true));
-    assert!(!should_check_plan_goal_admission_size(Some("run-1"), false));
-
+fn active_service_guards_defer_shadow_gc() {
     // A non-driving service whose runtime lock is held (e.g. inside approve()
     // or add_manual_node()) or whose graph phase is active must defer shadow GC.
     let (_temp, _source, primary, _ids) = workspace_deletion_fixture();

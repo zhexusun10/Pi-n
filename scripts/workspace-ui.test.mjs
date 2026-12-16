@@ -667,10 +667,9 @@ test("workspace removal commits backend deletion before pruning indexes and surv
   }
 });
 
-test("workspace size warning appears only when sending Compile with isolated parallel workspaces enabled", { timeout: 30_000 }, async () => {
+test("Compile reaches the plan with isolated workspaces enabled without a size warning", { timeout: 30_000 }, async () => {
   const repository = "C:\\Projects\\Alpha";
   let config = { repository, model: "test/model", maxParallel: 1, maxFeedback: 3, isolateParallelNodes: true };
-  const sizeError = "工作区体积超过 15GB 限制。请将大型文件（例如数据集、模型权重或构建缓存）移至目录外，或进入更里层的子文件夹建立工作区。\n也可以在设置中关闭「并行节点独立工作区」以解决此问题。";
   const empty = {
     runId: "", config, planType: "undecided", phase: "draft",
     graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {}, plan: null,
@@ -693,17 +692,9 @@ test("workspace size warning appears only when sending Compile with isolated par
       const body = route.request().postDataJSON();
       if (command === "plan_goal_stream") {
         planRequests.push(body);
-        if (body.mode === "graph" && body.config?.isolateParallelNodes !== false) {
-          await route.fulfill({
-            status: 200,
-            contentType: "text/event-stream",
-            body: `event: error\ndata: ${JSON.stringify({ error: sizeError })}\n\n`,
-          });
-          return;
-        }
         current = {
           ...empty,
-          runId: "admitted-shared-run",
+          runId: "admitted-isolated-run",
           config: body.config,
           planType: "graph",
           phase: "awaiting_approval",
@@ -746,42 +737,21 @@ test("workspace size warning appears only when sending Compile with isolated par
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
     page.on("pageerror", error => errors.push(String(error)));
-    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`, { waitUntil: "networkidle" });
+    await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 15_000 });
+    const compile = page.locator(".landing-screen").getByRole("button", { name: "Compile", exact: true });
+    await compile.waitFor({ timeout: 10_000 });
     const alert = page.locator(".floating-error-banner");
     assert.equal(await alert.count(), 0, "joining or selecting a workspace must not show a size warning");
 
     const composer = page.locator("textarea").first();
-    await page.locator(".landing-screen").getByRole("button", { name: "Compile", exact: true }).click();
+    await compile.click();
     await composer.fill("Plan a multi-node build");
     await composer.press("Enter");
-    await alert.waitFor();
-    const bannerText = await alert.textContent();
-    assert.match(bannerText || "", /15GB/);
-    assert.match(bannerText || "", /Isolate parallel node workspaces/);
+    await page.locator('[data-run-id="admitted-isolated-run"]').waitFor();
+    await page.locator('.task-node[data-node-id="task"]').waitFor();
     assert.equal(planRequests.length, 1);
     assert.equal(planRequests[0].mode, "graph");
     assert.equal(planRequests[0].config.isolateParallelNodes, true);
-
-    // Following the warning's suggestion to disable parallel workspace isolation
-    // in Settings lets the next Compile submission succeed without warning.
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    const isolateToggle = page.getByLabel("Isolate parallel node workspaces", { exact: true });
-    await isolateToggle.waitFor();
-    await isolateToggle.uncheck();
-    await page.getByRole("button", { name: "Save", exact: true }).click();
-    await page.locator(".settings-modal").waitFor({ state: "detached" });
-    assert.equal(await alert.count(), 0);
-
-    const retryComposer = page.locator("textarea").first();
-    await retryComposer.fill("Retry with shared workspace");
-    const retryResponse = page.waitForResponse("**/api/plan_goal_stream");
-    await retryComposer.press("Enter");
-    await retryResponse;
-    await page.locator('[data-run-id="admitted-shared-run"]').waitFor();
-    await page.locator('.task-node[data-node-id="task"]').waitFor();
-    assert.equal(planRequests.length, 2);
-    assert.equal(planRequests[1].mode, "graph");
-    assert.equal(planRequests[1].config.isolateParallelNodes, false);
     assert.equal(await alert.count(), 0);
     assert.deepEqual(errors, []);
   } finally {

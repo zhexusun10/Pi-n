@@ -307,7 +307,14 @@ pub(super) fn drive_locked(service: &Arc<Service>, runtime: std::sync::MutexGuar
                                             .emit(EventKind::Prepared {
                                                 execution_id: job.execution.id.clone(),
                                                 head,
-                                            })
+                                            })?;
+                                        // A completed copy releases its estimate; actual
+                                        // allocation (e.g. CoW) can be much smaller. Do not
+                                        // wait for the entire agent turn to refill slots.
+                                        if job.batch_workspaces && !job.source_direct {
+                                            wake_driver(&service);
+                                        }
+                                        Ok(())
                                     },
                                     |event| service.commit_worker(|runtime| runtime.emit(event)),
                                 )

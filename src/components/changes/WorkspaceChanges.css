@@ -315,7 +315,7 @@
 }
 
 .changed-file-header:hover .changed-file-open-btn,
-.changed-file-header:focus-within .changed-file-open-btn,
+.changed-file-row:focus-visible + .changed-file-open-btn,
 .changed-file-open-btn:focus-visible {
   opacity: 1;
 }

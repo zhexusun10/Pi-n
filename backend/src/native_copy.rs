@@ -2,6 +2,8 @@
 //! copies. No writable hard links, shared mutable inode, or execution fallback.
 use std::{fs, io, path::Path};
 
+pub(crate) mod sparse;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CopyKind {
     Clone,
@@ -17,6 +19,136 @@ fn copy_with_clone(
     destination: &Path,
     clone_file: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> Result<CopyKind, String> {
+    if try_clone_with(source, destination, clone_file)? {
+        return Ok(CopyKind::Clone);
+    }
+    copy_new(source, destination)?;
+    Ok(CopyKind::Bytes)
+}
+
+// Only the operation that created a destination may clean up a partial write.
+// A failed source open, for example, says nothing about who owns the target.
+fn write_new(
+    destination: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Allow readers, not replacement or another writer during the clone.
+        options.read(true).share_mode(1); // FILE_SHARE_READ
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(destination)?;
+    if let Err(error) = write(&mut file) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let ours = file.metadata()?;
+            let current = fs::symlink_metadata(destination)?;
+            if (ours.dev(), ours.ino()) != (current.dev(), current.ino()) {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+        }
+        drop(file);
+        fs::remove_file(destination)?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn copy_new(source: &Path, destination: &Path) -> Result<(), String> {
+    // Preserve alternate streams and native copy behavior, but unlike
+    // fs::copy do not replace a concurrent writer after a failed clone.
+    let source = crate::path_identity::windows_api_path(source)?;
+    let destination = crate::path_identity::windows_api_path(destination)?;
+    // SAFETY: both buffers are NUL-terminated and live throughout the call.
+    if unsafe { CopyFileW(source.as_ptr(), destination.as_ptr(), 1) } == 0 {
+        return Err(io::Error::last_os_error().to_string());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn copy_new(source: &Path, destination: &Path) -> Result<(), String> {
+    let input = fs::File::open(source).map_err(|e| e.to_string())?;
+    write_new(destination, |output| {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            // Retain resource forks, ACLs and extended attributes on a byte copy.
+            let flags = libc::COPYFILE_DATA | libc::COPYFILE_METADATA;
+            if unsafe {
+                libc::fcopyfile(
+                    input.as_raw_fd(),
+                    output.as_raw_fd(),
+                    std::ptr::null_mut(),
+                    flags,
+                )
+            } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            io::copy(&mut &input, output)?;
+            output.set_permissions(input.metadata()?.permissions())
+        }
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// Try native cloning once per volume pair, then preserve sparse files on
+/// volumes without CoW. Bound retained sparse data across the complete view.
+pub(crate) struct SeedCopies {
+    try_native: bool,
+    sparse_budget: u64,
+}
+
+impl SeedCopies {
+    pub(crate) fn new() -> Self {
+        Self {
+            try_native: true,
+            sparse_budget: sparse::SEED_BUDGET,
+        }
+    }
+
+    /// Return the estimated new bytes only after an actual private copy.
+    pub(crate) fn copy(&mut self, source: &Path, destination: &Path) -> Option<u64> {
+        if self.try_native {
+            match try_clone(source, destination) {
+                // ReFS clones leave at most a single unaligned tail.
+                Ok(true) => return Some(64 * 1024),
+                Ok(false) => self.try_native = false,
+                Err(_) => {} // a single ineligible file need not disable later clones
+            }
+        }
+        let cost = sparse::copy(source, destination, self.sparse_budget).ok()?;
+        self.sparse_budget = self.sparse_budget.saturating_sub(cost);
+        Some(cost)
+    }
+}
+
+/// Optional checkout seeds must never consume a second full copy. `false`
+/// means no clone was made and the caller should use the Git blob instead.
+pub(crate) fn try_clone(source: &Path, destination: &Path) -> Result<bool, String> {
+    try_clone_with(source, destination, clone)
+}
+
+fn try_clone_with(
+    source: &Path,
+    destination: &Path,
+    clone_file: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<bool, String> {
     match fs::symlink_metadata(destination) {
         Ok(_) => {
             return Err(format!(
@@ -33,7 +165,7 @@ fn copy_with_clone(
         }
     }
     let metadata = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
-    if !metadata.is_file() {
+    if !metadata.is_file() || is_link(&metadata) {
         return Err("Private copy source must be a regular file".into());
     }
     // Windows block cloning needs at least one 64-KiB aligned extent. Most
@@ -41,8 +173,7 @@ fn copy_with_clone(
     // clone destination before copying the same bytes again.
     #[cfg(windows)]
     if metadata.len() < 65536 {
-        fs::copy(source, destination).map_err(|e| e.to_string())?;
-        return Ok(CopyKind::Bytes);
+        return Ok(false);
     }
     match clone_file(source, destination) {
         Ok(()) => {
@@ -51,32 +182,15 @@ fn copy_with_clone(
                 let _ = fs::remove_file(destination);
                 format!("Cannot clear cloned file flags on {}: {error}", destination.display())
             })?;
-            Ok(CopyKind::Clone)
+            Ok(true)
         }
-        // Both macOS `clonefile` and the Linux O_EXCL destination creation can
-        // lose a race to another writer. Never remove the winner's new file in
-        // the generic clone-error cleanup below.
+        // Native clone operations clean up only their own partial files.
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(format!(
             "Private copy destination already exists: {}",
             destination.display()
         )),
-        Err(error) if unsupported(&error) => {
-            // Failed native clones may have created an empty/partial destination.
-            match fs::remove_file(destination) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.to_string()),
-            }
-            if let Err(error) = fs::copy(source, destination) {
-                let _ = fs::remove_file(destination);
-                return Err(error.to_string());
-            }
-            Ok(CopyKind::Bytes)
-        }
-        Err(error) => {
-            let _ = fs::remove_file(destination);
-            Err(format!("Native private clone failed: {error}"))
-        }
+        Err(error) if unsupported(&error) => Ok(false),
+        Err(error) => Err(format!("Native private clone failed: {error}")),
     }
 }
 
@@ -234,21 +348,12 @@ fn unsupported(error: &io::Error) -> bool {
 fn clone(source: &Path, destination: &Path) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let source = fs::File::open(source)?;
-    let destination = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
-    if unsafe {
-        libc::ioctl(
-            destination.as_raw_fd(),
-            0x4004_9409 as libc::c_ulong,
-            source.as_raw_fd(),
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    write_new(destination, |file| {
+        if unsafe { libc::ioctl(file.as_raw_fd(), libc::FICLONE, source.as_raw_fd()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -285,8 +390,28 @@ extern "C" {
     fn clonefile(source: *const libc::c_char, destination: *const libc::c_char, flags: u32) -> i32;
 }
 
+// FSCTL_DUPLICATE_EXTENTS_TO_FILE requires each request to be strictly
+// smaller than 4 GiB, even for a single contiguous multi-GiB model file.
+#[cfg(any(windows, test))]
+fn clone_extents(aligned_bytes: u64) -> impl Iterator<Item = (u64, u64)> {
+    const CHUNK: u64 = 1 << 30;
+    (0..aligned_bytes)
+        .step_by(CHUNK as usize)
+        .map(move |offset| (offset, (aligned_bytes - offset).min(CHUNK)))
+}
+
 #[cfg(windows)]
 fn clone(source: &Path, destination: &Path) -> io::Result<()> {
+    let source = fs::File::open(source)?;
+    let size = source.metadata()?.len();
+    if size > i64::MAX as u64 || size < 65536 {
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    }
+    write_new(destination, |file| clone_blocks(source, file, size))
+}
+
+#[cfg(windows)]
+fn clone_blocks(mut source: fs::File, destination: &mut fs::File, size: u64) -> io::Result<()> {
     use std::{
         io::{Read, Seek, Write},
         os::windows::io::AsRawHandle,
@@ -298,41 +423,53 @@ fn clone(source: &Path, destination: &Path) -> io::Result<()> {
         target_offset: i64,
         bytes: i64,
     }
-    let mut source = fs::File::open(source)?;
-    let size = source.metadata()?.len();
-    if size > i64::MAX as u64 || size < 65536 {
-        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    // Do not extend a multi-GiB destination on NTFS just to discover that
+    // block cloning is unsupported. If the volume probe itself is unavailable,
+    // let the actual clone request decide as before.
+    const FILE_SUPPORTS_BLOCK_REFCOUNTING: u32 = 0x0800_0000;
+    let mut flags = 0;
+    let known = unsafe {
+        GetVolumeInformationByHandleW(
+            destination.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut flags,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if known != 0 && flags & FILE_SUPPORTS_BLOCK_REFCOUNTING == 0 {
+        return Err(io::ErrorKind::Unsupported.into());
     }
-    let mut destination = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
     // A conservative cluster-aligned range; unsupported FS/alignment is an
     // explicit byte-copy outcome, not a claim that NTFS/ReFS clones always work.
     let bytes = size / 65536 * 65536;
     destination.set_len(size)?;
-    let mut extents = Extents {
-        source: source.as_raw_handle(),
-        source_offset: 0,
-        target_offset: 0,
-        bytes: bytes as i64,
-    };
-    let mut returned = 0;
-    if unsafe {
-        DeviceIoControl(
-            destination.as_raw_handle(),
-            0x0009_8344,
-            (&mut extents as *mut Extents).cast(),
-            std::mem::size_of_val(&extents) as u32,
-            std::ptr::null_mut(),
-            0,
-            &mut returned,
-            std::ptr::null_mut(),
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
+    for (offset, length) in clone_extents(bytes) {
+        let mut extents = Extents {
+            source: source.as_raw_handle(),
+            source_offset: offset as i64,
+            target_offset: offset as i64,
+            bytes: length as i64,
+        };
+        let mut returned = 0;
+        if unsafe {
+            DeviceIoControl(
+                destination.as_raw_handle(),
+                0x0009_8344,
+                (&mut extents as *mut Extents).cast(),
+                std::mem::size_of_val(&extents) as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
     }
     let tail_len = (size - bytes) as usize;
     if tail_len > 0 {
@@ -354,6 +491,17 @@ fn clone(source: &Path, destination: &Path) -> io::Result<()> {
 #[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
+    fn CopyFileW(source: *const u16, destination: *const u16, fail_if_exists: i32) -> i32;
+    fn GetVolumeInformationByHandleW(
+        file: *mut std::ffi::c_void,
+        volume_name: *mut u16,
+        volume_name_size: u32,
+        serial: *mut u32,
+        max_component_length: *mut u32,
+        flags: *mut u32,
+        fs_name: *mut u16,
+        fs_name_size: u32,
+    ) -> i32;
     fn DeviceIoControl(
         file: *mut std::ffi::c_void,
         code: u32,
@@ -389,6 +537,90 @@ mod tests {
         assert!(copy(&source, &a).is_err());
         assert_eq!(fs::read(&a).unwrap(), b"private replacement");
         eprintln!("Native filesystem private copy outcome: {kind:?}");
+    }
+
+    #[test]
+    fn clone_only_never_falls_back_to_a_full_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let destination = root.path().join("seed");
+        fs::write(&source, vec![7; 128 * 1024]).unwrap();
+        let unsupported = |_: &Path, target: &Path| {
+            write_new(target, |file| {
+                use std::io::Write;
+                file.write_all(b"partial")?;
+                Err(io::Error::from(io::ErrorKind::Unsupported))
+            })
+        };
+        assert!(!try_clone_with(&source, &destination, unsupported).unwrap());
+        assert!(!destination.exists());
+        assert_eq!(
+            copy_with_clone(&source, &destination, unsupported).unwrap(),
+            CopyKind::Bytes
+        );
+        assert_eq!(fs::read(destination).unwrap(), fs::read(source).unwrap());
+    }
+
+    #[test]
+    fn failed_clone_never_deletes_or_overwrites_a_destination_it_did_not_create() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        fs::write(&source, vec![7; 128 * 1024]).unwrap();
+        for reason in [io::ErrorKind::Unsupported, io::ErrorKind::PermissionDenied] {
+            let destination = root.path().join(format!("copy-{reason:?}"));
+            let result = copy_with_clone(&source, &destination, |_, target| {
+                fs::write(target, b"other writer")?;
+                Err(reason.into())
+            });
+            assert!(result.is_err());
+            assert_eq!(fs::read(destination).unwrap(), b"other writer");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn partial_clone_cleanup_does_not_remove_a_replacement_inode() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        let err = write_new(&target, |_| {
+            fs::remove_file(&target)?;
+            fs::write(&target, b"other writer")?;
+            Err(io::ErrorKind::Unsupported.into())
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(target).unwrap(), b"other writer");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exclusive_windows_fallback_retains_named_streams_when_supported() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        fs::write(&source, b"body").unwrap();
+        if fs::write(root.path().join("source:data"), b"extra").is_err() {
+            return;
+        }
+        let target = root.path().join("copy");
+        copy_new(&source, &target).unwrap();
+        assert_eq!(fs::read(root.path().join("copy:data")).unwrap(), b"extra");
+        fs::write(&source, b"changed").unwrap();
+        assert!(copy_new(&source, &target).is_err());
+        assert_eq!(fs::read(target).unwrap(), b"body");
+    }
+
+    #[test]
+    fn multi_gib_block_clone_is_aligned_and_gapless() {
+        for size in [65536, 1 << 30, 4 << 30, (9 << 30) + 65536] {
+            let mut next = 0;
+            for (offset, len) in clone_extents(size) {
+                assert_eq!(offset, next);
+                assert!(len > 0 && len < 4 << 30);
+                assert_eq!(len % 65536, 0);
+                next += len;
+            }
+            assert_eq!(next, size);
+        }
     }
 
     #[test]

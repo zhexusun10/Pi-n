@@ -852,6 +852,9 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
 
   const parsedItems = itemsRef.current;
   const liveSegment = liveSource === undefined ? undefined : segmentStatesRef.current.get(liveSource);
+  // A finished execution can still be waiting for its final page. Conversely,
+  // loaded Planner history is complete if the live revision is rendered separately.
+  const pendingReply = awaitingOutput || (!settled && (!segmentedRef.current || !!liveSegment));
   const streamingTextId = settled ? undefined : !segmentedRef.current
     ? openTextId(parsedItems, assistantStartIndexRef.current)
     : liveSegment && openTextId(liveSegment.items, liveSegment.assistantStartIndex);
@@ -907,12 +910,12 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       ? (firstSegmentSource ? (segmentStatesRef.current.get(firstSegmentSource)?.startOffset ?? 0) > 0 : false)
       : startOffset > 0;
     const raw = visibleTranscriptRows(rows, starts, {
-      collapseCards: cardsCollapsed, live: !settled, canPrepend, showNotices: effectiveShowNotices, animateNotices,
+      collapseCards: cardsCollapsed, live: !settled, pendingReply, canPrepend, showNotices: effectiveShowNotices, animateNotices,
     });
     if (!cardsCollapsed || previousSummariesRef.current.length === 0) return raw;
     const stabilized = stabilizeActivitySummaryIds(raw.rows, previousSummariesRef.current);
     return stabilized === raw.rows ? raw : { ...raw, rows: stabilized };
-  }, [parsedItems, settled, sourceUserFallbacks, output, startOffset, cardsCollapsed, hydratedCards, hydratingKeys, effectiveShowNotices, animateNotices]);
+  }, [parsedItems, settled, pendingReply, sourceUserFallbacks, output, startOffset, cardsCollapsed, hydratedCards, hydratingKeys, effectiveShowNotices, animateNotices]);
   const hasRangeSupportRef = useRef(false);
   hasRangeSupportRef.current = parsedItems.some(
     item => Boolean(item.rawRange || item.rawArgsRange || item.rawResultRange),

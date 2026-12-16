@@ -458,7 +458,7 @@ fn perform_with_merger_inner(
         String::new()
     } else {
         crate::activity::set_prepare_phase(&job.run_id, &job.execution.id, "compose");
-        workspace::prepare_with_merger_expected_for_run_scoped(
+        workspace::prepare_with_checkout_gate(
             &repository,
             path,
             execution_before,
@@ -467,6 +467,10 @@ fn perform_with_merger_inner(
             Some(&job.run_id),
             &exclusions,
             true,
+            |path, target, indexed| match &job.checkout_ticket {
+                Some(ticket) => ticket.check(path, target, indexed),
+                None => workspace::check_checkout_space(path, target, indexed),
+            },
             || {
                 // Conflict preparation re-materializes the composed view and can
                 // take far longer than the merge itself; report it distinctly so

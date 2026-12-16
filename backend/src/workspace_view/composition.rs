@@ -1642,6 +1642,14 @@ pub(crate) fn seal_composed_view(
         git_global,
     };
     set_source_keys(&mut composed, source);
-    capture_node_view(path, source, head, ViewRecord::new(&composed)?, None, false)?;
+    capture_node_view(
+        path,
+        source,
+        head,
+        ViewRecord::new(&composed)?,
+        None,
+        false,
+        &[],
+    )?;
     Ok(Some(composed))
 }

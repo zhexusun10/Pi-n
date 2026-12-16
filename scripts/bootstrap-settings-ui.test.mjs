@@ -1607,7 +1607,7 @@ for (const planType of ["graph", "serial"]) {
     if (command === "bootstrap") result = { ...bootstrap, snapshot: current };
     else if (command === "history" || command === "snapshot" || command === "load_run") result = current;
     else if (command === "repository_status") result = { repository, valid: true, sizeLimitExceeded: true,
-      error: "The workspace size exceeds the 15GB limit." };
+      error: "Legacy workspace size warning" };
     else if (command === "control") {
       assert.equal(body.action, planType === "serial" ? "resume_node" : "resume");
       assert.equal(body.runId, "fast");

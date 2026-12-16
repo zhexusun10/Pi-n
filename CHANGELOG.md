@@ -7,9 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- [Ambient Hooks](docs/user-guide.md#choose-when-an-ambient-hook-runs) can opt into repeated turn endings in the same chain of wakes with `"reentrant":true`. The default behavior and event ID deduplication are unchanged.
+
+### Changed
+
+- Private Compile workspaces reuse unchanged large files, use copy-on-write clones where supported and preserve holes in eligible sparse files on NTFS and Unix. When space is tight, the scheduler tests whether the destination can use those savings. Model weights stay visible to each node. Missing or damaged cached copies fall back to the recorded Git snapshot.
+
+- Only Direct conversations support branching. Compile no longer offers Branch on replies or Create branch in the sidebar.
+
+- Compile no longer scans projects at startup or rejects them above 15 GB. Private batches adjust concurrency to available disk space, including pending copies in other conversations and larger results inherited from parent nodes. When a copy finishes, waiting nodes can use the remaining space without waiting for the agent to finish. If no new checkout fits, scheduling pauses without switching to shared source. Free up space and click **Resume** to recheck and continue.
+
 ### Fixed
 
+- A malformed queued event or a backlog behind a finishing Ambient Hook no longer blocks other Hooks. Damaged internal events cannot claim external sender IDs, and an unreadable event label no longer hides recent activity. The Hook card also records failures when an internal event is missing a field required by the prompt.
+
+- When a private Compile node needs more disk space than is available, the scheduler checks whether another ready node can run with a smaller copy or reuse its parent’s workspace, even with a single worker slot. An unfinished workspace no longer gets credit for storage savings that require a fresh checkout.
+
+- Compile now considers the files that actually need updating in an available private workspace. If a clone or cached copy becomes unavailable after dispatch, the worker must reserve any extra space before Git writes files. If the extra space is unavailable, the graph pauses for **Resume** without stopping sibling nodes or charging the same copy twice.
+
 - The composer recognizes `/goal <task>` after pasting or restoring a draft selected from the slash menu. Other pasted commands remain plain text.
+
+- Reply timestamps, Copy and Branch no longer appear between `/goal` review rounds or when a background Bash result resumes the same turn.
+
+- The file changes sidebar now hides the default-app button when the pointer leaves a clicked row, while keeping it visible for keyboard navigation.
+
+- Returning to a conversation keeps its Fast lightning icon visible while retrying a failed status check. The button stays disabled until the check succeeds.
 
 ## [2.7.1] - 2026-12-15
 

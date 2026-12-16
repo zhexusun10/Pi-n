@@ -92,9 +92,17 @@ pub(super) fn manifest(value: &Value, error: serde_json::Error) -> Problem {
                     "Supply a string or omit this optional field.",
                 );
             }
+            "reentrant" if !field.is_boolean() => {
+                return Problem::new(
+                    "invalid_field",
+                    "$.reentrant",
+                    "Expected a boolean",
+                    "Set reentrant to true or false, or omit it.",
+                )
+            }
             "restartDelayMs" if !field.is_u64() => return restart_delay(),
             "name" | "project" | "on" | "listen" | "restartDelayMs" | "handler" | "prompt"
-            | "target" => {}
+            | "target" | "reentrant" => {}
             _ => {
                 // Keep arbitrary keys out of the public path. The source position
                 // is enough to find an unrecognized or sensitive key.
@@ -106,7 +114,7 @@ pub(super) fn manifest(value: &Value, error: serde_json::Error) -> Problem {
                     _ => "$".into(),
                 };
                 return Problem::new("unknown_field",path,at_error("Unknown top-level field"),
-                    "Use only name, project, on, listen, restartDelayMs, handler, prompt and target at the top level.");
+                    "Use only name, project, on, reentrant, listen, restartDelayMs, handler, prompt and target at the top level.");
             }
         }
     }

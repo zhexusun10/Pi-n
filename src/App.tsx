@@ -110,8 +110,9 @@ export default function App() {
   const { Workbench, workbenchLoadFailed, waitingForConversation, showLandingView, showWorkbenchLoadStatus } = workbench;
   const conversation = useConversationActions({ state, operations, session, planner, settings, workspace, workbench });
   const inherited = useMemo(() => state.events.find(event => event.type === "conversation_branched"), [state.events]);
-  const branches = useMemo(() => ({ runId: state.runId, inherited, branch: conversation.branchRun }),
-    [state.runId, inherited, conversation.branchRun]);
+  const branches = useMemo(() => state.planType === "serial"
+    ? { runId: state.runId, inherited, branch: conversation.branchRun } : null,
+    [state.planType, state.runId, inherited, conversation.branchRun]);
   const graph = useGraphActions(state, planner, operations);
   const { startPlanGoal, handlePlanGoal, continuePlanner } = usePlannerLifecycle({
     state, operations, planner, session, isBootstrapReady, envOverrides,

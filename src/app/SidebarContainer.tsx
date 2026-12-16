@@ -9,7 +9,7 @@ import type { RunSnapshotStore } from "../services/runSnapshotStore";
 import { workspaceKey } from "../services/workspaceConversations";
 
 type Props = Omit<ComponentProps<typeof Sidebar>,
-  "projects" | "runs" | "archivedRunIds" | "hookRuns" | "pinnedRuns" | "runSections" | "workspaceSections" | "collapsedGroups" | "runLabels" |
+  "projects" | "runs" | "archivedRunIds" | "hookRuns" | "pinnedRuns" | "runSections" | "workspaceSections" | "collapsedGroups" | "runLabels" | "runModes" |
   "runUpdatedAt" | "runCardKeys" | "initialRunIds" | "runIndicators"> & {
   workspace: WorkspaceStore;
   index: ConversationIndex;
@@ -21,7 +21,7 @@ export const SidebarContainer = memo(function SidebarContainer({
   workspace, index, snapshots, ambientHooksReady, ...props
 }: Props) {
   const projects = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
-  const { workspaceRuns, archivedRuns, pinnedRuns, runSections, workspaceSections, collapsedRunGroups, runLabels, runUpdatedAt, runCardKeys } =
+  const { workspaceRuns, archivedRuns, pinnedRuns, runSections, workspaceSections, collapsedRunGroups, runLabels, runModes, runUpdatedAt, runCardKeys } =
     useSyncExternalStore(index.subscribe, index.getSnapshot);
   const { runIndicators } = useRunIndicators(snapshots);
   const hookRuns = useAmbientHookRuns(props.activeRepo, index, ambientHooksReady);
@@ -33,6 +33,6 @@ export const SidebarContainer = memo(function SidebarContainer({
   return <Sidebar {...props} projects={projects} runs={runs} archivedRunIds={archivedRunIds}
     hookRuns={hookRuns} pinnedRuns={pinnedRuns} runSections={runSections}
     workspaceSections={workspaceSections[owner]} collapsedGroups={collapsedRunGroups[owner]}
-    runLabels={runLabels} runUpdatedAt={runUpdatedAt}
+    runLabels={runLabels} runModes={runModes} runUpdatedAt={runUpdatedAt}
     runCardKeys={runCardKeys} initialRunIds={initialIds} runIndicators={runIndicators} />;
 });

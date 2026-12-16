@@ -9,6 +9,7 @@ import {
   roleModelConfig,
   updateRoleModelConfig,
 } from "../../modelConfig";
+import { isTransientReadError } from "../../services/apiClient";
 import { ComposerModels } from "../../services/composerCommands";
 import { piExtensions, type FastMode } from "../../services/piExtensions";
 import { providerAuth } from "../../services/providerAuth";
@@ -63,16 +64,26 @@ function useFastMode(eligible: boolean, {
   useEffect(() => {
     if (!target) return;
     const controller = new AbortController();
-    const resolve = (mode: FastMode | null) => {
-      if (controller.signal.aborted) return;
-      if (mode) fastModeHints.set(target.key, mode);
-      else fastModeHints.delete(target.key);
-      setStatus({ target, mode, revision: fastRevision });
+    let retry: number | undefined;
+    const verify = (attempt = 0) => {
+      void piExtensions.fastStatus(runId, sessionId, draftId, controller.signal).then(({ mode }) => {
+        if (controller.signal.aborted) return;
+        if (mode === null) fastModeHints.delete(target.key);
+        else if (mode === "fast" || mode === "ultra" || mode === "off") fastModeHints.set(target.key, mode);
+        else return;
+        setStatus({ target, mode, revision: fastRevision });
+      }, error => {
+        // A failed read is not a disabled extension. Keep the read-only preview
+        // until this conversation's status can be verified.
+        if (controller.signal.aborted || !isTransientReadError(error) || attempt >= 2) return;
+        retry = window.setTimeout(() => verify(attempt + 1), 250 * 2 ** attempt);
+      });
     };
-    void piExtensions.fastStatus(runId, sessionId, draftId, controller.signal).then(({ mode }) => {
-      resolve(mode === "fast" || mode === "ultra" || mode === "off" ? mode : null);
-    }, () => resolve(null));
-    return () => controller.abort();
+    verify();
+    return () => {
+      controller.abort();
+      window.clearTimeout(retry);
+    };
   }, [target, fastRevision, runId, sessionId, draftId, openedWorking]);
 
   if (!target) return null;

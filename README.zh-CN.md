@@ -116,7 +116,7 @@
   <img src="assets/readme-branches-zh.png" width="500" alt="侧栏「登录与会话」分区中的原对话与编号分支，右键菜单显示创建分支、置顶对话和移至分区。">
 </p>
 
-- **会话级 Fork** — 从任意已完成的回复或侧栏创建独立的 Direct 会话，继承截至分叉点的消息与工具记录。每条对话单独保留文字草稿。
+- **会话级 Fork** — 仅 Direct 模式支持从任意已完成的回复或侧栏创建独立的 Direct 会话，继承截至分叉点的消息与工具记录。每条对话单独保留文字草稿。
 - **工作区级组织** — 批量将对话移入自定义分区，按组折叠、组内拖拽排序、彩色圆点置顶。`⌘G` / `Ctrl+G` 跨对话检索，拖动侧栏边缘即可调整宽度或收起。[分支与分区 →](docs/user-guide.md#branch-and-organize-conversations)
 
 ### 停靠式原生终端与 Pi 斜杠指令（`/`）
@@ -321,7 +321,7 @@ npm run dev
 
 - **桌面端安装包：** 仅需网络与模型服务商认证。
 - **发布包与源码构建：** 需 Node.js 22.19+、Git 与 npm；源码构建另需稳定版 Rust 及本机编译工具（macOS 需 Xcode Command Line Tools；Windows 需 MSVC Build Tools）。
-- **[工作区隔离](docs/user-guide.md#choose-node-workspace-isolation)：** 启用「并行节点独立工作区」时，Compile 启动上限为 15 GB。macOS 使用 Seatbelt，Linux 使用 `bubblewrap` 和非特权 namespace，Windows 按目录隔离工作区，沿用当前用户的文件访问权限。
+- **[工作区隔离](docs/user-guide.md#choose-node-workspace-isolation)：** Compile 启动时不限制项目大小。需要独立工作区时，系统根据快照和工作区所在磁盘的可用空间调整并发数。空间不足时执行会暂停，释放空间后点击「继续」即可重新检查。macOS 使用 Seatbelt，Linux 使用 `bubblewrap` 和非特权 namespace，Windows 按目录隔离工作区，沿用当前用户的文件访问权限。
 - **保持屏幕常亮：** macOS 和 Windows 客户端可在「设置 → 桌面 → 保持屏幕常亮」中开启，避免系统自动休眠导致 Agent 暂停。默认关闭。
 
 </details>

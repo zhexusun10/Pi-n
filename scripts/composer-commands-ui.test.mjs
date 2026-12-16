@@ -716,7 +716,7 @@ test('Fast bolt toggles independently to the left of OpenAI/Codex models without
     assert.equal(icon.width, 12);
     assert.equal(icon.height, 12);
     const offset = (icon.y + icon.height / 2) - (label.y + label.height / 2);
-    assert.ok(Math.abs(offset - 1) < 0.1, `expected 1px optical offset, got ${offset}px`);
+    assert.ok(Math.abs(offset) < 0.1, `expected vertically centered bolt, got ${offset}px offset`);
     await expect(pill).toHaveCSS('padding-left', '10px');
     await toggle.hover();
     await toggle.evaluate(el => el.getAnimations().forEach(animation => animation.finish()));
@@ -781,6 +781,18 @@ test('Fast bolt toggles independently to the left of OpenAI/Codex models without
     await page.getByRole('button', { name: 'Switch run' }).click();
     await checkPreview('run-a', false, 'ultra');
     await expect(toggle).toHaveAccessibleName('Ultra Fast');
+
+    // Returning to B must keep its solid bolt through a failed status read.
+    await page.getByRole('button', { name: 'Switch run' }).click();
+    await expect.poll(() => pendingStatus?.request().postDataJSON().runId).toBe('run-b');
+    const returningBolt = await toggle.elementHandle();
+    const failedStatus = pendingStatus;
+    pendingStatus = undefined;
+    await failedStatus.fulfill({ status: 503, json: { error: 'Temporarily unavailable' } });
+    await checkPreview('run-b', true, 'fast');
+    assert.ok(await returningBolt.evaluate(el => el.isConnected), 'retry never removes the confirmed bolt');
+    await expect(toggle).toHaveAccessibleName('Fast');
+    assert.deepEqual(executions.at(-1), ['run-b', '/fast on']);
     holdStatus = false;
     await page.getByRole('button', { name: 'Disable fixture extension' }).click();
     await expect(toggle).toHaveCount(0);

@@ -15,6 +15,13 @@ pub(super) fn pending(id: &str) -> bool {
     ENDING.lock().is_ok_and(|ending| ending.contains(id))
 }
 
+// A snapshot is only a scheduling hint. Admission still checks the live set.
+// Drop the lock before the queue reads either database.
+pub(super) fn pending_ids() -> Option<String> {
+    let ending = ENDING.lock().ok()?;
+    (!ending.is_empty()).then(|| json!(&*ending).to_string())
+}
+
 pub(super) struct Permit(String);
 
 impl Permit {

@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod checkout;
 mod composition;
 mod equality;
 mod file_scan;
@@ -23,6 +24,7 @@ mod snapshot_recovery;
 
 #[cfg(test)]
 use composition::{metadata_materialized, view_unobservable};
+pub(crate) use checkout::{checkout_savings, prime_checkout, MIN_BYTES as LARGE_FILE_BYTES};
 pub(crate) use composition::{prepare, seal_composed_view};
 #[cfg(all(test, target_os = "macos"))]
 use project_git::copy_git;
@@ -52,6 +54,8 @@ const LEGACY_VIEW_SCHEMA: u32 = 6;
 #[cfg(test)]
 #[path = "workspace_view/scan_bench.rs"]
 mod scan_bench;
+#[cfg(test)]
+mod storage_probe;
 
 #[cfg(all(test, any(windows, target_os = "macos")))]
 mod acl_tests;
@@ -302,6 +306,7 @@ impl FileStatKey {
 
 #[derive(Clone, Debug, Default)]
 struct SourceStatSnapshot {
+    large_files: Vec<String>,
     entries: BTreeMap<String, FileStatKey>,
     git_entries: BTreeMap<String, FileStatKey>,
     repositories: BTreeMap<String, SourceStatSnapshot>,
@@ -551,7 +556,7 @@ fn scan_scoped_with_links_and_stats(
     nested_git: Option<&mut std::collections::BTreeSet<String>>,
     reuse: Option<(&BTreeMap<String, Entry>, &BTreeMap<String, FileStatKey>)>,
     record_cutoff: Option<StatCutoff>,
-    out_stats: Option<&mut BTreeMap<String, FileStatKey>>,
+    out_stats: Option<&mut SourceStatSnapshot>,
 ) -> Result<crate::workspace_links::Topology, String> {
     let mut files = Vec::new();
     let tracked_index = workspace::TrackedPathIndex::new(root, tracked);
@@ -567,10 +572,17 @@ fn scan_scoped_with_links_and_stats(
         nested_git,
         false,
     )?;
-    if let (Some(cutoff), Some(stats)) = (record_cutoff, out_stats) {
+    if let Some(stats) = out_stats {
         for file in &files {
-            if let Some(key) = FileStatKey::cacheable(&file.metadata, cutoff) {
-                stats.insert(file.name.clone(), key);
+            // Collect hints during the existing walk, including on Windows
+            // where stat reuse itself is disabled. Never skip a content scan.
+            if file.metadata.len() >= checkout::MIN_BYTES {
+                stats.large_files.push(file.name.clone());
+            }
+            if let Some(key) =
+                record_cutoff.and_then(|cutoff| FileStatKey::cacheable(&file.metadata, cutoff))
+            {
+                stats.entries.insert(file.name.clone(), key);
             }
         }
     }
@@ -742,7 +754,7 @@ fn walk_scoped(
     )
 }
 
-fn is_git_entry_name(root: &Path, name: &std::ffi::OsStr) -> bool {
+pub(crate) fn is_git_entry_name(root: &Path, name: &std::ffi::OsStr) -> bool {
     if name == ".git" {
         return true;
     }
@@ -1106,7 +1118,7 @@ fn inspect_scoped_with_stats(
         Some(&mut nested_git),
         reuse.map(|(view, saved)| (&view.entries, &saved.entries)),
         record_cutoff,
-        record_cutoff.is_some().then_some(&mut stats.entries),
+        reuse.is_none().then_some(&mut stats),
     )?;
     let mut repositories = BTreeMap::new();
     for relative in nested_git {
@@ -1354,6 +1366,7 @@ fn stage_project_entries_inner(
     // from this capture's fresh byte scan, never a prior execution's cache;
     // stored objects still have their type and size checked below.
     let odb = repository.odb().map_err(|e| e.to_string())?;
+    let mut checkout_bytes = 0u64;
     let mut verified_existing: BTreeMap<git2::Oid, u64> = BTreeMap::new();
     let mut missing_small: BTreeMap<git2::Oid, (String, PathBuf, u64, Vec<(String, PathBuf)>)> =
         BTreeMap::new();
@@ -1378,6 +1391,7 @@ fn stage_project_entries_inner(
                 let len = fs::metadata(&file)
                     .map_err(|e| map_snapshot_io_error(e, name))?
                     .len();
+                checkout_bytes = checkout_bytes.saturating_add(len);
                 if let Some(&expected_size) = verified_existing.get(&oid) {
                     if expected_size != len {
                         return Err(snapshot_changed_error(name, false));
@@ -1440,12 +1454,15 @@ fn stage_project_entries_inner(
                 };
                 (oid, if executable { 0o100755 } else { 0o100644 })
             }
-            Entry::Link { target, .. } => (
-                repository
-                    .blob(target.value.as_bytes())
-                    .map_err(|e| e.to_string())?,
-                0o120000,
-            ),
+            Entry::Link { target, .. } => {
+                checkout_bytes = checkout_bytes.saturating_add(target.value.len() as u64);
+                (
+                    repository
+                        .blob(target.value.as_bytes())
+                        .map_err(|e| e.to_string())?,
+                    0o120000,
+                )
+            }
         };
         index
             .add(&git2::IndexEntry {
@@ -1472,6 +1489,7 @@ fn stage_project_entries_inner(
         .map_err(|e| e.to_string())?;
     let tree_hex = tree.to_string();
     if update_index {
+        workspace::record_checkout_bytes(&tree_hex, checkout_bytes);
         workspace::git(
             path,
             &[
@@ -2100,7 +2118,7 @@ pub(crate) fn seal_prepared_scoped(
         // current view for that head instead of manufacturing a per-entry
         // commit, so every entry of one publication keeps the same code
         // reference (`code_ref == head == workspace HEAD`).
-        capture_node_view(path, source, &head, record, inherited.as_deref(), true)?;
+        capture_node_view(path, source, &head, record, inherited.as_deref(), true, &[])?;
         return Ok(head);
     }
     workspace::git(
@@ -2318,7 +2336,16 @@ pub(crate) fn capture_node_scoped_with_reuse(
     if staged_identity.is_some_and(|identity| identity != record.identity) {
         return Err("Node workspace changed between staging and capture; retry snapshot".into());
     }
-    capture_node_view(path, source, head, record, inherited.as_deref(), true)
+    let large_files = reuse.map_or(&[][..], |input| input.stats.large_files.as_slice());
+    capture_node_view(
+        path,
+        source,
+        head,
+        record,
+        inherited.as_deref(),
+        true,
+        large_files,
+    )
 }
 
 // Keep the existing on-disk tuple readable for retained merges, but never

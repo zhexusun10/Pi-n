@@ -235,7 +235,7 @@ export function stabilizeActivitySummaryIds(
 export function visibleTranscriptRows(
   rows: TranscriptItem[],
   starts = new Map<string, number>(),
-  options?: { collapseCards?: boolean; live?: boolean; canPrepend?: boolean; showNotices?: boolean; animateNotices?: boolean },
+  options?: { collapseCards?: boolean; live?: boolean; pendingReply?: boolean; canPrepend?: boolean; showNotices?: boolean; animateNotices?: boolean },
 ) {
   const showNotices = options?.animateNotices || (options?.showNotices ?? !options?.collapseCards);
   const hidden = (item: TranscriptItem) =>
@@ -243,7 +243,7 @@ export function visibleTranscriptRows(
     (item.type === "text" && item.role === "assistant" &&
       !item.content?.trim() && !item.images?.length && !item.files?.length);
   const first = rows.findIndex(hidden);
-  const visible = first < 0 ? rows : rows.filter(item => !hidden(item));
+  let visible = first < 0 ? rows : rows.filter(item => !hidden(item));
   let visibleStarts = starts;
   if (first >= 0) {
     const indices = Array.from({ length: first + 1 }, (_, index) => index);
@@ -257,6 +257,24 @@ export function visibleTranscriptRows(
   const isError = (item: TranscriptItem) => (item.type === "system" || (item.type === "text" && item.role === "assistant")) &&
     (item.isError || item.status === "error");
   const boundaries = new Set(visibleStarts.values());
+  // A Pi message can finish before /goal rechecks or background Bash wakes the
+  // agent. Compact history may omit those hidden events, so only the end of a
+  // visible turn owns actions. Keep parser checkpoints intact for later renders.
+  // An empty live revision starts just past the last row of the previous one.
+  let atTurnEnd = boundaries.has(visible.length) || !(options?.pendingReply ?? options?.live);
+  for (let index = visible.length - 1; index >= 0; index--) {
+    const item = visible[index];
+    if (!atTurnEnd && (item.reply || item.finalResponseCopy)) {
+      if (visible === rows) visible = rows.slice();
+      visible[index] = { ...item, reply: undefined, finalResponseCopy: undefined };
+    }
+    if (boundaries.has(index) || item.role === "user" || item.type === "divider") {
+      atTurnEnd = true;
+    } else if (item.type === "thinking" || item.type === "tool_call" || (item.type === "text" && !item.rawOutput) || isError(item)) {
+      atTurnEnd = false;
+    }
+  }
+
   const grouped: TranscriptItem[] = [];
   const collapsedRanges: Array<{ start: number; end: number }> = [];
   for (let index = 0; index < visible.length;) {

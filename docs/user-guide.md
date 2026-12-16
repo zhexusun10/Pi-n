@@ -96,7 +96,9 @@ assigning overlapping edits. Each node still has its own conversation.
 
 - Initial Planner commands run in your source project and can change files before approval. Rejecting a plan, stopping it or encountering a failure does **not** roll those writes back.
 - Git snapshots collect project files even when `.gitignore` matches them. Compile snapshots/history stay private and leave your branch and staging area unchanged. Final publication writes files only and creates no commit. Runtime internals and managed environment scopes are excluded; `.gitignore` is not a secret or artifact filter.
-- Bind an actual project directory, not your desktop. Adding a workspace and running Direct mode do not enforce a workspace size limit; when starting a Compile conversation with **Isolate parallel node workspaces** enabled, workspaces over 15 GB are rejected with a warning (you can move large files outside the workspace, choose a deeper subfolder, or turn off **Isolate parallel node workspaces** in Settings). If an already-admitted Compile Run grows beyond 15 GB, it continues normally.
+- Bind an actual project directory, not your desktop. Compile can plan projects of any size, even with strict isolation enabled. Starting a conversation does not scan the project to measure its size.
+- Once a batch needs isolation, Pi^n budgets space on the drives that store the source snapshot and private workspaces. It counts each new snapshot once and estimates each node’s copy from the baseline and any larger unpublished inputs. In-place handoffs do not need a second full copy. The budget includes pending copies across conversations in this backend and leaves 512 MiB of headroom per drive. The final checkout check uses the same 512 MiB margin, not a second one. Both checks include that margin in the space requirement they report. As copies finish, Pi^n checks whether more workers can start without changing your configured limit or switching to shared source.
+- If no new copy fits, the graph pauses and shows the affected path, estimated requirement and available space. Running siblings can finish and waiting nodes keep their place. Free space on that drive and click **Resume** to check again. The budget is an estimate, not an OS-level reservation: other apps, Git metadata, environments and builds can still consume space. If a write itself fails after the check, free space and retry the failed node.
 - Use trusted projects, extensions and tools. Private workspaces are not credential vaults. **Windows has no per-node filesystem sandbox**; macOS/Linux have private-execution access restrictions, but these are not a general malicious-code guarantee.
 
 Start with a disposable project and keep an independent backup of important work.
@@ -104,6 +106,10 @@ Start with a disposable project and keep an independent backup of important work
 ### What a node receives
 
 Each Compile node gets its own task and works with project files. Ordinary dependencies make upstream workspace results available, not the upstream agents’ instructions or conversations. This applies even when nodes share your source directory.
+
+Large project files, including model weights, stay visible in private workspaces. For files of at least 8 MiB, Pi^n tries to share storage blocks through copy-on-write when the file system supports it. Editing a private copy does not change the source or another node’s copy. Without cloning, Pi^n can still preserve holes in highly sparse files and keep unchanged files in recycled workspaces. Dense files on ordinary NTFS need their own storage on first checkout. To use native cloning, keep the project, Pi^n's data directory and the private workspace parent on the same clone-capable volume, such as an appropriate ReFS Dev Drive on Windows. If the cache is unavailable or damaged, Git restores the snapshot bytes.
+
+The scheduler starts with a full-copy estimate. When space is tight, it compares the cost of updating eligible idle workspaces with the cost of creating a new workspace, including tested clone or sparse-file savings. A discount belongs only to the selected slot. Just before checkout, Pi^n checks the space needed for the files Git still has to write. If a cached copy is missing or unusable, the worker requests the difference from the shared budget. If it cannot reserve that space, the graph pauses before Git overwrites the checkout. Click **Resume** after freeing space.
 
 The [default Planner](../backend/resources/prompts/planner.md) keeps routine tasks brief. For harder work it spells out key decisions, suggests a concrete approach and explains how to check the result. For integration or verification, look for how the parts should work together from start to finish and which behavior takes precedence if they conflict.
 
@@ -146,7 +152,7 @@ A successful Planner turn in the source project can also leave background servic
 
 ### Branch and organize conversations
 
-To explore a different solution without changing the original conversation, hover over the lower left of a completed assistant reply and click **Branch**. To branch from the latest completed reply instead, right-click the conversation in the sidebar and choose **Create branch**.
+Only **Direct** conversations support branching. To explore a different solution without changing the original conversation, hover over the lower left of a completed assistant reply and click **Branch**. To branch from the latest completed reply instead, right-click the conversation in the sidebar and choose **Create branch**.
 
 The numbered branch opens as a new **Direct** conversation in the same project directory. It inherits the history up to the selected reply. A divider marks the fork, after which each conversation maintains its own history.
 
@@ -280,6 +286,7 @@ The smallest Hook needs **`on` and either `prompt` or `handler`**. For example, 
 | `name` | Display name. Defaults to the first event pattern. |
 | `project` | Owning project. Defaults to the draft project. An absolute path or a path relative to that project changes where work runs, not where the Hook is stored. |
 | `on` | Event name, filter object, or nonempty array of either. Any matching entry admits the event once. |
+| `reentrant` | Set to `true` to let a Hook receive turn endings from its own chain of wakes, including through other Hooks. Defaults to `false`. Only needed with a turn subscription. |
 | `listen` | One supervised program or an array of programs that produce external events. Not needed for built-in events or an existing sender. |
 | `restartDelayMs` | Optional delay after a listener exits, including a normal exit. Applies to all listeners in this Hook. Requires `listen`. Use an integer from 100 to 86,400,000 milliseconds. The default is 2,000. |
 | `handler` | Local program that can act, filter, save state, choose a destination or write the final message. |
@@ -297,6 +304,14 @@ Patterns are case-sensitive. `*` matches any substring, including dots and empty
 ```
 
 Here either listener, an independent HTTP sender, or a failed project turn can trigger the same handler. `on` filters events; it does not create a timer or watch a file. Use a listener for those tasks. `pi:conversation.turn.ended` marks the end of a project turn, not every tool call or Compile node. Its payload is only `runId` and `status` (`completed`, `failed`, `stopped`). Filter by `runId` to select the **source**, independently of `target`. `completed` is a runtime outcome, not proof of a business result.
+
+Set `"reentrant":true` to receive new turn endings from a chain of wakes that already includes this Hook. `--check-hook` reports the setting. Each turn has its own ID; retries of the same ID still deduplicate.
+
+### Observe a condition without a built-in event
+
+Choose the source that can actually answer the question. For example, to detect a phrase **in the final reply**, a turn-end handler can check the source log up to that turn's byte limit. To react **as new messages are recorded**, a `listen` program can watch the relevant session or read retained records from `events.sqlite` and emit a custom event such as `message.match`. Match it in `on` like any other external event. There is no need for a built-in event for each condition.
+
+See `reference/history.md` for read-only locations. Restrict reads to the intended project, conversation and message role. Decide whether to include existing records, save progress in `PI_N_LOCAL_DATA`, and reuse a stable event ID on replay. A listener can catch up only while the source retains the data. If progress must depend on confirmed delivery, use HTTP receipts rather than assuming a write to stdout succeeded.
 
 ### Run code without calling a model
 
@@ -321,7 +336,7 @@ This handler exits successfully without writing stdout. With no `prompt` it does
 - `handler` runs in the project and receives `{id,type,payload}` as JSON on stdin. Use ordinary code for conditions and actions. For a program that sometimes needs help, **omit the top-level `prompt`** and emit `{"prompt":"the actual task"}` only when needed. This makes an early return with no stdout safe. If you also set a static `prompt`, silence means **send that prompt**, not skip it.
 - `listen` runs in the Hook directory. Keep listeners in the foreground. The backend restarts listeners that exit. The check command reports the first 12 listeners in configuration order under `listenerRuntime`, with zero-based indices and restart counts. For stdout listeners it also reports malformed lines and rejected events. Counters reset when the listener group is replaced, including on resume. Consult **Recent activity** to check individual deliveries.
 - Both accept an absolute or Hook-relative script path, or `{"program":"node","args":["path/to/worker.cjs"]}`. Script paths select an interpreter by extension (Node, Python, sh, Bash, PowerShell) or run an executable directly. Program objects use literal arguments, no implicit shell, and their process working directory. `PI_N_PROJECT` and `PI_N_HOOK_DIR` identify both directories.
-- `reference/events.md` includes the selected conversation's main JSONL path when available. Read, grep or watch this file for content changes. For an actual built-in event, the handler and input commands can read the source Direct or Planner JSONL at `PI_N_SOURCE_LOG`. Read **at most the first `PI_N_SOURCE_LOG_BYTES` bytes** to exclude later appends. Both variables are absent without a source log. A listener watching a specific file should use that file's path, not assume it is the source of every event. To extract a final answer, filter JSONL entries by `type: "message"`, `message.role: "assistant"` and `message.stopReason: "stop"`. Select `text` from `message.content` blocks of type `text`. Avoid loading whole sessions into a prompt.
+- `reference/events.md` includes the selected conversation's main JSONL path when available. Read, grep or watch this file for content changes. For a turn ending, the handler and input commands can read the source Direct or Planner JSONL at `PI_N_SOURCE_LOG`. Read **at most the first `PI_N_SOURCE_LOG_BYTES` bytes** to exclude later appends. Both variables are absent without a source log. A listener watching a specific file should use that file's path, not assume it is the source of every event. To extract a final answer, filter JSONL entries by `type: "message"`, `message.role: "assistant"` and `message.stopReason: "stop"`. Select `text` from `message.content` blocks of type `text`. Avoid loading whole sessions into a prompt.
 
 ### Produce events from an ordinary program
 

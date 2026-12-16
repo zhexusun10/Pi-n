@@ -8,6 +8,7 @@ pub(super) struct Request<'a> {
     pub node: &'a Node,
     pub config: &'a Config,
     pub target: DispatchTarget,
+    pub budget: Option<&'a disk::Budget>,
     pub repository: &'a Path,
     pub parents: Vec<String>,
     pub pipelined: bool,
@@ -124,6 +125,7 @@ impl Runtime {
             Session::Fork(source) => (None, Some(*source)),
         };
         let job = Job {
+            checkout_ticket: None,
             execution,
             batch_workspaces,
             agent_kind: if batch_workspaces {

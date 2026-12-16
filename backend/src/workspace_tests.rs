@@ -48,11 +48,9 @@ fn directory_inspection_rejects_missing_files_without_scanning_size() {
     assert!(workspace::inspect_directory(Some(temp.path()))
         .unwrap()
         .is_some());
-    let error = workspace::validate_admission_with_size_check(temp.path(), |_| {
-        Err("workspace exceeds size limit".into())
-    })
-    .unwrap_err();
-    assert_eq!(error, "workspace exceeds size limit");
+    workspace::validate_binding(temp.path()).unwrap();
+    assert!(workspace::validate_binding(&missing).is_err());
+    assert!(workspace::validate_binding(&file).is_err());
 }
 
 fn slot(temp: &TempDir, name: &str) -> PathBuf {

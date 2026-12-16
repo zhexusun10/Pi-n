@@ -5,79 +5,18 @@ pub(super) fn compile_graph(graph: Graph) -> Result<Plan, Vec<compiler::Diagnost
     compiler::compile(&graph, true)
 }
 
-fn requires_workspace_size_check(config: &Config, route_plan_type: Option<&str>) -> bool {
-    route_plan_type == Some("graph") && config.isolate_parallel_nodes
-}
-
-pub(super) fn should_check_plan_goal_admission_size(
-    revision_run_id: Option<&str>,
-    continuation_initial: bool,
-) -> bool {
-    revision_run_id.is_none() || continuation_initial
-}
-
-pub(super) fn validate_run_admission_with_size_check(
-    repository: &std::path::Path,
-    config: &Config,
-    mode: Option<&str>,
-    check_size: impl FnOnce(&std::path::Path) -> Result<(), String>,
-) -> Result<(), String> {
-    if requires_workspace_size_check(config, mode) {
-        crate::workspace::validate_admission_with_size_check(repository, check_size)
-    } else {
-        crate::workspace::validate_binding(repository)
-    }
-}
-
 pub(super) fn save_graph(
     graph: Graph,
     config: Config,
     run_id: Option<String>,
     service: &Arc<Service>,
 ) -> ApiResult<Snapshot> {
-    save_graph_with_size_check(
-        graph,
-        config,
-        run_id,
-        service,
-        crate::workspace::cached_check_workspace_size,
-    )
-}
-
-pub(super) fn save_graph_with_size_check(
-    graph: Graph,
-    config: Config,
-    run_id: Option<String>,
-    service: &Arc<Service>,
-    check_size: impl FnOnce(&std::path::Path) -> Result<(), String>,
-) -> ApiResult<Snapshot> {
     if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
         return Err(ApiError::conflict("Wait for the current operation to finish"));
     }
-    let enabling_isolation = if let Some(expected) = run_id.as_deref() {
-        let runtime = service.runtime.lock()?;
-        if runtime.state.run_id != expected {
-            return Err(ApiError::conflict("Run changed while editing the graph"));
-        }
-        config.isolate_parallel_nodes
-            && runtime
-                .state
-                .config
-                .as_ref()
-                .is_some_and(|previous| !previous.isolate_parallel_nodes)
-    } else {
-        false
-    };
-    if run_id.is_none() || enabling_isolation {
-        validate_run_admission_with_size_check(
-            std::path::Path::new(&config.repository),
-            &config,
-            Some("graph"),
-            check_size,
-        )?;
-    }
-    if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
-        return Err(ApiError::conflict("Wait for the current operation to finish"));
+    // Draft edits validate their existing binding in Runtime::edit_draft_graph.
+    if run_id.is_none() {
+        crate::workspace::validate_binding(std::path::Path::new(&config.repository))?;
     }
     let mut runtime = service.runtime.lock()?;
     if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {

@@ -115,6 +115,7 @@ fn event_kind_name(kind: &EventKind) -> &'static str {
         EventKind::ConversationRenamed { .. } => "conversation_renamed",
         EventKind::ConversationBranched { .. } => "conversation_branched",
         EventKind::Paused { .. } => "paused",
+        EventKind::WorkspaceDiskPaused { .. } => "workspace_disk_paused",
         EventKind::NodeModelOverrideUpdated { .. } => "node_model_override_updated",
         EventKind::ConversationModelsUpdated { .. } => "conversation_models_updated",
         EventKind::RecoveryQueued { .. } => "recovery_queued",

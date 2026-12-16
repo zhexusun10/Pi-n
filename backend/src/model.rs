@@ -960,6 +960,13 @@ pub enum EventKind {
     Paused {
         paused: bool,
     },
+    /// No worker was started for the deferred copy. Continue re-probes both
+    /// destinations instead of replaying a stale space measurement.
+    WorkspaceDiskPaused {
+        path: String,
+        required_bytes: u64,
+        available_bytes: Option<u64>,
+    },
     NodeModelOverrideUpdated {
         node: String,
         settings: RoleModelConfig,

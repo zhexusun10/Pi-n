@@ -6,6 +6,7 @@ import { runtimeService } from "../src/services/runtime.ts";
 import { ExecutionTranscript, executionTranscriptCache } from "../src/components/ExecutionTranscript.tsx";
 import { VirtualizedTranscript } from "../src/components/VirtualizedTranscript.tsx";
 import { PlannerTranscript } from "../src/components/PlannerTranscript.tsx";
+import { ConversationBranches } from "../src/components/ReplyActions.tsx";
 import { parseTranscriptChunkLines, type ParseTranscriptChunkState } from "../src/services/transcriptParser.ts";
 import { planningTranscriptCache } from "../src/components/PlanningActivity.tsx";
 import { BoundedLruCache, utf8Bytes } from "../src/lib/BoundedLruCache.ts";
@@ -370,6 +371,59 @@ test("reply end times survive replay without changing checkpoint identities", ()
   ].map(entry => JSON.stringify(entry)).join("\n") + "\n");
   assert.deepEqual(items.map(item => item.reply?.completedAt), [52, 70, 80, undefined]);
   assert.ok(items.every(item => item.reply?.checkpoint?.timestamp === 10));
+});
+
+test("/goal reviews and background Bash wakes show reply actions only after the visible turn finishes", () => {
+  const line = (event: unknown) => JSON.stringify(event) + "\n";
+  const answer = (timestamp: number, text: string) => line({ type: "message_end", message: {
+    role: "assistant", timestamp, durationMs: 10, stopReason: "stop", content: [{ type: "text", text }],
+  } });
+  const render = (output: string, settled: boolean, awaitingOutput = false) => renderToStaticMarkup(
+    createElement(ConversationBranches.Provider, { value: { runId: "run", branch: () => {} } },
+      createElement(VirtualizedTranscript, { output, inline: true, showUserTurns: true, settled, awaitingOutput })));
+  const first = answer(1000, "Initial answer");
+  const goal = line({ type: "agent_end" }) + line({ type: "entry_appended", entry: {
+    type: "custom_message", customType: "pi-goal-rail-follow-up", display: false, content: "Hidden review",
+  } }) + line({ type: "agent_start" });
+  const bash = line({ type: "agent_settled" }) + line({ type: "agent_start" }) + line({ type: "message_end",
+    message: { role: "custom", customType: "bash-background-result", display: false, content: "Hidden result" } });
+  assert.doesNotMatch(render(first, false), /reply-actions/);
+  assert.doesNotMatch(render(first, true, true), /reply-actions/);
+  const review = line({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [
+    { type: "thinking", thinking: "Checking" }, { type: "text", text: "Rechecking the work" },
+  ] } });
+  // Stopping during a review must not bring back the earlier footer above it.
+  assert.doesNotMatch(render(first + goal + review, true), /reply-actions/);
+  for (const gap of [goal + review, bash, ""]) { // Compact history omits the hidden events entirely.
+    const output = first + gap + answer(2000, "Verified answer");
+    const html = render(output, true);
+    assert.match(html, /Initial answer.*Verified answer.*reply-actions/s);
+    assert.doesNotMatch(html, /Hidden review|Hidden result/);
+    for (const name of ["reply-actions", "chat-message-copy-btn", "conversation-branch-icon"]) {
+      assert.equal(html.split(name).length - 1, 1, name);
+    }
+    assert.ok(html.includes(new Date(2010).toISOString()));
+  }
+});
+
+test("real user turns and Planner revisions retain independent reply actions during a continuation", () => {
+  const first = assistantEnd("Earlier answer");
+  const next = assistantEnd("Still working");
+  const user = JSON.stringify({ type: "message", id: "next", message: { role: "user", content: "Follow up" } }) + "\n";
+  const source = (planningId: string) => JSON.stringify({ type: "pi_n_planning_source", planningId, startOffset: 0 }) + "\n";
+  for (const output of [first + user + next, source("a") + first + source("b") + next]) {
+    const render = (settled: boolean) => renderToStaticMarkup(createElement(VirtualizedTranscript, {
+      output, inline: true, settled, showUserTurns: true, liveSource: settled ? undefined : "b", cardsCollapsed: true,
+    }));
+    const live = render(false);
+    assert.match(live, /Earlier answer.*reply-actions.*Still working/s);
+    assert.equal(live.split("reply-actions").length - 1, 1);
+    assert.equal(render(true).split("reply-actions").length - 1, 2);
+  }
+  const emptyRevision = source("a") + first + source("b");
+  assert.match(renderToStaticMarkup(createElement(VirtualizedTranscript, {
+    output: emptyRevision, inline: true, settled: false, liveSource: "b",
+  })), /reply-actions/);
 });
 
 test("literal thinking tags stay inside the Markdown table during streaming, replay and copy", () => {

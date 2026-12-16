@@ -204,13 +204,17 @@ test("execution graph plan warnings are localized without diagnostic code prefix
     assert.equal(localizeError(warning, "zh-CN"), w303Zh);
     assert.equal(localizeError(warning, "en"), w303En);
   }
+});
 
-  const sizeLimitError = "工作区体积超过 15GB 限制。请将大型文件（例如数据集、模型权重或构建缓存）移至目录外，或进入更里层的子文件夹建立工作区。\n也可以在设置中关闭「并行节点独立工作区」以解决此问题。";
+test("private checkout space errors identify the destination and required space", () => {
+  const error = "Cannot compose Graph workspace D:\\work: 独立工作区磁盘空间不足：D:\\work。预计需要 20480 MiB，可用 512 MiB。请释放该磁盘的空间后重试。";
   assert.equal(
-    localizeError(sizeLimitError, "en"),
-    "The workspace size exceeds the 15GB limit. Move large files (such as datasets, model weights, or build caches) outside the directory, or select a deeper subfolder as the workspace.\nYou can also disable \"Isolate parallel node workspaces\" in Settings to resolve this."
+    localizeError(error, "en"),
+    "Cannot compose Graph workspace D:\\work: Not enough disk space for the private workspace at D:\\work. Estimated space required: 20480 MiB. Available: 512 MiB. Free up space on this drive and retry."
   );
-  assert.equal(localizeError(sizeLimitError, "zh-CN"), sizeLimitError);
+  assert.equal(localizeError(error, "zh-CN"), error);
+  assert.equal(localizeError("无法查询独立工作区的可用磁盘空间：/tmp/work：denied", "en"),
+    "Cannot check free disk space for the private workspace at /tmp/work: denied");
 });
 
 for (const [systemLanguage, preference] of [["zh-CN", "en"], ["fr-FR", "auto"]]) {

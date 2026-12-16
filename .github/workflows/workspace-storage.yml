@@ -1,0 +1,87 @@
+name: Private workspace storage probe
+
+# Explicit only: some jobs need disposable virtual filesystems. Never run
+# formatting or mounting as part of the application, installer, or PR checks.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  storage:
+    name: Workspace / ${{ matrix.fs }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, fs: APFS }
+          - { os: ubuntu-24.04, fs: XFS }
+          - { os: ubuntu-24.04, fs: Btrfs }
+          - { os: windows-2025, fs: ReFS }
+          - { os: windows-2025, fs: NTFS }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and check fallback and space gates on the host filesystem
+        run: cargo test --locked --manifest-path backend/Cargo.toml --features fixture --lib -- native_copy::tests native_copy::sparse::tests workspace_view::checkout::tests cold_sparse_checkout_charges tight_budget_probes runtime::disk::integration_tests concurrent_top_ups checkout_rechecks_headroom
+      - name: Measure native APFS clones or the standard NTFS fallback
+        if: matrix.fs == 'APFS' || matrix.fs == 'NTFS'
+        shell: bash
+        run: |
+          if [[ $RUNNER_OS == macOS ]]; then export PI_N_REQUIRE_NATIVE_CLONE=1; fi
+          cargo test --locked --manifest-path backend/Cargo.toml --features fixture --lib private_workspace_storage_probe -- --ignored --nocapture --test-threads=1
+      - name: Measure Linux reflinks inside a disposable filesystem image
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          PROBE_FS: ${{ matrix.fs }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y xfsprogs btrfs-progs
+          image=$(mktemp "$RUNNER_TEMP/pi-n-volume.XXXXXX")
+          volume=$(mktemp -d "$RUNNER_TEMP/pi-n-mount.XXXXXX")
+          trap 'if mountpoint -q "$volume"; then sudo umount "$volume"; fi; rm -f "$image"; rmdir "$volume"' EXIT
+          truncate -s 2G "$image"
+          case "$PROBE_FS" in
+            XFS) mkfs.xfs -m reflink=1 "$image" ;;
+            Btrfs) mkfs.btrfs "$image" ;;
+            *) exit 1 ;;
+          esac
+          sudo mount -o loop,nodev,nosuid,noexec "$image" "$volume"
+          sudo chown "$(id -u):$(id -g)" "$volume"
+          export TMPDIR="$volume" PI_N_DATA_DIR="$volume/data"
+          export PI_N_REQUIRE_NATIVE_CLONE=1 PI_N_EXCLUSIVE_CLONE_VOLUME=1
+          cargo test --locked --manifest-path backend/Cargo.toml --features fixture --lib private_workspace_storage_probe -- --ignored --nocapture --test-threads=1
+      - name: Measure ReFS block clones inside a disposable VHDX
+        if: matrix.fs == 'ReFS'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $image = Join-Path $env:RUNNER_TEMP "pi-n-$([guid]::NewGuid()).vhdx"
+          $oldTmp, $oldTemp = $env:TMP, $env:TEMP
+          if (Test-Path -LiteralPath $image) { throw 'Image must be new' }
+          try {
+            # Use only the newly created virtual image. Never pick a disk by
+            # number, drive letter, or enumerating uninitialized disks.
+            @("create vdisk file=`"$image`" maximum=8192 type=expandable", 'attach vdisk', 'exit') | diskpart.exe
+            if ($LASTEXITCODE) { throw 'VHDX creation failed' }
+            $disk = Get-DiskImage -ImagePath $image | Get-Disk
+            if (!$disk -or $disk.Count -ne 1 -or $disk.IsBoot -or $disk.IsSystem -or $disk.Size -ne 8GB -or $disk.PartitionStyle -ne 'RAW') { throw 'Not the expected new virtual disk' }
+            $part = $disk | Initialize-Disk -PartitionStyle GPT -PassThru | New-Partition -UseMaximumSize -AssignDriveLetter
+            $part | Format-Volume -FileSystem ReFS -Confirm:$false | Out-Null
+            $dir = New-Item -Type Directory -Path "$($part.DriveLetter):\probe"
+            $env:TEMP = $env:TMP = $dir.FullName
+            $env:PI_N_DATA_DIR = Join-Path $dir.FullName 'data'
+            $env:PI_N_REQUIRE_NATIVE_CLONE = $env:PI_N_EXCLUSIVE_CLONE_VOLUME = '1'
+            cargo test --locked --manifest-path backend/Cargo.toml --features fixture --lib private_workspace_storage_probe -- --ignored --nocapture --test-threads=1
+            if ($LASTEXITCODE) { throw 'ReFS probe failed' }
+          } finally {
+            $env:TMP, $env:TEMP = $oldTmp, $oldTemp
+            if (Test-Path -LiteralPath $image) {
+              Dismount-DiskImage -ImagePath $image -ErrorAction SilentlyContinue
+              Remove-Item -LiteralPath $image
+            }
+          }

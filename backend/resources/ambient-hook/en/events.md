@@ -6,6 +6,10 @@ Mix sources with `"on":[{"event":"pi:conversation.turn.ended","status":"failed"}
 
 A project turn ends with just runId and status (completed/failed/stopped) in the payload. Filter by the source runId independently of the destination. For an internal event a local program can read the first PI_N_SOURCE_LOG_BYTES bytes of PI_N_SOURCE_LOG. Both are unset without a log. For a final answer, select the last JSONL entry with type=message, message.role=assistant and message.stopReason=stop. Join the text of the type=text blocks in message.content. Filter the data you need without loading an entire session to guess the format.
 
+By default a Hook does not receive another turn ending from its own chain of wakes. For repeated or mutual wakes, set top-level `"reentrant":true` and verify it with `--check-hook`. Each turn gets a new event ID. Retrying the same ID is still deduplicated.
+
+If no built-in event fits, look for a source where the change is observable. A `listen` program can read that source, evaluate the condition and emit a custom event whose type does not start with `pi:`. For conversation content, see `history.md` for read-only records. Scope reads to the project and source conversation first. To resume across restarts, keep progress in `PI_N_LOCAL_DATA` and reuse the same event ID for the same change.
+
 Pi-n supervises long-running listeners in the Hook directory. PI_N_PROJECT points to the project. To receive events from stdout, use `"listen":{"stdout":"scripts/watch.py"}`. Flush one line of JSON per event. Send diagnostics to stderr. No HTTP, tokens or packages needed. Multiple processes can share one script, e.g. `"listen":[{"stdout":{"program":"node","args":["scripts/watch.cjs","a"]}},{"stdout":{"program":"node","args":["scripts/watch.cjs","b"]}}]`.
 
 Listeners restart even after a clean exit. If `listen` defines at least one listener, you can set top-level `restartDelayMs` in `hook.json` to specify how long to wait after exit before restarting. Use an integer from 100 to 86400000 milliseconds. The default is 2000.

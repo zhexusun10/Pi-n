@@ -63,7 +63,7 @@ impl Runtime {
                     && (e.status == "completed" || self.execution_has_session_activity(e))
             });
         let mut interrupted = stopped;
-        let mut host_interrupted = false;
+        let mut preparation_interrupted = false;
         for event in self.state.events.iter().rev() {
             if let EventKind::Failed {
                 execution_id: Some(id),
@@ -73,12 +73,14 @@ impl Runtime {
             {
                 if id == &previous.id {
                     interrupted |= error.kind().interrupted();
-                    host_interrupted |= error.kind() == FailureKind::HostInterrupted;
+                    preparation_interrupted |= matches!(
+                        error.kind(), FailureKind::HostInterrupted | FailureKind::WorkspaceDisk
+                    );
                 }
             }
         }
         let failed_opening = node.human_instruction && previous.status == "failed";
-        let preparation_only = (host_interrupted
+        let preparation_only = (preparation_interrupted
             || self
                 .state
                 .config

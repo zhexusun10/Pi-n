@@ -184,6 +184,9 @@ fn add_trigger_scope(report: &mut Value, definition: &Definition) {
         events.push(event);
     };
     let count = if let Some(plan) = &definition.compact {
+        if matches!(definition.source, Source::Internal {}) {
+            report["reentrant"] = json!(plan.reentrant);
+        }
         for (event, source, filters) in plan.event_scopes().take(CHECK_LIMIT) {
             push(event, source, filters);
         }
@@ -1111,6 +1114,26 @@ mod tests {
         let status: Value =
             serde_json::from_slice(&fs::read(dir.join(STATUS_FILE)).unwrap()).unwrap();
         assert_eq!(status, json!({"status":"finished"}));
+    }
+
+    #[test]
+    fn ambient_check_reports_reentry_without_changing_old_subscription_snapshots() {
+        let mut manifest = json!({"on":["pi:*", "custom"], "prompt":"x"});
+        let snapshot = |manifest: &Value| {
+            let def = compact::parse(&serde_json::to_vec(manifest).unwrap(), None).unwrap();
+            serde_json::to_string(&def).unwrap()
+        };
+        let original = snapshot(&manifest);
+        assert!(!original.contains("reentrant"));
+        for enabled in [false, true] {
+            manifest["reentrant"] = json!(enabled);
+            let encoded = snapshot(&manifest);
+            assert_eq!(encoded == original, !enabled);
+            let restored = serde_json::from_str(&encoded).unwrap();
+            let mut report = json!({});
+            add_trigger_scope(&mut report, &restored);
+            assert_eq!(report["reentrant"], enabled);
+        }
     }
 
     #[test]

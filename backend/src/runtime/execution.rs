@@ -19,10 +19,12 @@ enum DispatchTarget {
 /// reserved by the preceding Started transactions in this batch.
 struct DispatchBatch {
     ready: Vec<Node>,
+    slots: usize,
     dependencies: BTreeMap<String, Vec<String>>,
     undelivered_feedback_turns: BTreeSet<String>,
     resolved_repository: PathBuf,
     target: DispatchTarget,
+    budget: Option<disk::Budget>,
 }
 
 impl Runtime {
@@ -240,7 +242,29 @@ impl Runtime {
             }
         }
         scheduler::prioritize(&self.state, &mut ready, available);
-        ready.truncate(available);
+        // In an existing private batch, an expensive fork can head the queue
+        // while a later node could take over its parent's directory for free.
+        // Keep ordinary alternatives for disk backfill only. Never widen the
+        // mode decision, source recovery or the set of pending turn inputs.
+        let alternatives = if available > 0
+            && ready.len() > available
+            && !self.state.private_batch.is_empty()
+            && self.can_pipeline_private(mode)
+            && self.retained_private_continuation(&ready[0].id).is_none()
+        {
+            ready.drain(available..).filter(|node| {
+                let state = &self.state.nodes[&node.id];
+                state.status == "waiting"
+                    && !state.continuation
+                    && !state.human_instruction
+                    && state.feedback_continuation.is_none()
+                    && state.feedback_workspace.is_none()
+                    && state.edit_execution_id.is_none()
+            }).collect()
+        } else {
+            ready.truncate(available);
+            Vec::new()
+        };
         let undelivered_feedback_turns = match self.prepare_feedback_continuations(&ready) {
             Ok(pending) => pending,
             // The driver owns live completion channels. Do not unwind it over
@@ -248,12 +272,13 @@ impl Runtime {
             Err(_) if self.active() => return Ok(()),
             Err(error) => return Err(error),
         };
+        let mut inline = BatchPreflight::inline();
+        let slot = preflight.unwrap_or(&mut inline);
         let resolved_repository = match resolved_repository {
             Some(repository) => repository,
             None => {
-                let mut inline = BatchPreflight::inline();
-                let slot = preflight.unwrap_or(&mut inline);
-                let Some(repository) = self.prepare_execution_batch(&ready, mode, slot)? else {
+                let Some(repository) = self.prepare_execution_batch(&ready, &alternatives, mode, slot)?
+                else {
                     return Ok(());
                 };
                 // A later node may fail admission after the batch committed.
@@ -272,15 +297,30 @@ impl Runtime {
         } else {
             DispatchTarget::Private
         };
+        // Only budget after selecting the full private cohort. Truncating the
+        // ready group earlier could silently turn a wide batch into shared work.
+        let budget = slot.budget.take();
+        if budget.as_ref().is_some_and(|budget| budget.limited) {
+            // A slot-capped queue is already ranked. Otherwise disk space
+            // introduces contention even though there are enough workers.
+            if alternatives.is_empty() {
+                scheduler::prioritize(&self.state, &mut ready, 1);
+            } else {
+                ready.extend(alternatives);
+            }
+        }
         let batch = DispatchBatch {
             ready,
+            slots: available,
             dependencies,
             undelivered_feedback_turns,
             resolved_repository,
             target,
+            budget,
         };
         self.bind_dispatch_batch(batch, &config, jobs, baselines)?;
-        if mode == DispatchMode::Normal
+        if !self.state.paused
+            && mode == DispatchMode::Normal
             && !publishing
             && pending_sources.is_empty()
             && self.state.pending_feedback.is_empty()
@@ -293,7 +333,7 @@ impl Runtime {
             // the usual delivery checks before retrying from a new batch.
             if !self.state.private_batch.is_empty()
                 && self
-                    .prepare_execution_batch(&[], mode, &mut BatchPreflight::inline())?
+                    .prepare_execution_batch(&[], &[], mode, &mut BatchPreflight::inline())?
                     .is_none()
             {
                 return Ok(());
@@ -314,11 +354,14 @@ impl Runtime {
     ) -> Result<(), String> {
         let DispatchBatch {
             ready,
+            mut slots,
             mut dependencies,
             undelivered_feedback_turns,
             resolved_repository,
             target,
+            mut budget,
         } = batch;
+        let mut deferred: Option<disk::Shortage> = None;
         let batch_workspaces = target != DispatchTarget::Serial;
         let shared_source = target == DispatchTarget::SharedSource;
         let source_direct_run = shared_source
@@ -334,6 +377,9 @@ impl Runtime {
                 || self.latest_source_head().is_empty())
             && self.job_source_is_fresh(&resolved_repository)?;
         for node in ready {
+            if slots == 0 {
+                break;
+            }
             let source_direct_run = source_direct_run
                 || (!batch_workspaces
                     && self.state.nodes[&node.id].continuation
@@ -347,6 +393,7 @@ impl Runtime {
                 pipelined: joining || self.state.private_pipeline.contains(&node.id),
                 config,
                 target,
+                budget: budget.as_ref(),
                 repository: &resolved_repository,
                 parents: dependencies.remove(&node.id).unwrap_or_default(),
                 feedback_undelivered: undelivered_feedback_turns.contains(&node.id),
@@ -362,7 +409,22 @@ impl Runtime {
                     node: node.id,
                     error,
                 })?,
-                Admission::Ready { mut events, job } => {
+                Admission::Ready { mut events, mut job } => {
+                    let permit = if let Some(budget) = &mut budget {
+                        match budget.claim(&job) {
+                            Ok(permit) => permit,
+                            Err(shortage) => {
+                                // A smaller copy or an in-place recovery can
+                                // still fit. Report the least space needed.
+                                if deferred.as_ref().is_none_or(|old| shortage.required < old.required) {
+                                    deferred = Some(shortage);
+                                }
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     if joining {
                         // Reserve delivery in the same transaction as Started,
                         // never for a busy slot or an uncommitted dispatch suffix.
@@ -374,8 +436,18 @@ impl Runtime {
                         );
                     }
                     self.commit_batch(events, baselines.as_deref_mut())?;
+                    if let Some(permit) = permit {
+                        job.checkout_ticket = Some(permit.ticket());
+                        self.disk_permits.insert(job.execution.id.clone(), permit);
+                    }
                     jobs.push(*job);
+                    slots -= 1;
                 }
+            }
+        }
+        if let Some(shortage) = deferred {
+            if jobs.is_empty() && !self.active() {
+                self.emit(shortage.event())?;
             }
         }
         Ok(())
@@ -603,6 +675,10 @@ impl Runtime {
             self.state.nodes[&node.id].feedback_workspace.clone()
         };
         let fresh_path = || self.fresh_workspace_path(&node.id);
+        let idle = || match request.budget {
+            Some(budget) => budget.idle_for(self, &node.id),
+            None => self.idle_workspace_path(),
+        };
         let busy = |path: &Path| self.allocation_workspace_reserved(path, Some(&node.id));
         let shared_terminal = (!feedback_rebase && self.state.nodes[&node.id].shared_workspace)
             .then(|| self.terminal_workspace_for(&node.id))
@@ -680,15 +756,13 @@ impl Runtime {
                 if path.is_dir() {
                     inherit_workspace = self.workspace_has_head(path, &before);
                     terminal.worktree.clone()
-                } else if let Some(idle) = self.idle_workspace_path() {
+                } else if let Some(idle) = idle() {
                     idle.to_string_lossy().into()
                 } else {
                     terminal.worktree.clone()
                 }
             } else {
-                self.idle_workspace_path()
-                    .map(|path| path.to_string_lossy().into())
-                    .unwrap_or_else(fresh_path)
+                idle().map(|path| path.to_string_lossy().into()).unwrap_or_else(fresh_path)
             }
         } else if let Some(previous) = workspace_resume {
             let path = Path::new(&previous.worktree);
@@ -715,24 +789,20 @@ impl Runtime {
                     .is_some()
                 {
                     previous.worktree.clone()
-                } else if let Some(idle) = self.idle_workspace_path() {
+                } else if let Some(idle) = idle() {
                     idle.to_string_lossy().into()
                 } else {
                     previous.worktree.clone()
                 }
             } else {
-                self.idle_workspace_path()
-                    .map(|path| path.to_string_lossy().into())
-                    .unwrap_or_else(fresh_path)
+                idle().map(|path| path.to_string_lossy().into()).unwrap_or_else(fresh_path)
             }
         } else if request.pipelined
             && (parent_names.len() != 1 || !self.private_pipeline_candidate(&node.id, parent_names))
         {
             // Fresh single-input tasks can use the exclusive parent handoff
             // below. Other pipeline tasks compose their parents' sealed commits.
-            self.idle_workspace_path()
-                .map(|path| path.to_string_lossy().into())
-                .unwrap_or_else(fresh_path)
+            idle().map(|path| path.to_string_lossy().into()).unwrap_or_else(fresh_path)
         } else {
             let parent_executions: Vec<_> = parent_names
                 .iter()
@@ -775,8 +845,7 @@ impl Runtime {
                     // allocate each private directory and copy the parent once.
                     fresh_path()
                 } else {
-                    self.idle_workspace_path()
-                        .map(|path| path.to_string_lossy().into())
+                    idle().map(|path| path.to_string_lossy().into())
                         .unwrap_or_else(|| parent.worktree.clone())
                 };
                 let parent_head = self.state.nodes[&parent.node]
@@ -796,9 +865,7 @@ impl Runtime {
                         workspace_lineage.insert(parent.node.clone());
                     }
                 }
-                self.idle_workspace_path()
-                    .map(|path| path.to_string_lossy().into())
-                    .unwrap_or_else(fresh_path)
+                idle().map(|path| path.to_string_lossy().into()).unwrap_or_else(fresh_path)
             }
         };
         let copy_from_workspace = if batch_workspaces && !Path::new(&worktree).is_dir() {
@@ -1551,6 +1618,10 @@ impl Runtime {
                     FailureKind::UserPaused
                 } else if self.state.stop_requested {
                     FailureKind::UserStopped
+                } else if !stale && self.disk_permits.get(&execution.id)
+                    .and_then(disk::Permit::shortage).is_some()
+                {
+                    FailureKind::WorkspaceDisk
                 } else {
                     FailureKind::classify(&error)
                 };

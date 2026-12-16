@@ -798,8 +798,6 @@ fn detect_repository(
     path: Option<String>,
 ) -> Result<Option<crate::workspace::WorkspaceDirectory>, String> {
     // Keep the existing command name for clients; this only inspects a folder.
-    // Workspace size is checked only when starting a Compile conversation with
-    // `isolate_parallel_nodes` enabled.
     crate::workspace::inspect_directory(path.as_deref().map(std::path::Path::new))
 }
 
@@ -909,8 +907,8 @@ fn repository_status(repository: String) -> Result<serde_json::Value, String> {
     let path = std::path::Path::new(&repository);
     let error = crate::workspace::validate_binding(path).err();
     let valid = error.is_none();
-    // Only binding failures are invalid here. Workspace size is deferred to
-    // Compile admission when `isolate_parallel_nodes` is enabled.
+    // Keep sizeLimitExceeded false for legacy clients. Capacity is a property
+    // of a private checkout destination, not of the source binding.
     // Only missing directories may be forgotten automatically.
     let missing = path.is_absolute()
         && path

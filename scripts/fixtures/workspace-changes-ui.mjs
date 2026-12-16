@@ -101,7 +101,8 @@ export function registerWorkspaceChanges(file) {
     page = await context.newPage();
     page.on("pageerror", error => errors.push(String(error)));
     page.setDefaultTimeout(10_000);
-    await page.goto(`${ui.origin}/__changes?mode=${mode}`, { waitUntil });
+    // A cold Vite dependency scan can outlast the interaction timeout.
+    await page.goto(`${ui.origin}/__changes?mode=${mode}`, { waitUntil, timeout: 20_000 });
     await page.locator(".initial-query-scroll.conversation-ready").waitFor();
     return { page, context, errors };
   }

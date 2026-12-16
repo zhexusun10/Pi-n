@@ -135,7 +135,7 @@ impl Lifecycle {
             .events
             .iter()
             .rev()
-            .find(|event| matches!(event.kind, EventKind::Paused { .. }));
+            .find(|event| matches!(event.kind, EventKind::Paused { .. } | EventKind::WorkspaceDiskPaused { .. }));
         if latest.is_some_and(|event| event.sequence == sequence) {
             if let Err(error) = runtime.resume_scheduling() {
                 eprintln!("Cannot resume scheduling after Planner revision: {error}");

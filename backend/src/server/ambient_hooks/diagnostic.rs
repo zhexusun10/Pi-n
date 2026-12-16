@@ -158,6 +158,22 @@ mod tests {
     }
 
     #[test]
+    fn ambient_unknown_signal_points_to_custom_observation_without_echoing_the_request() {
+        let unknown = diagnostic(json!({"on":"pi:DO_NOT_ECHO", "prompt":"x"}));
+        assert_eq!(unknown["code"], "invalid_on");
+        let hint = unknown["hint"].as_str().unwrap();
+        assert!(hint.contains("listen") && hint.contains("history.md"));
+        let filter = diagnostic(json!({"on":{"event":"pi:*", "text":"DO_NOT_ECHO"}, "prompt":"x"}));
+        assert!(filter["hint"].as_str().unwrap().contains("handler"));
+        for body in [
+            json!({"on":"pi:*", "prompt":"x", "reentrant":"true"}),
+            json!({"on":"custom", "prompt":"x", "reentrant":true}),
+        ] {
+            assert_eq!(diagnostic(body)["path"], "$.reentrant");
+        }
+    }
+
+    #[test]
     fn ambient_check_diagnostics_locate_bad_fields_without_returning_values() {
         for (body, path) in [
             (

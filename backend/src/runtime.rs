@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 mod completion;
 mod context;
+mod disk;
 pub(crate) use context::AppContext;
 mod retention;
 mod execution;
@@ -69,6 +70,8 @@ pub struct ManualNodeRequest {
 
 #[derive(Clone)]
 pub struct Job {
+    // Cloning a Job must not extend its reservation past Prepared/Failed.
+    checkout_ticket: Option<disk::Ticket>,
     pub execution: Execution,
     pub agent_kind: engine::AgentKind,
     /// Batch inputs are fully resolved by the scheduler, including an empty
@@ -287,6 +290,8 @@ pub struct Runtime {
     projection: RuntimeProjection,
     run_binding: Option<Box<dyn RunBinding>>,
     deferred_sidecar: Option<crate::file_changes::DeferredSidecar>,
+    // Not durable: after restart no copy is in flight. Recovery probes again.
+    disk_permits: BTreeMap<String, disk::Permit>,
     /// Only the active foreground Planner owns this gate. Never persist an
     /// admission permit or hold it while workers execute or publish files.
     pub(crate) planner_batch_gate: std::sync::Weak<std::sync::RwLock<()>>,
@@ -376,6 +381,7 @@ impl Runtime {
             file_changes_revision: 0,
             run_binding: None,
             deferred_sidecar: None,
+            disk_permits: BTreeMap::new(),
             planner_batch_gate: Default::default(),
             root: app.root.clone(),
             app,
@@ -398,6 +404,9 @@ impl Runtime {
     pub(crate) fn replace_state(&mut self, next: Snapshot) -> Result<(), String> {
         if let Some(binding) = &mut self.run_binding {
             binding.rebind_after(&self.root, &next.run_id, &|| Ok(()))?;
+        }
+        if next.run_id != self.state.run_id {
+            self.disk_permits.clear();
         }
         self.projection.state = next;
         Ok(())
@@ -677,6 +686,17 @@ impl Runtime {
                 }
             }
         }
+        // A late checkout denial and its scheduling barrier must replay
+        // together. Do not replace a user pause or a publication lifecycle.
+        if let EventKind::Failed { execution_id: Some(id), error, .. } = &kind {
+            if error.kind() == FailureKind::WorkspaceDisk && !self.state.paused
+                && !matches!(self.state.phase.as_str(), "publishing" | "merging" | "publication_failed")
+            {
+                if let Some(shortage) = self.disk_permits.get(id).and_then(disk::Permit::shortage) {
+                    return self.append_committed(vec![kind, shortage.event()], None);
+                }
+            }
+        }
         self.append_committed(vec![kind], None)
     }
 
@@ -777,6 +797,25 @@ impl Runtime {
         )?;
         if has_non_output {
             let events = &self.projection.state.events[prior..];
+            if !self.disk_permits.is_empty() {
+                for event in events {
+                    match &event.kind {
+                        EventKind::SourceSnapshotted { .. } => {
+                            // Free-space probes now see the committed snapshot.
+                            // Do not count it again until every checkout finishes.
+                            for permit in self.disk_permits.values_mut() {
+                                permit.source_recorded();
+                            }
+                        }
+                        EventKind::Prepared { execution_id, .. }
+                        | EventKind::Finished { execution_id, .. }
+                        | EventKind::Failed { execution_id: Some(execution_id), .. } => {
+                            self.disk_permits.remove(execution_id);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             if trace_enabled() {
                 for event in events {
                     self.state.trace_delivery(event);

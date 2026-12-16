@@ -470,6 +470,7 @@ impl Runtime {
     pub(super) fn prepare_execution_batch(
         &mut self,
         ready: &[Node],
+        alternatives: &[Node],
         mode: DispatchMode,
         preflight: &mut BatchPreflight,
     ) -> Result<Option<PathBuf>, String> {
@@ -581,16 +582,6 @@ impl Runtime {
                     }
                 }
             }
-            let Some(mut events) = self.private_environment_events(&repository, mode, false, preflight)?
-            else {
-                return Ok(None);
-            };
-            let nodes: Vec<_> = ready.iter().map(|node| node.id.clone()).collect();
-            if self.state.private_batch.is_empty() {
-                events.push(EventKind::PrivateBatchSelected {
-                    nodes: self.private_batch_scope(&nodes),
-                });
-            }
             let recovered_source = self.shared_source_workspace()
                 && self
                     .state
@@ -604,6 +595,22 @@ impl Runtime {
                         _ => None,
                     })
                     .unwrap_or(false);
+            // Restarting after a source prerequisite resets the source head
+            // below, so budget a new snapshot, not the old pinned baseline.
+            let Some(mut events) = self.private_environment_events(
+                &repository, mode, recovered_source, ready, alternatives, preflight,
+            )? else {
+                return Ok(None);
+            };
+            let mut nodes: Vec<_> = ready.iter().map(|node| node.id.clone()).collect();
+            if preflight.budget.as_ref().is_some_and(|budget| budget.limited) {
+                nodes.extend(alternatives.iter().map(|node| node.id.clone()));
+            }
+            if self.state.private_batch.is_empty() {
+                events.push(EventKind::PrivateBatchSelected {
+                    nodes: self.private_batch_scope(&nodes),
+                });
+            }
             events.push(EventKind::ExecutionBatchStarted {
                 nodes,
                 isolated: true,
@@ -691,7 +698,7 @@ impl Runtime {
         let isolated = self.starts_private_batch(ready.len());
         let nodes: Vec<_> = ready.iter().map(|node| node.id.clone()).collect();
         let mut events = if isolated {
-            let Some(mut prepared) = self.private_environment_events(&repository, mode, true, preflight)?
+            let Some(mut prepared) = self.private_environment_events(&repository, mode, true, ready, &[], preflight)?
             else {
                 return Ok(None);
             };
