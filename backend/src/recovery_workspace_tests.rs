@@ -1027,6 +1027,9 @@ fn interrupted_followup_before_session_fork_recovers_after_restart() {
     // Record the distinct terminal slot in Started, just as dispatch does;
     // changing only the Job would leave durable physical ownership elsewhere.
     let mut second = first.clone();
+    // This synthetic Started event did not reserve a checkout. Use the normal
+    // unreserved space check instead of inheriting the finished job's ticket.
+    second.checkout_ticket = None;
     second.execution.id = Uuid::new_v4().to_string();
     second.execution.session_id = Uuid::new_v4().to_string();
     second.execution.node = "second".into();

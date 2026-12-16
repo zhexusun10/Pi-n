@@ -1,5 +1,15 @@
 use super::*;
 
+// Simulate the worker recording the batch source before reporting completion.
+// Refills can then use that snapshot while sibling workers are still active.
+fn dispatch_with_source(runtime: &mut Runtime) -> Vec<Job> {
+    let mut jobs = runtime.jobs().unwrap();
+    if let Some(job) = jobs.first_mut() {
+        attach(runtime, job);
+    }
+    jobs
+}
+
 #[test]
 fn node_workers_respect_per_run_limit_and_keep_scheduling_as_slots_open() {
     let graph = Graph {
@@ -27,7 +37,7 @@ fn node_workers_respect_per_run_limit_and_keep_scheduling_as_slots_open() {
         config.max_parallel = max_parallel;
         runtime.edit_draft_graph(graph.clone(), config).unwrap();
         runtime.approve().unwrap();
-        let mut jobs = runtime.jobs().unwrap();
+        let mut jobs = dispatch_with_source(&mut runtime);
         assert_eq!(jobs.len(), limit, "max_parallel={max_parallel}");
         assert!(runtime.jobs().unwrap().is_empty());
         let first = jobs.remove(0);
@@ -74,7 +84,7 @@ fn feedback_scope_does_not_block_a_shared_ancestors_other_branch() {
     };
     let (_temp, _source, mut runtime) = setup(true, graph);
     runtime.approve().unwrap();
-    let root = runtime.jobs().unwrap().remove(0);
+    let root = dispatch_with_source(&mut runtime).remove(0);
     runtime
         .finish(
             &root.execution,
@@ -145,7 +155,7 @@ fn pending_feedback_blocks_review_consumers_but_not_independent_work() {
     config.max_parallel = 4;
     runtime.edit_draft_graph(graph, config).unwrap();
     runtime.approve().unwrap();
-    let first = runtime.jobs().unwrap();
+    let first = dispatch_with_source(&mut runtime);
     let owner = first
         .iter()
         .find(|job| job.execution.node == "owner")
@@ -235,7 +245,7 @@ fn resolved_feedback_allows_ready_descendants_while_sibling_runs() {
     runtime.edit_draft_graph(graph, config).unwrap();
     runtime.approve().unwrap();
     for name in ["04", "06", "08", "09"] {
-        let jobs = runtime.jobs().unwrap();
+        let jobs = dispatch_with_source(&mut runtime);
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].execution.node, name);
         let output = if jobs[0].feedback_source {
@@ -334,7 +344,7 @@ fn queued_feedback_keeps_scope_blocked_until_related_workers_drain() {
         config.max_parallel = 4;
         runtime.edit_draft_graph(graph, config).unwrap();
         runtime.approve().unwrap();
-        let roots = runtime.jobs().unwrap();
+        let roots = dispatch_with_source(&mut runtime);
         let owner = roots
             .iter()
             .find(|job| job.execution.node == "owner")
@@ -440,7 +450,7 @@ fn resolved_feedback_barrier_reactivates_when_review_is_rerun() {
     };
     let (_temp, _source, mut runtime) = setup(true, graph);
     runtime.approve().unwrap();
-    let owner = runtime.jobs().unwrap().remove(0);
+    let owner = dispatch_with_source(&mut runtime).remove(0);
     runtime
         .finish(
             &owner.execution,
@@ -534,7 +544,7 @@ fn accepted_verdict_resolves_and_dispatches_descendants_while_unrelated_sibling_
     config.max_parallel = 4;
     runtime.edit_draft_graph(graph, config).unwrap();
     runtime.approve().unwrap();
-    let owner = runtime.jobs().unwrap().remove(0);
+    let owner = dispatch_with_source(&mut runtime).remove(0);
     runtime
         .finish(
             &owner.execution,
