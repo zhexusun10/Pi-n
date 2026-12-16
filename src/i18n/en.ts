@@ -688,6 +688,7 @@ export const en: Record<string, string> = {
   "查看第 {0} 张图片": "View image {0}",
   "移除图片": "Remove image",
   "移除文件": "Remove file",
+  "输入框工具": "Composer tools",
   "添加文本、代码或图片附件": "Attach text, code, or an image",
   "执行规划模式": "Execution planning mode",
   "Compile模式设置": "Compile mode settings",

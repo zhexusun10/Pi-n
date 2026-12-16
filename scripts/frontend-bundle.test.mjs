@@ -359,7 +359,8 @@ test("terminal layout and hidden input styles survive a failed lazy stylesheet a
     // failed CSS preload even if a subsequent dynamic JS import succeeds.
     await page.route("**/*.css", route => route.fulfill({ status: 503, body: "unavailable" }));
     const dock = page.locator(".workspace-terminal-dock");
-    await page.getByTestId("composer-terminal-toggle").click();
+    await page.getByTestId("composer-tools").click();
+    await page.getByTestId("composer-terminal-action").click();
     await assertTerminalStyles(dock);
     await page.locator("button.project-workspace-item", { hasText: "Other" }).click();
     await dock.waitFor({ state: "hidden" });
@@ -400,7 +401,8 @@ async function verifyTerminalRetry(name) {
     const composer = page.locator(".landing-screen textarea");
     await composer.fill("Keep this draft");
     const killedFirst = page.waitForRequest(req => req.url().endsWith("/api/terminal_kill"), { timeout: 5000 });
-    await page.getByTestId("composer-terminal-toggle").click();
+    await page.getByTestId("composer-tools").click();
+    await page.getByTestId("composer-terminal-action").click();
     await killedFirst;
     const error = page.getByRole("alert").filter({ hasText: "Could not load the terminal" });
     await error.waitFor({ timeout: 5000 });

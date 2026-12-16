@@ -133,6 +133,7 @@
   --user-bubble-shadow: none;
   --user-bubble-edit-border: var(--brand-default);
   --user-bubble-edit-shadow: 0 0 0 var(--border-width) var(--brand-default), 0 4px 12px rgb(var(--shadow-rgb) / 0.08);
+  --composer-hover-bg: #F0F0F0;
   --composer-accent: var(--brand-default);
   --composer-accent-hover: var(--brand-hover);
   --composer-accent-subtle: var(--brand-subtle);

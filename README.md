@@ -250,7 +250,7 @@ Connect any event you can listen for, inside or outside Pi, to any action Pi or 
 
 **Listening and filtering require zero model calls.** The Pi<sup>n</sup> backend supervises listener processes and deduplicates events by ID. Scripts can handle the entire event locally or route a filtered message to a Direct or Compile session.
 
-Use `/ambienthook <rule>` to describe **the event source, trigger condition, and action**, or choose a target session with the **Ambient Hook** icon in the composer.
+Use `/ambienthook <rule>` to describe **the event source, trigger condition, and action**, or choose a target session from **+ → Ambient Hook** in the composer.
 
 <p align="center">
   <img src="assets/readme-ambient-hook.png" width="650" alt="Ambient Hook with Follow description selected. A local oasdiff check logs compatible OpenAPI changes without calling a model. Only breaking changes start a Compile to update the frontend and SDK in parallel and run contract tests.">

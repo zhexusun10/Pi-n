@@ -204,7 +204,7 @@ function AnimatedAction(props: HTMLMotionProps<"button">) {
   return (
     <motion.button {...props} inert={!present}
       initial={{ "--action-presence": 0 }} animate={{ "--action-presence": 1 }}
-      exit={{ "--action-presence": 0 }} transition={settingsTransition} />
+      exit={{ "--action-presence": 0 }} transition={props.transition ?? settingsTransition} />
   );
 }
 

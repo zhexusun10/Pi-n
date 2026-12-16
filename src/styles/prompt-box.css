@@ -239,15 +239,11 @@
   position: relative;
 }
 
-/* Leave each target at its native size (including Ambient Hook's hover
-   expansion) and reclaim its space and gap as the icon fades away. */
+/* Reclaim the button width and gap as the icon fades away. */
 .prompt-box-left-actions .prompt-box-icon-btn {
   margin-right: calc((var(--action-presence, 1) - 1) * (var(--prompt-icon-btn-size) + var(--action-gap)));
   opacity: var(--action-presence, 1);
   scale: calc(0.65 + 0.35 * var(--action-presence, 1));
-}
-
-.prompt-box-left-actions .prompt-box-icon-btn:not(.ambient-hook-trigger) {
   transition-property: background-color, color;
 }
 
@@ -276,7 +272,7 @@
 }
 
 .prompt-box-icon-btn:hover:not(:disabled) {
-  background: rgba(15, 23, 42, 0.06);
+  background: var(--composer-hover-bg);
   color: var(--text-primary);
   /* The global hover filter re-rasterizes these round targets and nudges their
      icons; the painted surface already gives the pointer feedback. */
@@ -289,7 +285,7 @@
 }
 
 .prompt-box-terminal-btn.is-active {
-  background: var(--bg-surface-hover);
+  background: var(--bg-surface);
   color: var(--text-primary);
 }
 
@@ -585,7 +581,7 @@
   transform-origin: right center;
   display: inline-flex;
   align-items: stretch;
-  background: rgba(15, 23, 42, 0.05);
+  background: var(--bg-surface);
   border: var(--border-width) solid var(--border-default, #E7E7E7);
   border-radius: 9999px;
   padding: 2.5px 3px;
@@ -627,8 +623,7 @@
   font-size: 12px;
   font-family: inherit;
   font-weight: var(--font-weight-medium);
-  color: #000000;
-  /* 未选中时字为黑色而不是灰色 */
+  color: var(--text-primary);
   padding: 0 10px;
   border-radius: 9999px;
   cursor: pointer;
@@ -661,12 +656,10 @@
 .prompt-box-container.compact .prompt-box-mode-btn {
   font-size: 12px;
   padding: 0 8px;
-  color: #000000;
 }
 
 .prompt-box-mode-btn:not(.active):hover {
-  color: var(--text-primary);
-  background: rgba(15, 23, 42, 0.06);
+  background: var(--composer-hover-bg);
   filter: none;
 }
 
@@ -862,4 +855,69 @@
 :root.window-inactive .thinking-streaming-cursor,
 :root.window-inactive .working-indicator-dot {
   animation-play-state: paused !important;
+}
+
+.composer-tools-pill {
+  --tool-size: 32px;
+  position: relative;
+  width: var(--tool-size);
+  height: var(--tool-size);
+  border-radius: 999px;
+  flex: none;
+}
+.compact .composer-tools-pill { --tool-size: 26px; }
+.composer-tools-pill[data-expanded] {
+  width: calc(var(--tool-count) * var(--tool-size) + 4px);
+  background: var(--bg-surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 2px 8px rgb(0 0 0 / 6%);
+}
+.composer-tools-pill .composer-tools-trigger {
+  position: absolute;
+  inset: 0;
+  color: var(--text-primary);
+}
+.composer-tools-pill[data-expanded] .composer-tools-trigger { opacity: 0; scale: 0.72; pointer-events: none; }
+.prompt-box-left-actions[data-terminal-pinned] .composer-tools-pill { width: calc(2 * var(--tool-size) + var(--action-gap)); }
+.composer-tool-items { position: absolute; inset: 0; pointer-events: none; }
+.composer-tool-items button {
+  width: var(--tool-size); height: var(--tool-size);
+  position: absolute; left: calc(2px + var(--tool-index) * var(--tool-size)); top: 0; pointer-events: auto;
+  display: grid; place-items: center; border: 0; padding: 0;
+  background: transparent; color: var(--text-secondary); border-radius: 50%; cursor: pointer;
+}
+.composer-tool-items button[data-pinned] { left: calc(var(--tool-size) + var(--action-gap)); }
+.composer-tool-items button[inert] {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-8px) scale(.84);
+}
+.composer-tool-items button:is(:hover, :focus-visible):enabled { background: rgb(0 0 0 / 4%); color: var(--text-primary); }
+.composer-tool-items button:disabled:not([inert]) { opacity: 0.4; cursor: default; }
+.composer-tool-tip {
+  position: absolute; z-index: 3; left: 50%; bottom: calc(100% + 5px);
+  transform: translateX(-50%); padding: 2px 6px; border-radius: 6px;
+  background: var(--bg-surface); color: var(--text-secondary);
+  font-family: system-ui, sans-serif; font-size: 12px; font-weight: 400;
+  line-height: 1.4; white-space: nowrap; pointer-events: none; opacity: 0;
+}
+@media (hover: hover) {
+  .composer-tool-items button:hover .composer-tool-tip { opacity: 1; }
+}
+.composer-tool-items button:focus-visible .composer-tool-tip { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .composer-tools-pill { transition: width 200ms cubic-bezier(.22,1,.36,1), background-color 160ms, box-shadow 160ms; }
+  .composer-tools-pill .composer-tools-trigger { transition: opacity 110ms, scale 160ms; }
+  .composer-tool-items button {
+    --reveal-delay: calc(var(--tool-index) * 24ms);
+    transition: left 200ms cubic-bezier(.22,1,.36,1), background-color 160ms,
+      opacity 140ms ease-out var(--reveal-delay),
+      transform 180ms cubic-bezier(.22,1,.36,1) var(--reveal-delay);
+  }
+  /* Show items immediately for keyboard focus. Only delay hiding on exit. */
+  .composer-tool-items button[inert] {
+    transition: opacity 100ms, transform 100ms, visibility 0s 100ms;
+  }
+  .composer-tool-tip { transition: opacity 100ms; }
+  .composer-tool-items button:hover .composer-tool-tip { transition-delay: 260ms; }
 }

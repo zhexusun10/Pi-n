@@ -57,7 +57,7 @@
 
 .prompt-box-model-trigger:hover:not(:disabled),
 .prompt-box-model-trigger[aria-expanded="true"]:not(:disabled) {
-  background: rgba(15, 23, 42, 0.06);
+  background: var(--composer-hover-bg);
   color: var(--text-primary);
   filter: none;
 }
@@ -291,7 +291,7 @@
 .composer-model-item:hover:not(:disabled),
 .composer-model-item[data-submenu-open="true"]:not(:disabled),
 .composer-thinking-item:hover:not(:disabled) {
-  background: var(--bg-surface-hover, #f0f0f2);
+  background: var(--composer-hover-bg);
   filter: none;
 }
 
@@ -381,7 +381,7 @@
 }
 
 .composer-model-empty-action:hover {
-  background: var(--bg-surface-hover);
+  background: var(--composer-hover-bg);
   filter: none;
 }
 

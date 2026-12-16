@@ -7,6 +7,11 @@ let server;
 let browser;
 let origin;
 
+async function openComposerTerminal(page) {
+  await page.getByTestId("composer-tools").click();
+  await page.getByTestId("composer-terminal-action").click();
+}
+
 const repoA = "/mock/workspace-alpha";
 const repoB = "/mock/workspace-beta";
 
@@ -363,7 +368,7 @@ const readTerminalLines = (page) =>
   });
 
 test("browser terminal icon stays centered while the dock loads on first click", async () => {
-  const { context, page } = await setupDesktopPage({ tauriMode: false });
+  const { context, page } = await setupDesktopPage({ tauriMode: false, reducedMotion: "no-preference" });
   const dock = Promise.withResolvers();
   try {
     await page.route("**/WorkspaceTerminalHost.tsx*", async route => {
@@ -375,10 +380,34 @@ test("browser terminal icon stays centered while the dock loads on first click",
       const icon = button.querySelector("svg").getBoundingClientRect();
       return icon.x - button.getBoundingClientRect().x;
     });
-    const before = await iconOffset();
-    await toggle.click();
+    assert.equal(await toggle.count(), 0);
+    await page.getByTestId("composer-tools").click();
+    const action = page.getByTestId("composer-terminal-action");
+    const frames = await action.evaluate(async button => {
+      await Promise.all(button.getAnimations().map(animation => animation.finished));
+      const svg = button.querySelector("svg");
+      const tools = button.closest(".prompt-box-left-actions");
+      const sample = () => {
+        const rect = svg.getBoundingClientRect();
+        return { width: rect.width, height: rect.height, x: rect.x - tools.getBoundingClientRect().x,
+          same: tools.querySelector('[data-terminal] svg') === svg, opacity: getComputedStyle(button).opacity };
+      };
+      const samples = [sample()];
+      button.click();
+      const started = performance.now();
+      do {
+        await new Promise(requestAnimationFrame);
+        samples.push(sample());
+      } while (performance.now() - started < 260);
+      return samples;
+    });
+    assert.ok(frames.every(f => f.same && f.width === 18 && f.height === 18 && f.opacity === "1"));
+    const travel = frames.at(-1).x - frames[0].x;
+    assert.ok(Math.abs(travel - 4) < 0.1, `expected 4px of travel, got ${travel}`);
+    for (let i = 1; i < frames.length; i++) assert.ok(frames[i].x >= frames[i - 1].x - 0.1);
+
     await toggle.locator(".prompt-box-terminal-dot").waitFor({ state: "attached" });
-    assert.equal(await iconOffset(), before);
+    const before = await iconOffset();
     dock.resolve();
     await waitForTerminalText(page, "welcome:");
     assert.equal(await iconOffset(), before);
@@ -392,7 +421,7 @@ test("browser terminal uses HTTP for creation, output, input, resize and close",
   const { context, page, pageErrors, webCalls } = await setupDesktopPage({ tauriMode: false });
   try {
     await page.locator(".prompt-box-left-actions").waitFor();
-    await page.locator('[data-testid="composer-terminal-toggle"]').click();
+    await openComposerTerminal(page);
     await waitForTerminalText(page, "welcome:");
     assert.equal(webCalls.find(c => c.command === "terminal_create").body.workspacePath, repoA);
     const maximize = page.getByRole("button", { name: "Maximize terminal", exact: true });
@@ -403,7 +432,7 @@ test("browser terminal uses HTTP for creation, output, input, resize and close",
     assert.ok(webCalls.some(c => c.command === "terminal_write" && c.body.data.includes('p')));
     assert.ok(webCalls.some(c => c.command === "terminal_resize" && c.body.cols > 0 && c.body.rows > 0));
     await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
-    await page.waitForTimeout(100);
+    await page.getByTestId("composer-terminal-toggle").waitFor({ state: "detached" });
     assert.ok(webCalls.some(c => c.command === "terminal_kill" && c.body.sessionId === "web-pty-1"));
     assert.deepEqual(pageErrors, []);
   } finally {
@@ -426,7 +455,7 @@ for (const { mode, platform, tauriMode, modifier } of [
         ? window.__terminalTest.calls.filter(c => c.cmd === "open_external_url").map(c => c.args.url)
         : window.__terminalOpenedUrls, tauriMode);
 
-      await page.getByTestId("composer-terminal-toggle").click();
+      await openComposerTerminal(page);
       await waitForTerminalText(page, "welcome:");
       const url = "http://127.0.0.1:1420/";
       const data = Buffer.from(`\r\n${url}\r\n$ `).toString("base64");
@@ -467,7 +496,7 @@ for (const { mode, platform, tauriMode, modifier } of [
 test("desktop terminal recovers when registering an exit listener fails", { timeout: 15_000 }, async () => {
   const { context, page, pageErrors } = await setupDesktopPage({ platform: "windows", failExitListener: true });
   try {
-    await page.getByTestId("composer-terminal-toggle").click();
+    await openComposerTerminal(page);
     await visiblePanes(page).getByRole("alert").waitFor({ timeout: 3_000 });
     await page.waitForFunction(() => window.__terminalTest.listenerCount("pi-n://terminal-output") === 0);
     assert.equal(await page.evaluate(() => window.__terminalTest.calls.length), 0);
@@ -481,7 +510,7 @@ test("desktop terminal recovers when registering an exit listener fails", { time
 test("startup output and exit arriving before create reply remain visible", async () => {
   const { context, page, pageErrors } = await setupDesktopPage({ earlyExit: true });
   try {
-    await page.locator('[data-testid="composer-terminal-toggle"]').click();
+    await openComposerTerminal(page);
     await page.locator('.workspace-terminal-status-pill.is-exited').waitFor();
     await waitForTerminalText(page, "FAST_STARTUP_ERROR");
     assert.equal(await page.locator('.workspace-terminal-restart-btn').count(), 1);
@@ -492,7 +521,7 @@ test("startup output and exit arriving before create reply remain visible", asyn
 test("browser terminal resumes at its cursor after a failed read and drains final UTF-8 output", async () => {
   const { context, page, webSessions, webCalls } = await setupDesktopPage({ tauriMode: false });
   try {
-    await page.locator('[data-testid="composer-terminal-toggle"]').click();
+    await openComposerTerminal(page);
     await waitForTerminalText(page, "welcome:");
     const session = webSessions.get("web-pty-1");
     session.failures = 1;
@@ -511,7 +540,7 @@ test("browser terminal resumes at its cursor after a failed read and drains fina
 test("closing a terminal while create is pending kills the late session", async () => {
   const { context, page } = await setupDesktopPage({ createDelay: 150, reducedMotion: "no-preference" });
   try {
-    await page.locator('[data-testid="composer-terminal-toggle"]').click();
+    await openComposerTerminal(page);
     await page.waitForFunction(() => window.__terminalTest.calls.some(c => c.cmd === "terminal_create"));
     await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
     await page.waitForFunction(() => window.__terminalTest.calls.some(c => c.cmd === "terminal_kill" && c.args.sessionId === "pty-1"));
@@ -525,7 +554,7 @@ const visiblePanes = page => page.getByTestId("workspace-terminal-dock").locator
 test("one failed xterm mount only releases that tab and the other shell stays usable", { timeout: 20_000 }, async () => {
   const { context, page, pageErrors } = await setupDesktopPage();
   try {
-    await page.getByTestId("composer-terminal-toggle").click();
+    await openComposerTerminal(page);
     await waitForTerminalText(page, "welcome:");
     // Fail only the next term.open(host), after the first terminal is working.
     await page.evaluate(() => {
@@ -557,7 +586,7 @@ test("one failed xterm mount only releases that tab and the other shell stays us
 test("terminal sidebar opens optimistically and isolates cancelled, failed and retried starts", async () => {
   const { context, page, pageErrors } = await setupDesktopPage();
   try {
-    await page.getByTestId("composer-terminal-toggle").click();
+    await openComposerTerminal(page);
     await waitForTerminalText(page, "welcome:");
     await page.getByRole("button", { name: "Maximize terminal" }).click();
     await page.evaluate(() => { window.__terminalTest.holdStarts = true; });
@@ -610,7 +639,7 @@ test("browser terminal sidebar retains separate output and selection across mini
   const { context, page, webSessions, webCalls, pageErrors } = await setupDesktopPage({ tauriMode: false });
   try {
     const toggle = page.getByTestId("composer-terminal-toggle");
-    await toggle.click();
+    await openComposerTerminal(page);
     await waitForTerminalText(page, "welcome:");
     await page.getByRole("button", { name: "New terminal" }).click();
     const panel = visiblePanes(page);
@@ -624,7 +653,7 @@ test("browser terminal sidebar retains separate output and selection across mini
     assert.equal(await sessionSidebar(page).getByRole("button", { name: "bash", exact: true }).nth(1).getAttribute("aria-pressed"), "true");
     await page.locator("button.project-workspace-item", { hasText: "workspace-beta" }).click();
     await sessionSidebar(page).waitFor({ state: "hidden" });
-    await toggle.click();
+    await openComposerTerminal(page);
     await panel.getByText(/welcome:/).first().waitFor();
     assert.equal(await sessionSidebar(page).count(), 0);
     await page.locator("button.project-workspace-item", { hasText: "workspace-alpha" }).click();
@@ -644,7 +673,7 @@ test("browser terminal sidebar retains separate output and selection across mini
 test("terminal sidebar divider resizes live down to selectable session icons", async () => {
   const { context, page, pageErrors } = await setupDesktopPage();
   try {
-    await page.getByTestId("composer-terminal-toggle").click();
+    await openComposerTerminal(page);
     await waitForTerminalText(page, "welcome:");
     const divider = page.getByRole("separator", { name: "Resize terminal sidebar" });
     assert.equal(await divider.count(), 0);
@@ -698,7 +727,7 @@ test("terminal sidebar divider resizes live down to selectable session icons", a
 test("terminal sidebar splits the targeted shell side by side and deletes only the targeted pane", async () => {
   const { context, page, pageErrors } = await setupDesktopPage();
   try {
-    await page.getByTestId("composer-terminal-toggle").click();
+    await openComposerTerminal(page);
     await waitForTerminalText(page, "welcome:");
     const add = page.getByRole("button", { name: "New terminal" });
     const title = await page.locator(".workspace-terminal-title-group").boundingBox();
@@ -741,7 +770,7 @@ test("terminal sidebar splits the targeted shell side by side and deletes only t
 test("Windows startup cursor query arriving before create reply gets an xterm response", async () => {
   const { context, page } = await setupDesktopPage({ platform: "windows", earlyCursorQuery: true });
   try {
-    await page.locator('[data-testid="composer-terminal-toggle"]').click();
+    await openComposerTerminal(page);
     await page.waitForFunction(() => window.__terminalTest.calls.some(c =>
       c.cmd === "terminal_write" && /\x1b\[\d+;\d+R/.test(c.args.data)));
   } finally { await context.close(); }
@@ -751,17 +780,12 @@ for (const platform of ["macos", "windows"]) {
   test(`${platform} desktop terminal docks under composer, persists across conversations, scopes per workspace, minimizes, maximizes to workbench bounds, and kills on close`, async () => {
     const { context, page, pageErrors } = await setupDesktopPage({ platform, tauriMode: true });
     try {
-      // 1. Toggle button sits directly to the right of the Paperclip attachment button.
-      const leftButtons = page.locator(".landing-composer .prompt-box-left-actions > button");
+      const leftButtons = page.locator(".landing-composer .prompt-box-left-actions").getByRole("button");
       await leftButtons.first().waitFor();
-      assert.equal(await leftButtons.count(), 2);
-      const attachBox = await leftButtons.nth(0).boundingBox();
-      const termBtnBox = await leftButtons.nth(1).boundingBox();
-      assert.ok(termBtnBox.x > attachBox.x, "terminal button must appear to the right of the attachment button");
-
-      // 2. Opening terminal docks it at the bottom and pushes the composer upward.
+      assert.equal(await leftButtons.count(), 1);
       const composerBefore = await page.locator(".landing-composer .prompt-box-container").boundingBox();
-      await page.locator('[data-testid="composer-terminal-toggle"]').click();
+      await openComposerTerminal(page);
+      assert.equal(await leftButtons.nth(1).getAttribute("data-testid"), "composer-terminal-toggle");
 
       const dock = page.locator('[data-testid="workspace-terminal-dock"]');
       const card = page.locator('[data-testid="workspace-terminal-card"]');
@@ -843,7 +867,7 @@ for (const platform of ["macos", "windows"]) {
       });
 
       // Restore via composer terminal button -> still same single PTY session.
-      await page.locator('[data-testid="composer-terminal-toggle"]').click();
+      await page.getByTestId("composer-terminal-toggle").click();
       await dock.waitFor({ state: "visible" });
       assert.equal(
         (await page.evaluate(() => window.__terminalTest.calls)).filter((c) => c.cmd === "terminal_create").length,
@@ -879,7 +903,7 @@ for (const platform of ["macos", "windows"]) {
       );
 
       // Open workspace-beta's own terminal.
-      await page.locator('[data-testid="composer-terminal-toggle"]').click();
+      await openComposerTerminal(page);
       await page.locator('[data-testid="workspace-terminal-card"]').waitFor({ state: "visible" });
       const callsAfterBeta = await page.evaluate(() => window.__terminalTest.calls);
       const creates = callsAfterBeta.filter((c) => c.cmd === "terminal_create");
@@ -921,7 +945,7 @@ for (const tauriMode of [true, false]) {
       platform: tauriMode ? 'windows' : 'macos', tauriMode, ptyBackend: 'conpty',
     });
     try {
-      await page.locator('[data-testid="composer-terminal-toggle"]').click();
+      await openComposerTerminal(page);
       await waitForTerminalText(page, "welcome:");
       await page.locator('.workspace-terminal-xterm').click();
       await page.keyboard.press('Shift+PageUp');
@@ -975,7 +999,7 @@ for (const tauriMode of [true, false]) {
 test("terminal transitions keep the screen stable and fit the PTY only after settling", async () => {
   const { context, page, pageErrors } = await setupDesktopPage({ reducedMotion: "no-preference" });
   try {
-    await page.locator('[data-testid="composer-terminal-toggle"]').click();
+    await openComposerTerminal(page);
     await waitForTerminalText(page, "welcome:");
     await page.waitForTimeout(360);
 
@@ -1071,7 +1095,7 @@ test("desktop terminal animates open, maximize, restore, minimize, and close wit
         return anim;
       };
     });
-    await page.locator('[data-testid="composer-terminal-toggle"]').click();
+    await openComposerTerminal(page);
     const dock = page.locator('[data-testid="workspace-terminal-dock"]');
     const card = page.locator('[data-testid="workspace-terminal-card"]');
     await card.waitFor({ state: "visible" });
@@ -1118,7 +1142,7 @@ test("desktop terminal animates open, maximize, restore, minimize, and close wit
     );
 
     // Restore again, then red close kills PTY immediately and animates out before unmount.
-    await page.locator('[data-testid="composer-terminal-toggle"]').click();
+    await openComposerTerminal(page);
     await card.waitFor({ state: "visible" });
     await page.waitForTimeout(340);
 

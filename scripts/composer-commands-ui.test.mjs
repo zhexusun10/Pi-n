@@ -1753,7 +1753,8 @@ test("ambienthook slash stays inline and the toolbar passes localized context to
       assert.doesNotMatch(template, /private\/[abc]|thinkingLevels/);
       assert.match(template, /run-a/);
       assert.equal(prepared.length, 1);
-      await page.locator(".ambient-hook-trigger").click();
+      await page.getByTestId("composer-tools").click();
+      await page.getByRole("menuitem", { name: /Ambient Hook/ }).click();
       await expect(dialog.locator("form")).toBeFocused();
       await expect(idea).toHaveValue("");
       assert.doesNotMatch(await dialog.innerText(), /PI_N_|hook\.json|connection\.json/);

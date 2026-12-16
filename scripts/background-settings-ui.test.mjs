@@ -240,14 +240,20 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
     const hide = uiCard.getByRole("checkbox", { name: "Hide Compile mode" });
     const overview = uiCard.getByRole("checkbox", { name: "Show execution graph overview" });
     const buttons = uiCard.locator(".settings-group-surface").getByRole("group", { name: "Composer buttons" }).getByRole("button");
-    const actions = page.locator(".landing-screen .prompt-box-left-actions button");
+    const actions = page.locator(".landing-screen .prompt-box-left-actions").getByRole("button");
     assert.deepEqual(await buttons.evaluateAll(items => items.map(item => item.ariaLabel)), ["Attachments", "Terminal", "Ambient Hook"]);
     assert.equal(await buttons.evaluateAll(items => items.every(item => item.ariaPressed === "true")), true);
     await hide.check();
     await buttons.first().click();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
-    assert.equal(await actions.count(), 3);
+    assert.equal(await actions.count(), 1);
+    await actions.first().press("Enter");
+    const items = page.getByRole("menu", { name: "Composer tools" }).getByRole("menuitem");
+    assert.equal(await items.count(), 3);
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), items.first().press("Enter")]);
+    await chooser.setFiles([]);
+    assert.equal(await items.count(), 0);
     await compile.click();
     await assertSloganAligned(page, ".landing-composer .prompt-box-mode-selector");
     const firstLine = page.locator(".landing-title").first();
@@ -273,7 +279,10 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
     });
     assert.ok(Math.abs(titleOffset) < 0.5, `visible title is vertically centered, offset: ${titleOffset}px`);
     assert.equal(await actions.count(), 1);
-    assert.equal(await actions.first().getAttribute("data-testid"), "composer-terminal-toggle");
+    await actions.first().click();
+    assert.equal(await page.getByRole("menuitem").count(), 1);
+    assert.equal(await page.getByTestId("composer-terminal-action").count(), 1);
+    await page.keyboard.press("Escape");
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.reload({ waitUntil: "domcontentloaded" });
     await openSettings(page);
@@ -284,26 +293,18 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
     assert.equal(await overview.isEnabled(), true);
     assert.equal(await overview.isChecked(), true, "hiding Compile must not erase the overview opt-in");
     for (const button of await buttons.all()) await button.click();
-    const saveWithMotion = async expectedButtons => {
-      await page.locator(".save-config-btn").click();
-      await page.waitForFunction(expected => {
-        const controls = document.querySelectorAll(".landing-screen :is(.prompt-box-mode-slot, .prompt-box-left-actions button)");
-        return controls.length === expected + 1 && [...controls].every(control => {
-          const opacity = Number(getComputedStyle(control).opacity);
-          return opacity > 0 && opacity < 1;
-        });
-      }, expectedButtons);
-    };
-    await saveWithMotion(3); // Terminal exits while the other buttons and mode switch appear.
-    await page.getByTestId("composer-terminal-toggle").waitFor({ state: "detached" });
-    assert.equal(await actions.count(), 2);
+    await page.locator(".save-config-btn").click();
+    await actions.first().click();
+    assert.equal(await page.getByRole("menuitem").count(), 2);
+    assert.equal(await page.getByTestId("composer-terminal-action").count(), 0);
+    await page.keyboard.press("Escape");
     assert.equal(await direct.getAttribute("aria-pressed"), "true");
     await compile.click();
     await openSettings(page);
     await hide.check();
     await buttons.first().click();
     await buttons.last().click();
-    await saveWithMotion(2);
+    await page.locator(".save-config-btn").click();
     await compile.waitFor({ state: "detached" });
     await actions.first().waitFor({ state: "detached" });
     assert.equal(await actions.count(), 0);

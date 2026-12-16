@@ -251,7 +251,7 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 
 **监听和过滤零模型调用。** Pi<sup>n</sup> 后端托管监听进程，按事件 ID 去重。脚本可以在本地处理完整个事件，也可以将筛选后的消息路由到指定的 Direct 或 Compile 会话。
 
-用 `/ambienthook <规则>` 描述**监听什么、触发条件和执行动作**，或点击输入框的 **Ambient Hook** 图标指定目标会话。
+用 `/ambienthook <规则>` 描述**监听什么、触发条件和执行动作**，或在输入框的 **+ → Ambient Hook** 中指定目标会话。
 
 <p align="center">
   <img src="assets/readme-ambient-hook-zh.png" width="650" alt="新建 Ambient Hook 时选择「按描述决定」：用 oasdiff 在本地比对 OpenAPI 规范，兼容改动只记日志，不调用模型。遇到破坏性变更才新开 Compile，并行检查前端和 SDK，修复受影响的调用并运行契约测试。">

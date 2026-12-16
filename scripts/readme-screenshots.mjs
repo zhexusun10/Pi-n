@@ -1553,7 +1553,7 @@ try {
     // -------------------------------------------------------------------------
     await page.locator('.landing-screen').waitFor();
     await page.locator('.landing-page-grid').waitFor();
-    await page.locator('.landing-screen .ambient-hook-trigger').waitFor();
+    await page.locator('.landing-screen .composer-tools-trigger').waitFor();
     await page.getByRole('heading', { name: 'Ambient', exact: true }).waitFor();
     await page.locator('[data-run-id="demo-hook"]').waitFor();
     await page.getByRole('heading', { name: authSection, exact: true }).waitFor();
@@ -1694,7 +1694,8 @@ try {
     // -------------------------------------------------------------------------
     await collapseCards.click();
     await page.getByTestId('activity-summary-row').waitFor();
-    await page.getByTestId('composer-terminal-toggle').click();
+    await page.getByTestId('composer-tools').click();
+    await page.getByTestId('composer-terminal-action').click();
     await page.locator('.workspace-terminal-dock').waitFor();
     await page.locator('.workspace-terminal-title-shell').getByText('pwsh', { exact: true }).waitFor();
     await page.locator('.xterm-rows').filter({ hasText: '12 passed' }).waitFor();
@@ -1772,7 +1773,8 @@ try {
     await page.locator('.tool-call-card').first().waitFor();
     await collapseCards.click();
     await rows.first().waitFor();
-    await page.locator('.pane-bottom-chat .ambient-hook-trigger').click();
+    await page.locator('.pane-bottom-chat .composer-tools-trigger').click();
+    await page.getByRole('menuitem', { name: /Ambient Hook/ }).click();
     const hook = page.locator('.ambient-hook-dialog');
     const description = hook.getByRole('textbox');
     await description.fill(zh

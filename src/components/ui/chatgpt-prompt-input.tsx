@@ -9,19 +9,17 @@ import {
   Maximize2,
   Minimize2,
   Play,
-  TerminalSquare,
 } from "lucide-react";
-import { useWorkspaceTerminalControl } from "../../hooks/useWorkspaceTerminals";
 import { isMacosPlatform, isWindowsPlatform, isWindowsTauriDesktop } from "../../services/apiBase";
 import { runtimeService } from "../../services/runtime";
 import { ComposerDrafts } from "../../services/composerDrafts";
-import { useComposerButtons, useStreamingBehavior } from "../../services/displayPreferences";
+import { useStreamingBehavior } from "../../services/displayPreferences";
 import { useComposerCommands } from "../../hooks/useComposerCommands";
 import { parseSlashCommand } from "../../services/composerCommands";
 import { ExtensionCommandUI } from "./ExtensionCommandUI";
 import { ComposerNotice } from "./ComposerNotice";
 import { ComposerModelSelector } from "./ComposerModelSelector";
-import { AmbientHookButton } from "../ambient-hook/AmbientHookButton";
+import { ComposerTools } from "./prompt-input/ComposerTools";
 import { ImagePreviewModal } from "../modals/ImagePreviewModal";
 import { LazyScopedModelsModal } from "../modals/lazyDialogs";
 import { ImageContextMenu } from "./ImageContextMenu";
@@ -30,7 +28,6 @@ import { prepareSubmission } from "./prompt-input/prepareSubmission";
 import { createUuid } from "../../lib/uuid";
 import type { ImageAttachment } from "../../types";
 import {
-  ComposerActionButton,
   ModeSelectorSlot,
   MODE_OPTIONS,
   PROMPT_BOX_RESIZE_DURATION,
@@ -109,14 +106,10 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     };
     const isBusy = busyProp || recall.pending;
     const reduceMotion = useReducedMotion();
-    const workspaceTerminal = useWorkspaceTerminalControl();
-    const buttons = useComposerButtons();
     const streamingBehavior = useStreamingBehavior();
     const liveMode = isExecuting || isWorking ? streamingBehavior : undefined;
     const placeholder = customPlaceholder ?? (!liveMode ? t("Type...")
       : liveMode === "followUp" ? t("Queue...") : t("Steer..."));
-    // Even sizes center in the 26/32px buttons. The shorter radio arcs need a larger box.
-    const leftActionIconSize = compact ? 16 : 18;
     const isPresent = useIsPresent();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const flowRef = useRef<HTMLDivElement | null>(null);
@@ -955,59 +948,10 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
             normal flow: nested projections would add independent transforms
             that also compete with the buttons' CSS hover transitions. */}
         <div className="prompt-box-actions-row">
-          {/* Left Action Buttons */}
-          <div className="prompt-box-left-actions">
-            <ComposerActionButton
-              visible={buttons.attachment}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                fileInputRef.current?.click();
-              }}
-              className="prompt-box-icon-btn"
-              aria-label={t("添加文本、代码或图片附件")}
-              disabled={disabled || isBusy || isPreparing || isSubmitting}
-            >
-              <Paperclip size={leftActionIconSize} />
-            </ComposerActionButton>
-            {workspaceTerminal?.supported && (
-              <ComposerActionButton
-                visible={buttons.terminal}
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  workspaceTerminal.onToggle();
-                }}
-                className={`prompt-box-icon-btn prompt-box-terminal-btn${workspaceTerminal.active ? " is-active" : ""}${workspaceTerminal.running ? " has-session" : ""}`}
-                aria-label={
-                  workspaceTerminal.active
-                    ? t("最小化终端")
-                    : workspaceTerminal.running
-                      ? t("恢复终端")
-                      : t("打开终端")
-                }
-                aria-pressed={workspaceTerminal.active}
-                title={
-                  workspaceTerminal.active
-                    ? t("最小化终端")
-                    : workspaceTerminal.running
-                      ? t("恢复终端")
-                      : t("打开终端")
-                }
-                data-testid="composer-terminal-toggle"
-                disabled={workspaceTerminal.disabled}
-              >
-                <TerminalSquare size={leftActionIconSize} />
-                {workspaceTerminal.running && (
-                  <span className="prompt-box-terminal-dot" aria-hidden="true" />
-                )}
-              </ComposerActionButton>
-            )}
-            {(!node || conversationModel) && <AmbientHookButton key={key} repository={repository} runId={runId}
-              showButton={buttons.ambientHook} iconSize={leftActionIconSize + 2}
-              direct={!!runId && planMode === "serial"}
-              disabled={disabled || isBusy || isPreparing || isSubmitting || isVerifyingModel} />}
-          </div>
+          <ComposerTools key={key} repository={repository} runId={runId} compact={compact}
+            allowHook={!!(!node || conversationModel)} direct={!!runId && planMode === "serial"}
+            disabled={disabled || isBusy || isPreparing || isSubmitting} verifying={isVerifyingModel}
+            onAttach={() => fileInputRef.current?.click()} />
 
           {/* Right Action Button: Model Selector + Mode Selector + Send/Interrupt Button */}
           <div className="prompt-box-right-actions">

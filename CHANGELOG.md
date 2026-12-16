@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Open attachments, the workspace terminal, and Ambient Hooks from the composer’s plus button. It expands into a horizontal row of icons with hover labels. A terminal shortcut stays beside the plus while its workspace session exists.
+
 - Private Compile workspaces reuse unchanged large files, use copy-on-write clones where supported and preserve holes in eligible sparse files on NTFS and Unix. When space is tight, the scheduler tests whether the destination can use those savings. Model weights stay visible to each node. Missing or damaged cached copies fall back to the recorded Git snapshot.
 
 - Only Direct conversations support branching. Compile no longer offers Branch on replies or Create branch in the sidebar.

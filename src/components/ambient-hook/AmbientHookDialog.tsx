@@ -1,6 +1,6 @@
 import { useContext, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
+import { motion, useIsPresent, useReducedMotion } from "motion/react";
 import { ArrowRight, Folder, LoaderCircle, Radio, X } from "lucide-react";
 import { HookConversationPicker } from "./HookConversationPicker";
 import { HookTargetMenu, type HookTarget } from "./HookTargetMenu";
@@ -10,46 +10,9 @@ import type { HookDestination } from "../../services/ambientHook";
 import { ComposerModels } from "../../services/composerCommands";
 import { runtimeService } from "../../services/runtime";
 import { dialogVeilMotion, largeDialogMotion } from "../modals/dialogMotion";
-import { ComposerActionButton } from "../ui/prompt-input/shared";
 import "./ambient-hook.css";
 
-// Delivery is chosen in the dialog; authoring always has its own Direct.
-const dialogWriter = { separateWriter: true, preserveLandingDraft: true };
-
-interface EntryProps {
-  showButton: boolean;
-  iconSize: number;
-  repository?: string;
-  runId?: string;
-  direct: boolean;
-  disabled: boolean;
-}
-
-export function AmbientHookButton({ showButton, iconSize, repository, runId, direct, disabled }: EntryProps) {
-  const context = useContext(ComposerModels);
-  const [open, setOpen] = useState(false);
-  const present = useIsPresent();
-  const author = context?.authorHook;
-  if (!context?.supportsAmbientHooks || !author) return null;
-  const project = repository || context.config.repository;
-  const label = t("新建 Ambient Hook");
-  return <>
-    <ComposerActionButton visible={showButton} type="button" className="prompt-box-icon-btn ambient-hook-trigger"
-      aria-label={label} aria-haspopup="dialog" aria-expanded={open}
-      aria-description={project ? undefined : t("请先在左侧工作区选择工作文件夹")}
-      disabled={disabled || !project || runId?.startsWith("pending-")}
-      onClick={event => { event.stopPropagation(); setOpen(true); }}>
-      <Radio size={iconSize} aria-hidden="true" /><span>Ambient Hook</span>
-    </ComposerActionButton>
-    <AnimatePresence>
-      {open && present && project && <AmbientHookDialog repository={project} runId={runId} direct={direct}
-        onSend={prompt => author(prompt, runId, dialogWriter)}
-        onClose={() => setOpen(false)} />}
-    </AnimatePresence>
-  </>;
-}
-
-function AmbientHookDialog({ repository, runId, direct, onSend, onClose }: {
+export function AmbientHookDialog({ repository, runId, direct, onSend, onClose }: {
   repository: string;
   runId?: string;
   direct: boolean;
@@ -79,7 +42,7 @@ function AmbientHookDialog({ repository, runId, direct, onSend, onClose }: {
     : target === "local" ? t("仅运行脚本，不唤醒 Agent。") : targets[target];
   const form = {
     description: description.trim(), target: targetText, continueCurrent: target === "current",
-    separateWriter: dialogWriter.separateWriter,
+    separateWriter: true,
   };
   const valid = !!form.description && (target === "auto" || !!form.target);
 

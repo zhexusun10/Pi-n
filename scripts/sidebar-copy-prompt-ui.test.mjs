@@ -3016,7 +3016,7 @@ function hookDraft(currentMode, root = "/data") {
 const hookBootstrap = { config, snapshot: empty, dataPath: "/data", supportsAmbientHooks: true,
   runs: ["a", "b"], conversations: ["a", "b"].map(runId => ({ runId, repository, title: runId, phase: "completed", planType: "serial" })) };
 
-test("ambienthook toolbar starts Direct in one click and lists only generated artifacts", async () => {
+test("ambienthook tools menu starts Direct and lists only generated artifacts", async () => {
   const directory = "/data/ambient-hooks/owner/hook-123";
   const files = [`${directory}/hook.json`];
   let author;
@@ -3045,39 +3045,20 @@ test("ambienthook toolbar starts Direct in one click and lists only generated ar
     const input = page.locator(".landing-screen textarea");
     await input.fill("Keep my unrelated draft");
     const button = name => page.getByRole("button", { name, exact: true });
-    const hook = button("New Ambient Hook");
-    const label = hook.locator("span");
-    await expect(label).toBeHidden();
-    const icon = await hook.boundingBox();
-    assert.equal(icon.width, icon.height);
-    const glyph = await hook.locator("svg").boundingBox();
-    assert.equal(glyph.width, 20);
-    await expect(hook.locator("svg path").first()).toHaveCSS("stroke-width", "1.3px");
-    await input.hover();
-    await expect(label).toBeHidden();
-    await hook.hover();
-    await expect(label).toBeVisible();
-    await expect(hook).toHaveAttribute("aria-expanded", "false");
-    await expect(label).toHaveCSS("font-size", "10px");
-    assert.equal(await hook.getAttribute("title"), null);
-    assert.deepEqual(await hook.locator("svg").boundingBox(), glyph);
-    await input.hover();
-    await expect(label).toBeHidden();
+    const tools = page.getByTestId("composer-tools");
+    await tools.click();
+    const hook = page.getByRole("menuitem", { name: "New Ambient Hook" });
     await hook.click();
     const idea = page.getByRole("textbox", { name: "When should Pi act, and what should it do?" });
     await expect(page.getByRole("dialog").getByRole("textbox")).toHaveCount(1);
     await expect(page.getByRole("dialog").locator("form")).toBeFocused();
     await expect(idea).not.toBeFocused();
-    await expect(label).toBeVisible();
-    assert.ok((await hook.boundingBox()).width > icon.width);
+    await expect(hook).toHaveCount(0);
     await page.keyboard.press("Escape");
-    await expect(hook).toBeFocused();
-    await page.mouse.move(0, 0);
-    await input.focus();
-    await expect(label).toBeHidden();
-    assert.equal((await hook.boundingBox()).width, icon.width);
+    await expect(tools).toBeFocused();
     assert.ok(!calls.some(c => c.command === "ambient_hook_draft"));
-    await button("New Ambient Hook").click();
+    await tools.click();
+    await hook.click();
     await expect(button("Use an example")).toHaveCount(0);
     const create = button("Create Hook");
     await expect(create).toBeDisabled();
@@ -3199,7 +3180,8 @@ test("ambienthook requires an explicit choice for matching conversation titles",
     return true;
   });
   try {
-    await page.getByRole("button", { name: "New Ambient Hook" }).click();
+    await page.getByTestId("composer-tools").click();
+    await page.getByRole("menuitem", { name: "New Ambient Hook" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("textbox").fill("Notify on changes.");
     await dialog.getByRole("combobox").click();
@@ -3441,7 +3423,8 @@ async function verifyHookHandoff(source, entry) {
     await page.route("**/api/ambient_hook_draft", route => route.fulfill({ json: { result: { ...hookDraft(source.toLowerCase()), currentRunId: "a" } } }), { times: 1 });
     if (toolbar) {
       await input.fill("保留消息");
-      await page.getByRole("button", { name: "新建 Ambient Hook" }).click();
+      await page.getByTestId("composer-tools").click();
+      await page.getByRole("menuitem", { name: "新建 Ambient Hook" }).click();
       await page.getByLabel("你希望 Pi 在什么时候做什么？").fill(description);
       const note = dialog.locator("footer p");
       await expect(dialog.getByRole("combobox")).toHaveText(target);
