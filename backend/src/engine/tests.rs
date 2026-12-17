@@ -383,7 +383,8 @@ sys.stdin.read()
             config: &config,
             cwd: temp.path(),
             task: "test",
-            session_dir: &temp.path().join("session"),
+            // Without an execution ID, node RPC uses only the directory basename.
+            session_dir: &temp.path().join("tool-file-evidence"),
             extension: None,
             tools: None,
             session_id: None,
@@ -1691,7 +1692,7 @@ sys.stdin.read()
                 _ => PiRole::Planner,
             },
             config: &config, cwd: temp.path(), task: scenario,
-            session_dir: &temp.path().join("session"), extension: None, tools: None,
+            session_dir: &temp.path().join(&run), extension: None, tools: None,
             session_id: None, extra_args: vec![], system_prompt: None, images: None,
             environment: vec![("PI_N_TEST_NODE_RPC", "1".into()), ("PI_N_ACTIVE_RUN_ID", run.clone())],
         }, |line| output.push_str(&line), Some(Duration::from_secs(8)));
@@ -2118,7 +2119,7 @@ sys.stdin.read()
             config: &config,
             cwd: temp.path(),
             task: "original",
-            session_dir: &temp.path().join("session"),
+            session_dir: &temp.path().join("initial-prompt-failure"),
             extension: None,
             tools: None,
             session_id: None,
