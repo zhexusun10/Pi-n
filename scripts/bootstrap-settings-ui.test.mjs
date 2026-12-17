@@ -146,7 +146,8 @@ test("Desktop appearance follows system changes until a saved or sidebar overrid
   const option = name => desktop.getByRole("radio", { name, exact: true });
   const mode = async dark => {
     await page.waitForFunction(expected => document.documentElement.classList.contains("dark") === expected, dark);
-    await page.getByRole("button", { name: dark ? "Switch to light mode" : "Switch to dark mode" }).waitFor();
+    const toggle = page.getByRole("button", { name: dark ? "Switch to light mode" : "Switch to dark mode" });
+    await toggle.locator(dark ? "svg.lucide-moon" : "svg.lucide-sun").waitFor();
   };
   const save = async () => {
     await page.locator(".save-config-btn").click();

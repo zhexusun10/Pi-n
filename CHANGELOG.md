@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The sidebar shows a sun in light mode and a moon in dark mode, including when the theme follows the system.
 - File icons in Markdown stay monochrome on hover. README and README.md now use the Markdown icon.
 - In dark mode, running tasks stand out with a blue tint and a status dot. Status labels stay larger when you zoom out of the execution graph.
 - The Black accent is now called Neutral. Dark mode preserves bright custom colors and lightens darker ones just enough for readability without changing saved hex values.
