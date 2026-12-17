@@ -58,19 +58,20 @@ test("Markdown links use destination icons and hover underlines even with a blac
     await page.evaluate(() => {
       document.documentElement.dataset.accentColor = "black";
       window.changesAudit.setPlannerItems([{ id: "links", type: "text", role: "assistant", status: "success",
-        content: "[Source](src/main.RS#L42) lib.rs `docs/guide.md:7` Button.tsx [Other](logo.unknown)\n\n" +
+        content: "[Source](src/main.RS#L42) lib.rs `docs/guide.md:7` README README.md Button.tsx [Other](logo.unknown)\n\n" +
           "[**Repository**](https://GitHub.com/example/project) [Gist](https://gist.github.com/example) " +
           "[GitHub](https://github.com.example.org/) [Docs](https://example.org/github.com)",
       }]);
     });
     const links = page.locator(".markdown-content [role=link], .markdown-content a");
-    await expect(links).toHaveCount(9);
+    await expect(links).toHaveCount(11);
     const fileIcons = () => page.locator(".markdown-file-link").evaluateAll(links => links.map(link => {
       const style = getComputedStyle(link, "::before");
       return { mask: style.maskImage, image: style.backgroundImage, color: style.backgroundColor };
     }));
     const icons = await fileIcons();
     assert.equal(icons[0].mask, icons[1].mask, "Rust icon comes from the target, ignoring case and line number");
+    assert.deepEqual(icons.slice(3, 5), [icons[2], icons[2]], "README and README.md use the Markdown icon");
     assert.equal(new Set(icons.map(icon => icon.mask)).size, 4, "Rust, Markdown, TSX and fallback have distinct icons");
     assert.ok(icons.every(icon => icon.mask.startsWith("url(") && icon.image === "none" && icon.color === "rgb(114, 114, 114)"));
     const webIcons = await page.locator(".markdown-content a").evaluateAll(links => links.map(link => getComputedStyle(link, "::before").backgroundImage));
@@ -81,22 +82,14 @@ test("Markdown links use destination icons and hover underlines even with a blac
     await expect(repo.locator("strong")).toHaveCSS("color", "rgb(43, 102, 229)");
     await links.first().focus();
     await expect(links.first()).toHaveCSS("outline-style", "solid");
-    const first = links.first();
-    for (const link of [first, repo, links.last()]) {
+    for (const link of [links.first(), repo, links.last()]) {
       await expect(link).toHaveCSS("color", "rgb(43, 102, 229)");
       await expect(link).toHaveCSS("text-decoration-line", "none");
       await link.hover();
       await expect(link).toHaveCSS("text-decoration-line", "underline");
       await expect(link).toHaveCSS("text-decoration-thickness", "1px");
       await expect(link).not.toHaveCSS("color", "rgb(43, 102, 229)");
-      const hovered = await fileIcons();
-      if (link === first) {
-        assert.equal(hovered[0].mask, "none");
-        assert.equal(hovered[0].image, icons[0].mask, "hover reveals the same SVG in its original colors");
-        assert.deepEqual(hovered.slice(1), icons.slice(1));
-      } else {
-        assert.deepEqual(hovered, icons);
-      }
+      assert.deepEqual(await fileIcons(), icons, "file icons stay monochrome on hover");
     }
     assert.deepEqual(errors, []);
   } finally { await context.close(); }

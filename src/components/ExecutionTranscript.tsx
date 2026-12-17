@@ -724,7 +724,9 @@ function ExecutionHistory({
     </div> : <div key="output" className="execution-transcript-content" style={{ opacity: showOutput ? 1 : 0 }}>
       <ExecutionEnd.Provider value={inherited || endOffset !== undefined ? null : execution.completedAt}>
       <TranscriptCatchUp.Provider value={catchingUp}>
-      <VirtualizedTranscript compact output={displayedText} startOffset={window?.start ?? 0} settled={settled} awaitingOutput={awaitingOutput}
+      {/* A terminal page can beat the snapshot. Lay out its reply tools now so
+          swapping Working for elapsed time won't move the footer by another row. */}
+      <VirtualizedTranscript compact output={displayedText} startOffset={window?.start ?? 0} settled={settled || finalPageRead} awaitingOutput={awaitingOutput}
       suppressInitialAppear={suppressInitialAppear} onDeferredReveal={onDeferredReveal}
       parseCacheKey={`${runId}:execution:${execution.id}:${endOffset ?? "full"}${activeProjection ? `:${activeProjection}` : ""}`}
       executionId={execution.id}

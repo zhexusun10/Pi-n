@@ -38,11 +38,14 @@ async function assertHomeBounds(page) {
     const rect = selector => document.querySelector(selector).getBoundingClientRect();
     const sidebar = rect(".sidebar");
     const style = getComputedStyle(document.querySelector(".sidebar"));
+    // The docked sidebar is transparent over the opaque app canvas; the drawer paints its own surface.
+    const surface = style.backgroundColor === "rgba(0, 0, 0, 0)" && innerWidth > 720
+      ? getComputedStyle(document.querySelector(".app-shell")).backgroundColor : style.backgroundColor;
     const background = rect(".landing-background > *");
     const center = (sidebar.right + innerWidth) / 2;
     return {
       sidebarInsets: [sidebar.left, sidebar.top, innerHeight - sidebar.bottom],
-      surface: [style.backgroundColor, style.boxShadow, style.borderRadius],
+      surface: [surface, style.boxShadow, style.borderRadius],
       backgroundInsets: [background.left - sidebar.right, background.top, innerWidth - background.right, innerHeight - background.bottom],
       centered: [".main", ".landing-composer"].every(selector => {
         const box = rect(selector);
@@ -253,7 +256,8 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
     assert.equal(await items.count(), 3);
     const [chooser] = await Promise.all([page.waitForEvent("filechooser"), items.first().press("Enter")]);
     await chooser.setFiles([]);
-    assert.equal(await items.count(), 0);
+    // ComposerTools closes after the native picker releases the next two frames.
+    await items.first().waitFor({ state: "detached" });
     await compile.click();
     await assertSloganAligned(page, ".landing-composer .prompt-box-mode-selector");
     const firstLine = page.locator(".landing-title").first();
@@ -677,6 +681,32 @@ test("Graph status labels and sidebar logo keep their colors when display prefer
       await assertStatusColors();
       assert.deepEqual(await logoFills(), palette);
     }
+
+    const nodeStyle = label => label.evaluate(el => {
+      const card = el.closest(".task-node");
+      return {
+        background: getComputedStyle(card).backgroundColor,
+        dot: getComputedStyle(el, "::before").content !== "none",
+        color: getComputedStyle(el).color,
+        font: parseFloat(getComputedStyle(el).fontSize),
+        height: card.offsetHeight,
+      };
+    });
+    const light = await nodeStyle(runningLabel);
+    await page.locator(".sidebar-theme-btn").click();
+    const running = await nodeStyle(runningLabel);
+    const done = await nodeStyle(completedLabel);
+    assert.notEqual(running.background, done.background);
+    assert.equal(running.color, "rgb(133, 178, 255)", "graph status stays blue with a custom accent");
+    assert.equal(running.dot, true);
+    assert.equal(done.dot, false);
+    const zoomOut = page.locator(".react-flow__controls-zoomout");
+    for (let i = 0; i < 5 && (await nodeStyle(runningLabel)).font === light.font; i++) await zoomOut.click();
+    const zoomed = await nodeStyle(runningLabel);
+    assert.ok(zoomed.font > light.font, "compensate for zoom on dark graph labels");
+    assert.equal(zoomed.height, light.height, "zoom compensation leaves layout unchanged");
+    await page.locator(".sidebar-theme-btn").click();
+    assert.deepEqual(await nodeStyle(runningLabel), light);
   } finally {
     await context.close();
   }
@@ -694,6 +724,8 @@ test("execution graph overview defaults off, sits between UI sections, and commi
       edges: [],
     },
     nodes: { step_one: { status: "completed", revision: 1, instruction: "", error: null } },
+    executions: [{ id: "overview-step", node: "step_one", revision: 1, attempt: 1, status: "completed",
+      startedAt: 1000, completedAt: 8000, outputBytes: 0 }],
     plan: { executionBatches: [["step_one"]], rootNodes: ["step_one"], terminals: ["step_one"], warnings: [] },
     publication: { repository, heads: ["step_one"], status: "completed", head: null, error: null, startedAt: 1, completedAt: 2 },
   };
@@ -770,7 +802,7 @@ test("execution graph overview defaults off, sits between UI sections, and commi
     failSave = false;
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
-    await page.locator(".plan-summary-card").waitFor();
+    await page.locator(".plan-summary-card").getByText("Execution time: 7s", { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_execution_overview_v1")), "1");
     assert.ok(saves.every(saved => !("executionOverview" in saved)), "display preferences stay out of backend configuration");
 
@@ -1286,16 +1318,16 @@ test("accent color stages with Settings, keeps sidebar cards gray and updates bu
 
     assert.equal((await readHomeAccentStyles()).attr, "blue");
 
-    // Staging Black in Settings and cancelling leaves the default Blue accent untouched.
+    // Staging Neutral in Settings and cancelling leaves the default Blue accent untouched.
     await openSettings(page);
     const accentGroup = page.getByRole("group", { name: "Accent color", exact: true });
     const blueOption = accentGroup.getByRole("radio", { name: /Blue/ });
-    const blackOption = accentGroup.getByRole("radio", { name: /Black/ });
+    const neutralOption = accentGroup.getByRole("radio", { name: /Neutral/ });
     assert.equal(await blueOption.isChecked(), true);
     assert.deepEqual(
       await accentGroup.getByRole("radio").evaluateAll(inputs => inputs.map(input => input.value)),
       ["blue", "black", "custom"],
-      "the default Blue option appears first alongside Black and Custom hex",
+      "Neutral retains the stored black value alongside Blue and Custom hex",
     );
     const accentTops = await page.locator(".settings-accent-option").evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().top)));
     assert.equal(new Set(accentTops).size, 1, "the three accent options share one row");
@@ -1313,18 +1345,18 @@ test("accent color stages with Settings, keeps sidebar cards gray and updates bu
     assert.equal(bluePreview.sidebarBg, "rgb(242, 242, 242)");
     assert.equal(blackPreview.sidebarBg, bluePreview.sidebarBg);
     assert.equal(bluePreview.bubbleBg, "rgb(239, 246, 255)");
-    await blackOption.check();
+    await neutralOption.check();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     assert.equal((await readHomeAccentStyles()).attr, "blue");
 
-    // Failed save keeps the Black draft without changing the live accent.
+    // Failed save keeps the Neutral draft without changing the live accent.
     await openSettings(page);
-    await blackOption.check();
+    await neutralOption.check();
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-save-error").waitFor();
     assert.equal((await readHomeAccentStyles()).attr, "blue");
-    assert.equal(await blackOption.isChecked(), true);
+    assert.equal(await neutralOption.isChecked(), true);
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
 
@@ -1388,11 +1420,11 @@ test("accent color stages with Settings, keeps sidebar cards gray and updates bu
       "the outer shadow stays neutral and the inset follows the running color");
     assert.equal(blueConv.runningStatusColor, "rgb(59, 130, 246)");
 
-    // Saving Black applies neutral gray cards and black controls, including after reload.
+    // Saving Neutral applies gray cards and black controls in light mode, including after reload.
     failSave = false;
     await openSettings(page);
     assert.equal(await blueOption.isChecked(), true);
-    await blackOption.check();
+    await neutralOption.check();
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     assert.equal(saves.length, 1);
@@ -1496,7 +1528,7 @@ test("custom hex accent color validates input, updates preview, applies on save,
     assert.deepEqual(
       await accentGroup.getByRole("radio").evaluateAll(inputs => inputs.map(input => input.value)),
       ["blue", "black", "custom"],
-      "Blue, Black, and Custom hex appear in order",
+      "Blue, Neutral, and Custom hex appear in order",
     );
     const accentTops = await page.locator(".settings-accent-option").evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().top)));
     assert.equal(new Set(accentTops).size, 1, "the three accent options share one row");
@@ -1563,6 +1595,22 @@ test("custom hex accent color validates input, updates preview, applies on save,
     await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue("--user-bubble-bg").trim() === "#FDEDF0");
     assert.equal(await page.locator(".project-workspace-item.active").evaluate(el => getComputedStyle(el).backgroundColor), sidebarBg);
     assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_custom_accent_secondary_hex_v1")), null);
+    await page.locator(".sidebar-theme-btn").click();
+    const pulse = () => page.locator(".run-dot.running-pulse").evaluate(el => getComputedStyle(el).backgroundColor);
+    const darkPulse = await pulse();
+    assert.notEqual(darkPulse, "rgb(225, 29, 72)", "lighten darker accents on dark surfaces");
+    await openSettings(page);
+    const previewSend = () => previewColor(".settings-accent-preview-send");
+    assert.equal(await previewSend(), darkPulse);
+    await hexInput.fill("#F09082");
+    assert.equal(await previewSend(), "rgb(240, 144, 130)", "preserve an already legible coral");
+    await hexInput.fill("#000000");
+    assert.notEqual(await previewSend(), "rgb(0, 0, 0)");
+    assert.equal(await pulse(), darkPulse, "editing the preview leaves the active accent untouched");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.locator(".sidebar-theme-btn").click();
+    assert.equal(await pulse(), "rgb(225, 29, 72)");
+    assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_custom_accent_hex_v1")), "#E11D48");
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

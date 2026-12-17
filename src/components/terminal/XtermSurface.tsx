@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { isMacosPlatform, isWindowsTauriDesktop } from "../../services/apiBase";
 import { tokens } from "../../tokens";
+import { isDarkMode, useDarkMode } from "../../services/displayPreferences";
 import { copyTextToClipboard, openExternalUrl, resolveExternalHttpUrl } from "../../services/externalLink";
 
 interface XtermSurfaceProps {
@@ -44,6 +45,32 @@ const LIGHT_TERMINAL_THEME = {
   brightWhite: "#292929",
 } as const;
 
+// xterm parses concrete colors rather than CSS variables.
+const DARK_TERMINAL_THEME = {
+  background: "#1C1C1E",
+  foreground: "#E2E2E6",
+  cursor: "#E2E2E6",
+  cursorAccent: "#1C1C1E",
+  selectionBackground: "rgba(133, 178, 255, 0.3)",
+  selectionInactiveBackground: "rgba(182, 182, 190, 0.2)",
+  black: "#36363B",
+  red: "#FF9191",
+  green: "#70D5AE",
+  yellow: "#F3BE72",
+  blue: "#85B2FF",
+  magenta: "#BFA2FA",
+  cyan: "#79D4DE",
+  white: "#D2D2D8",
+  brightBlack: "#A2A2AB",
+  brightRed: "#FFB5B5",
+  brightGreen: "#86E2BD",
+  brightYellow: "#F5CC92",
+  brightBlue: "#A8CAFF",
+  brightMagenta: "#CEB5FF",
+  brightCyan: "#98E2EB",
+  brightWhite: "#ECECEF",
+} as const;
+
 const BASE_TERMINAL_FONT_FAMILY =
   'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
 // On macOS, prepend our 2 KB block-elements-only font (unicode-range
@@ -65,6 +92,11 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<XtermTerminal | null>(null);
+  const dark = useDarkMode();
+  // Update the renderer in place so toggling never detaches the PTY or loses scrollback.
+  useLayoutEffect(() => {
+    if (terminalRef.current) terminalRef.current.options.theme = dark ? DARK_TERMINAL_THEME : LIGHT_TERMINAL_THEME;
+  }, [dark]);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
@@ -140,7 +172,7 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
       allowProposedApi: false,
       macOptionIsMeta: false,
       windowsPty: conptyRef.current ? { backend: "conpty" } : {},
-      theme: LIGHT_TERMINAL_THEME,
+      theme: isDarkMode() ? DARK_TERMINAL_THEME : LIGHT_TERMINAL_THEME,
     });
     const fitAddon = new FitAddon();
     try {

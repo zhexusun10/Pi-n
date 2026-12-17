@@ -159,7 +159,7 @@ async function setupDesktopPage({ platform = "macos", tauriMode = true, reducedM
         if (cmd === "take_pending_notification_click") return null;
         if (cmd === "plugin:window|is_fullscreen") return false;
         if (cmd === "plugin:window|is_maximized") return false;
-        if (cmd === "plugin:window|show") return null;
+        if (cmd === "plugin:window|show" || cmd === "plugin:window|set_theme") return null;
         if (cmd === "plugin:event|listen") {
           if (failExitListener && args.event === "pi-n://terminal-exit") {
             failExitListener = false;
@@ -428,6 +428,24 @@ test("browser terminal icon stays centered while the dock loads on first click",
     dock.resolve();
     await context.close();
   }
+});
+
+test("theme changes recolor the running terminal without losing its buffer", async () => {
+  const { context, page, pageErrors, webCalls } = await setupDesktopPage({ tauriMode: false });
+  try {
+    await openComposerTerminal(page);
+    await waitForTerminalText(page, "welcome:");
+    const rows = await page.locator(".xterm-rows").elementHandle();
+    const color = () => rows.evaluate(el => getComputedStyle(el).color);
+    const light = await color();
+    await page.getByRole("button", { name: "Switch to dark mode" }).click();
+    assert.notEqual(await color(), light);
+    assert.match(await rows.textContent(), /welcome:/);
+    await page.getByRole("button", { name: "Switch to light mode" }).click();
+    assert.equal(await color(), light);
+    assert.equal(webCalls.filter(call => call.command === "terminal_create").length, 1);
+    assert.deepEqual(pageErrors, []);
+  } finally { await context.close(); }
 });
 
 test("browser terminal uses HTTP for creation, output, input, resize and close", async () => {

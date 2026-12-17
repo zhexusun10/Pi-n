@@ -8,7 +8,7 @@ export const tokens = {
   textPrimary: "#181818",
   textSecondary: "#727272",
   /* 画布专用令牌 */
-  graphGridDot: "#D4D4D4",
+  graphGridDot: "var(--graph-grid-dot)",
   graphEdgeDefault: "var(--graph-edge-default)",
-  graphEdgeFeedback: "#8B5CF6",
+  graphEdgeFeedback: "var(--graph-edge-feedback)",
 } as const;

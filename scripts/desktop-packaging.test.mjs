@@ -92,6 +92,7 @@ test('Tauri v2 config enforces least privilege, synced versions, and .dmg / NSIS
     assert.equal(windowsWindow[key], mainWindow[key], `Windows window must retain ${key}`);
   }
   assert.equal(windowsWindow.decorations, false);
+  assert.equal(windowsWindow.theme, undefined, 'Windows must not force a theme before the saved preference loads');
   assert.equal(windowsWindow.visible, false);
   assert.equal(windowsWindow.backgroundColor, '#FFFFFF');
   assert.equal(windowProps.visible.type, 'boolean');
@@ -256,6 +257,7 @@ test('Tauri v2 capability grants least-privilege backend_url, autostart, updater
   assert.deepEqual(windowsWindowCap.windows, ['main']);
   assert.deepEqual(windowsWindowCap.permissions, [
     'core:window:allow-show',
+    'core:window:allow-set-theme',
     'core:window:allow-start-dragging',
     'core:window:allow-internal-toggle-maximize',
     'core:window:allow-minimize',

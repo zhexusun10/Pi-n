@@ -11,6 +11,7 @@ import { EditableUserBubble } from "../ChatBubbles";
 import { NodeTaskCard } from "../NodeTaskCard";
 import { ExecutionTranscript, ExecutionTranscriptPlaceholder } from "../../ExecutionTranscript";
 import { ExecutionTimeTookText, formatSessionStartTime } from "../../ExecutionTimeTook";
+import { executionTurnDurationMs } from "../../../services/transcriptDurations";
 import { SessionTokenUsage } from "../../SessionTokenUsage";
 import type { CardsTransitionPhase } from "../../ActivitySummaryRow";
 import type { ComposerDrafts, RecalledMessage } from "../../../services/composerDrafts";
@@ -386,6 +387,7 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
           open={detailsPanelOpen}
           onToggle={toggleDetailsPanel}
           showWorking={isSelectedNodeWorking}
+          turnDurationMs={executionTurnDurationMs(execution)}
           workingInPlace={followUp}
           compacting={isSelectedNodeCompacting}
           workingLabel={nodeCompletionStatusText(activity, selectedNode.id) ?? publicationWorkingLabel}

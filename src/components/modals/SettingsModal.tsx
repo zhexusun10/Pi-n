@@ -14,6 +14,9 @@ import {
   SlidersHorizontal,
   RefreshCw,
   Wallpaper,
+  Monitor,
+  Sun,
+  Moon,
   AlertTriangle,
   Info,
   KeyRound,
@@ -45,10 +48,11 @@ import {
   currentLandingBackground, setLandingBackground,
   currentCustomLandingBackground, setCustomLandingBackground,
   type CustomCodeLanguage, type CustomLandingBackground,
+  currentThemePreference, setThemePreference, useDarkMode,
   currentAccentColor, setAccentColor,
   currentCustomAccentHex, setCustomAccentHex,
   currentCustomAccentSecondaryHex, setCustomAccentSecondaryHex,
-  DEFAULT_CUSTOM_ACCENT_HEX, deriveSecondaryAccentHex, hexToRgbTriplet, normalizeHexColor,
+  DEFAULT_CUSTOM_ACCENT_HEX, darkAccentRgbTriplet, deriveSecondaryAccentHex, normalizeHexColor,
   completionNotificationsEnabled, setCompletionNotifications, completionNotificationSoundEnabled, setCompletionNotificationSound,
 } from "../../services/displayPreferences";
 import {
@@ -155,6 +159,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       : null),
     [customBackground],
   );
+  const dark = useDarkMode();
+  const [theme, setThemeDraft] = useState(currentThemePreference);
   const [accentColor, setAccentColorDraft] = useState(() => currentAccentColor());
   const [customAccentHexInput, setCustomAccentHexInput] = useState(() => currentCustomAccentHex());
   const [customAccentSecondaryManual, setCustomAccentSecondaryManual] = useState(() => currentCustomAccentSecondaryHex() !== null);
@@ -163,7 +169,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   );
   const [customAccentHexError, setCustomAccentHexError] = useState("");
   const previewCustomAccentHex = normalizeHexColor(customAccentHexInput) ?? currentCustomAccentHex();
-  const previewCustomAccentRgb = hexToRgbTriplet(previewCustomAccentHex);
   const previewCustomAccentSecondaryHex = customAccentSecondaryManual
     ? (normalizeHexColor(customAccentSecondaryHexInput) ?? deriveSecondaryAccentHex(previewCustomAccentHex))
     : deriveSecondaryAccentHex(previewCustomAccentHex);
@@ -243,6 +248,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       if (normalizedCustomAccentHex) setCustomAccentHex(normalizedCustomAccentHex);
       setCustomAccentSecondaryHex(customAccentSecondaryManual ? normalizedCustomSecondaryHex : null);
       setAccentColor(accentColor);
+      setThemePreference(theme);
       setCompletionNotifications(completionNotifications);
       setCompletionNotificationSound(completionNotificationSound);
       if (completionNotifications) void requestBrowserNotificationPermission();
@@ -448,6 +454,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       setCustomCodeName(savedCustomBg?.kind === "code" ? savedCustomBg.name : "");
       const savedPrimaryHex = currentCustomAccentHex();
       const savedSecondaryHex = currentCustomAccentSecondaryHex();
+      setThemeDraft(currentThemePreference());
       setAccentColorDraft(currentAccentColor());
       setCustomAccentHexInput(savedPrimaryHex);
       setCustomAccentSecondaryManual(savedSecondaryHex !== null);
@@ -1020,7 +1027,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                         setAccentColorDraft("blue");
                         setCustomAccentHexError("");
                       }} />
-                    <span><strong>{t("蓝色")}</strong><small>{t("淡蓝色气泡搭配蓝色输入框与呼吸灯")}</small></span>
+                    <span><strong>{t("蓝色")}</strong><small>{t("蓝色气泡、控件和呼吸灯")}</small></span>
                   </span>
                 </label>
                 <label className={`settings-accent-option ${accentColor === "black" ? "is-selected" : ""}`}>
@@ -1046,7 +1053,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                         setAccentColorDraft("black");
                         setCustomAccentHexError("");
                       }} />
-                    <span><strong>{t("黑色")}</strong><small>{t("灰色气泡搭配黑色输入框与呼吸灯")}</small></span>
+                    <span><strong>{t("中性色")}</strong><small>{t("随主题调整深浅的灰阶配色")}</small></span>
                   </span>
                 </label>
                 <div className={`settings-accent-option settings-accent-option-custom ${accentColor === "custom" ? "is-selected" : ""}`}>
@@ -1055,10 +1062,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                       className="settings-background-preview settings-accent-preview is-custom"
                       aria-hidden="true"
                       style={{
-                        "--preview-accent": previewCustomAccentHex,
-                        "--preview-accent-glow": `rgb(${previewCustomAccentRgb} / 0.4)`,
-                        "--preview-card-bg": previewCustomAccentSecondaryHex,
-                        "--preview-card-border": `color-mix(in srgb, ${previewCustomAccentSecondaryHex} 88%, ${previewCustomAccentHex})`,
+                        "--custom-accent-color": previewCustomAccentHex,
+                        "--custom-accent-dark-rgb": darkAccentRgbTriplet(previewCustomAccentHex),
+                        "--custom-accent-secondary-color": previewCustomAccentSecondaryHex,
                       } as React.CSSProperties}
                     >
                       <span className="settings-accent-preview-sidebar">
@@ -1233,7 +1239,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   <span className="settings-background-option-label">
                     <input type="radio" name="landing-background" value="grid" checked={landingBackground === "grid"}
                       onChange={() => setLandingBackgroundDraft("grid")} />
-                    <span><strong>{t("三色格子")}</strong><small>{t("图标三色细线格子背景")}</small></span>
+                    <span>
+                      <strong>{dark ? t("浅灰格子") : t("三色格子")}</strong>
+                      <small>{dark ? t("深灰背景上的浅灰细线") : t("图标三色细线格子背景")}</small>
+                    </span>
                   </span>
                 </label>
                 <label className={`settings-background-option ${landingBackground === "paths" ? "is-selected" : ""}`}>
@@ -1469,6 +1478,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
               <div className="settings-card-title">
                 <Power size={16} aria-hidden="true" />
                 <h4 id="autostart-settings-title">{t("桌面设置")}</h4>
+              </div>
+              <div className="settings-toggle-row settings-select-row settings-theme-row">
+                <span>
+                  <strong>{t("外观模式")}</strong>
+                  <small>{t("在侧栏手动切换会关闭「跟随系统」。")}</small>
+                </span>
+                <div className="settings-theme-options" role="radiogroup" aria-label={t("外观模式")}>
+                  {([
+                    ["light", Sun, t("浅色")],
+                    ["dark", Moon, t("深色")],
+                    ["system", Monitor, t("跟随系统")],
+                  ] as const).map(([value, Icon, label]) => (
+                    <label key={value}>
+                      <input type="radio" name="theme" value={value} checked={theme === value}
+                        disabled={saving} onChange={() => setThemeDraft(value)} />
+                      {theme === value && (
+                        <motion.span className="settings-theme-indicator" aria-hidden="true"
+                          layoutId={reduceMotion ? undefined : `${titleId}-theme`}
+                          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }} />
+                      )}
+                      <Icon size={14} aria-hidden="true" />
+                      {label}
+                    </label>
+                  ))}
+                </div>
               </div>
               <label className="settings-toggle-row settings-select-row settings-language-row">
                 <span>

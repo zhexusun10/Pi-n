@@ -119,6 +119,10 @@
   color: #000;
 }
 
+:root.dark .prompt-box-fast-toggle svg {
+  color: var(--text-primary);
+}
+
 .prompt-box-fast-toggle:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 1px;

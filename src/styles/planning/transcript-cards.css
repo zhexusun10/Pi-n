@@ -361,7 +361,7 @@
   margin: 8px 0;
   padding: 8px 10px;
   border-radius: var(--radius-compact);
-  background: #f8fafc;
+  background: var(--thinking-code-bg);
   border: var(--border-width) solid var(--border-default);
   overflow-x: auto;
   overflow-y: hidden;
@@ -701,7 +701,7 @@
 
 .transcript-notice-card.tone-warning {
   border: var(--border-width) solid rgba(245, 158, 11, 0.34);
-  background: rgba(255, 251, 235, 0.72);
+  background: color-mix(in srgb, var(--status-warning-subtle) 72%, transparent);
 }
 
 .transcript-notice-card.tone-warning:hover {
@@ -772,7 +772,7 @@
 }
 
 .transcript-notice-card.tone-warning .transcript-notice-icon {
-  color: #d97706;
+  color: var(--status-warning-text);
 }
 
 .transcript-notice-card.tone-neutral .transcript-notice-icon {
@@ -816,11 +816,11 @@
 }
 
 .transcript-notice-status.status-warning {
-  color: #d97706;
+  color: var(--status-warning-text);
 }
 
 .transcript-notice-status.status-success {
-  color: #10b981;
+  color: var(--status-success);
 }
 
 .transcript-notice-body {

@@ -18,13 +18,12 @@
   mask: var(--link-icon) center / contain no-repeat;
 }
 
-.markdown-content .markdown-file-link:hover::before {
-  mask: none;
-  background: var(--link-icon) center / contain no-repeat;
-}
-
 .markdown-content a[data-github]::before {
   background: url("@primer/octicons/build/svg/mark-github-16.svg") center / 88% no-repeat;
+}
+
+:root.dark .markdown-content a[data-github]::before {
+  filter: invert(90%);
 }
 
 .markdown-file-link:is([data-file-name$=".ts"], [data-file-name$=".mts"], [data-file-name$=".cts"]) { --link-icon: url("material-icon-theme/icons/typescript.svg"); }
@@ -70,7 +69,7 @@
 .markdown-file-link[data-file-name$=".graphql"] { --link-icon: url("material-icon-theme/icons/graphql.svg"); }
 .markdown-file-link[data-file-name$=".proto"] { --link-icon: url("material-icon-theme/icons/proto.svg"); }
 .markdown-file-link:is([data-file-name$=".csv"], [data-file-name$=".tsv"]) { --link-icon: url("material-icon-theme/icons/table.svg"); }
-.markdown-file-link[data-file-name$=".md"] { --link-icon: url("material-icon-theme/icons/markdown.svg"); }
+.markdown-file-link:is([data-file-name$=".md"], [data-file-name="readme"]) { --link-icon: url("material-icon-theme/icons/markdown.svg"); }
 .markdown-file-link[data-file-name$=".mdx"] { --link-icon: url("material-icon-theme/icons/mdx.svg"); }
 .markdown-file-link:is([data-file-name$=".txt"], [data-file-name$=".rst"]) { --link-icon: url("material-icon-theme/icons/document.svg"); }
 .markdown-file-link[data-file-name$=".pdf"] { --link-icon: url("material-icon-theme/icons/pdf.svg"); }
@@ -89,5 +88,4 @@
 .markdown-file-link[data-file-name="dockerfile"] { --link-icon: url("material-icon-theme/icons/docker.svg"); }
 .markdown-file-link[data-file-name="makefile"] { --link-icon: url("material-icon-theme/icons/makefile.svg"); }
 .markdown-file-link[data-file-name="license"] { --link-icon: url("material-icon-theme/icons/license.svg"); }
-.markdown-file-link:is([data-file-name="readme"], [data-file-name="readme.md"]) { --link-icon: url("material-icon-theme/icons/readme.svg"); }
 .markdown-file-link:is([data-file-name="changelog"], [data-file-name="changelog.md"]) { --link-icon: url("material-icon-theme/icons/changelog.svg"); }

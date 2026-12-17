@@ -144,7 +144,7 @@ Start with one diagnosis of an OAuth refresh race. Implement in-process `single-
 
 - **Real Shell, Right Where You Code** — Pop open an `xterm.js` PTY terminal in your project directory (or home directory before binding a workspace) straight from the composer. Run multiple shells, split panes side by side, and keep dev servers and test watchers running while minimized or switching workspaces.
 - **Inline Model Picker & `/` Command Palette** — Switch models and thinking levels directly from the composer (or via `/model` and `/thinking`), curate global model pickers via `/scoped-models`, run `/compact`, `/session`, `/copy`, or `/name`, adjust shell timeouts via `/timeout`, manage background jobs with `/bg`, inspect `/pi-trim`, manage `/mcp` servers, and trigger `/skill:...` inline.
-- **Thoughtful Desktop Craft** — Pick from **Tri-color grid**, **Animated paths**, or a **custom background** (images, static HTML, CSS, SVG, or GLSL shaders) and **Blue** (default), **Black**, or **Custom Hex** accent themes (primary and message bubble colors), switch between **English** and **简体中文**, get background completion alerts (with optional sound), enable **Launch at login**, and stay up to date with signed in-app updates.
+- **Thoughtful Desktop Craft** — Pick from **Tri-color grid**, **Animated paths**, or a **custom background** (images, static HTML, CSS, SVG, or GLSL shaders) and **Blue** (default), **Neutral**, or **Custom Hex** accent themes (primary and message bubble colors), switch between **English** and **简体中文**, get background completion alerts (with optional sound), enable **Launch at login**, and stay up to date with signed in-app updates.
 
 <details>
 <summary><strong>Customize the composer</strong></summary>
@@ -162,7 +162,7 @@ In **Settings → UI**, turn on **Hide Compile mode** to start new conversations
 <details>
 <summary><strong>Customize accent color &amp; home background</strong></summary>
 
-In **Settings → UI**, switch between **Blue**, **Black**, or **Custom** Hex accent colors (with a primary color and an automatic or custom message bubble tint), and pick **Tri-color grid**, **Animated paths**, or **Custom** (uploaded images, static HTML, CSS, SVG, or GLSL shaders). The browser version also supports JavaScript Canvas backgrounds.
+In **Settings → UI**, switch between **Blue**, **Neutral**, or **Custom** Hex accent colors (with a primary color and an automatic or custom message bubble tint), and pick **Tri-color grid**, **Animated paths**, or **Custom** (uploaded images, static HTML, CSS, SVG, or GLSL shaders). The browser version also supports JavaScript Canvas backgrounds.
 
 <p align="center">
   <picture>

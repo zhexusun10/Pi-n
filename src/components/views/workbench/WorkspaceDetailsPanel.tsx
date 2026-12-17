@@ -1,10 +1,11 @@
 import { t } from "../../../i18n";
 import React, { useRef, useEffect, useLayoutEffect, useState } from "react";
 import { ChevronRight } from "lucide-react";
-import { useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { isTranscriptPinned, notifyTranscriptContentGrowth } from "../../../services/transcriptScroll";
 import { quantizeTransitionStep, scrollPixelStep } from "../../../services/pixelQuantization";
 import { AnimatedDisclosure } from "../../AnimatedDisclosure";
+import { formatTimeTookDuration } from "../../ExecutionTimeTook";
 
 const WORKING_INDICATOR_HEIGHT = 24;
 const WORKING_INDICATOR_DURATION_MS = 200;
@@ -42,12 +43,53 @@ function clearWorkingIndicatorStyles(element: HTMLDivElement, inner: HTMLDivElem
   }
 }
 
+/** Keep Work on the same baseline while the old suffix fades and the new
+ * words appear in reading order. A custom phase has no shared prefix. */
+function WorkingLabel({ text, completed, reduceMotion }: {
+  text: string; completed: boolean; reduceMotion: boolean;
+}) {
+  const base = text.replace(/(?:…|\.\.\.)$/, "");
+  const lastBase = useRef(base);
+  useLayoutEffect(() => { if (!completed) lastBase.current = base; }, [completed, base]);
+  const prefix = (completed ? lastBase.current : base) === "Working" ? "Work" : "";
+  const suffix = base.slice(prefix.length);
+  return <span className="working-indicator-label">
+    {prefix && <span className="working-indicator-prefix">{prefix}</span>}
+    <span className="working-indicator-tail">
+      <AnimatePresence initial={false}>
+        {completed ? (
+          <motion.span key="elapsed" className="worked-indicator-words">
+            {suffix.split(" ").map((word, index) => (
+              <motion.span key={index} initial={{ opacity: 0 }} animate={{ opacity: 1 }}
+                transition={{ duration: reduceMotion ? 0 : 0.18, delay: reduceMotion ? 0 : index * 0.05, ease: "easeOut" }}>
+                {index ? ` ${word}` : word}
+              </motion.span>
+            ))}
+          </motion.span>
+        ) : (
+          <motion.span key="active" className="working-indicator-active" exit={{ opacity: 0 }}
+            transition={{ duration: reduceMotion ? 0 : 0.14 }}>
+            {suffix}
+            {text !== base && <span className="working-indicator-dots">
+              <span className="working-indicator-dot">.</span>
+              <span className="working-indicator-dot">.</span>
+              <span className="working-indicator-dot">.</span>
+            </span>}
+          </motion.span>
+        )}
+      </AnimatePresence>
+    </span>
+  </span>;
+}
+
 interface WorkspaceDetailsPanelProps {
   /** Controlled by the workbench so at most one footer disclosure is expanded. */
   open: boolean;
   onToggle: () => void;
   showWorking?: boolean;
-  /** Reserve the full row on follow-up send and release it when the turn ends. */
+  /** Elapsed time of the most recent settled turn, never the session total. */
+  turnDurationMs?: number;
+  /** Reserve the full row on follow-up send. */
   workingInPlace?: boolean;
   /** Keep an existing row until its replacement reply has been laid out. */
   holdWorkingForReply?: boolean;
@@ -67,6 +109,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   open,
   onToggle,
   showWorking = false,
+  turnDurationMs,
   workingInPlace = false,
   holdWorkingForReply = false,
   compacting,
@@ -83,36 +126,35 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   const workingInnerRef = useRef<HTMLDivElement>(null);
   const workingRafRef = useRef<number | null>(null);
   const reduceMotion = useReducedMotion();
-  const [renderedWorking, setRenderedWorking] = useState(showWorking);
-  const holdingWorking = !showWorking && holdWorkingForReply && renderedWorking;
-  const working = showWorking || holdingWorking;
-  const prevWorkingRef = useRef(working);
-  const workingProgressRef = useRef(working ? 1 : 0);
-  const workingTotalRef = useRef(working ? WORKING_INDICATOR_HEIGHT : 0);
+  const wasWorking = useRef(showWorking);
+  const working = showWorking || (holdWorkingForReply && wasWorking.current);
+  // Keep the same 24px slot mounted across Working → Worked and the next send.
+  const visible = working || turnDurationMs != null;
+  const [rendered, setRendered] = useState(visible);
+  const prevVisibleRef = useRef(visible);
+  const workingProgressRef = useRef(visible ? 1 : 0);
+  const workingTotalRef = useRef(visible ? WORKING_INDICATOR_HEIGHT : 0);
 
   const workingText = compacting ? "Compacting…" : (workingLabel ?? "Working…");
-  const lastWorkingTextRef = useRef(workingText);
-  if (working) lastWorkingTextRef.current = workingText;
-  const displayedWorkingText = working ? workingText : lastWorkingTextRef.current;
-  const workingBaseText = displayedWorkingText.endsWith("…")
-    ? displayedWorkingText.slice(0, -1)
-    : displayedWorkingText.endsWith("...")
-      ? displayedWorkingText.slice(0, -3)
-      : null;
+  const elapsed = !working && turnDurationMs != null
+    ? `Worked for ${turnDurationMs < 1000 ? "<1s" : formatTimeTookDuration(turnDurationMs)}` : undefined;
+  const lastLabelRef = useRef({ text: workingText, completed: false });
+  if (visible) lastLabelRef.current = { text: elapsed ?? workingText, completed: elapsed != null };
+  const statusLabel = lastLabelRef.current;
 
-  if (working && !renderedWorking) setRenderedWorking(true);
+  if (visible && !rendered) setRendered(true);
 
   // A final reply can replace the waiting row in the same paint. Measure the
   // last laid-out position in the column, independent of viewport scrolling.
   const waitingTopRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     const panel = panelRef.current;
-    if (!working || reduceMotion || !panel?.parentElement) return;
+    if (!visible || reduceMotion || !panel?.parentElement) return;
     waitingTopRef.current = null;
     const observer = new ResizeObserver(() => { waitingTopRef.current = panel.offsetTop; });
     observer.observe(panel.parentElement);
     return () => observer.disconnect();
-  }, [working, reduceMotion]);
+  }, [visible, reduceMotion]);
 
   useEffect(() => () => {
     if (workingRafRef.current !== null) {
@@ -122,41 +164,45 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   }, []);
 
   useLayoutEffect(() => {
-    if (!reduceMotion && working === prevWorkingRef.current) return;
+    // A follow-up replaces the elapsed label in the same slot. Replay the
+    // horizontal entrance without collapsing the reserved height.
+    const replacingElapsed = working && !wasWorking.current && prevVisibleRef.current && workingInPlace;
+    wasWorking.current = working;
+    if (!reduceMotion && visible === prevVisibleRef.current && !replacingElapsed) return;
     if (workingRafRef.current !== null) {
       cancelAnimationFrame(workingRafRef.current);
       workingRafRef.current = null;
     }
-    prevWorkingRef.current = working;
+    prevVisibleRef.current = visible;
 
     const element = workingRef.current;
-    const targetProgress = working ? 1 : 0;
-    const targetTotal = working ? WORKING_INDICATOR_HEIGHT : 0;
+    const targetProgress = visible ? 1 : 0;
+    const targetTotal = visible ? WORKING_INDICATOR_HEIGHT : 0;
     if (reduceMotion || !element) {
       workingProgressRef.current = targetProgress;
       workingTotalRef.current = targetTotal;
       if (element) clearWorkingIndicatorStyles(element, workingInnerRef.current);
-      if (!working) setRenderedWorking(false);
+      if (!visible) setRendered(false);
       return;
     }
 
-    const inPlaceReveal = working && workingInPlace;
+    const inPlaceReveal = visible && workingInPlace;
     // Only animate space the reply didn't already take. Otherwise the footer
     // overshoots, or a bottom-pinned transcript pulls the reply back down.
     const panel = panelRef.current;
-    const growth = !working && panel && waitingTopRef.current !== null
+    const growth = !visible && panel && waitingTopRef.current !== null
       ? Math.max(0, panel.offsetTop - waitingTopRef.current) : 0;
     const startTotal = inPlaceReveal ? targetTotal : Math.max(0, workingTotalRef.current - growth);
     workingTotalRef.current = startTotal;
-    if (!working && startTotal === 0) {
+    if (!visible && startTotal === 0) {
       workingProgressRef.current = 0;
-      setRenderedWorking(false);
+      setRendered(false);
       return;
     }
     const scroll = scrollContainerRef?.current;
-    const pinned = !working && scroll && isTranscriptPinned(scroll) && scroll.scrollHeight > scroll.clientHeight;
-    element.style.justifyContent = working || pinned ? "" : "flex-start";
-    const startProgress = growth > 0 && startTotal < WORKING_INDICATOR_HEIGHT ? 0 : workingProgressRef.current;
+    const pinned = !visible && scroll && isTranscriptPinned(scroll) && scroll.scrollHeight > scroll.clientHeight;
+    element.style.justifyContent = visible || pinned ? "" : "flex-start";
+    const startProgress = replacingElapsed || (growth > 0 && startTotal < WORKING_INDICATOR_HEIGHT) ? 0 : workingProgressRef.current;
     const distance = inPlaceReveal ? 1 - startProgress : Math.abs(targetTotal - startTotal) / WORKING_INDICATOR_HEIGHT;
     const duration = Math.max(60, Math.round(WORKING_INDICATOR_DURATION_MS * distance));
     applyWorkingIndicatorFrame(element, workingInnerRef.current, startTotal, startProgress);
@@ -169,10 +215,10 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
       const eased = easeOutCubic(t);
       const progress = startProgress + (targetProgress - startProgress) * eased;
       // Fade the label ahead of the closing edge so it isn't visibly cut off.
-      const heightProgress = working ? eased : t * t * (3 - 2 * t);
+      const heightProgress = visible ? eased : t * t * (3 - 2 * t);
       const total = inPlaceReveal || t >= 1
         ? targetTotal
-        : Math.max(0, Math.round(startTotal + quantizeTransitionStep(targetTotal - startTotal, heightProgress, scrollPixelStep(), !working)));
+        : Math.max(0, Math.round(startTotal + quantizeTransitionStep(targetTotal - startTotal, heightProgress, scrollPixelStep(), !visible)));
       const totalChanged = total !== workingTotalRef.current;
       workingProgressRef.current = progress;
       workingTotalRef.current = total;
@@ -182,42 +228,31 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
         workingRafRef.current = requestAnimationFrame(step);
       } else {
         workingRafRef.current = null;
-        if (working) {
+        if (visible) {
           clearWorkingIndicatorStyles(element, workingInnerRef.current);
           if (totalChanged) notifyTranscriptContentGrowth(panelRef.current, { syncOnly: true });
         } else {
           applyWorkingIndicatorFrame(element, workingInnerRef.current, 0, 0);
           if (totalChanged) notifyTranscriptContentGrowth(panelRef.current, { syncOnly: true });
-          setRenderedWorking(false);
+          setRendered(false);
         }
       }
     };
     workingRafRef.current = requestAnimationFrame(step);
-  }, [working, reduceMotion, workingInPlace, scrollContainerRef]);
+  }, [visible, working, reduceMotion, workingInPlace, scrollContainerRef]);
 
   return (
     <div ref={panelRef} className={`workspace-details ${open ? "open" : ""}`} data-working={working || undefined}>
-      {renderedWorking && (
+      {rendered && (
         <div
           ref={workingRef}
-          className="working-indicator"
+          className={statusLabel.completed ? "worked-indicator" : "working-indicator"}
           role="status"
           aria-live="polite"
-          aria-label={workingBaseText !== null ? displayedWorkingText : undefined}
+          aria-label={statusLabel.text}
         >
-          <div ref={workingInnerRef} className="working-indicator-inner">
-            {workingBaseText !== null ? (
-              <>
-                <span className="working-indicator-label">{workingBaseText}</span>
-                <span className="working-indicator-dots" aria-hidden="true">
-                  <span className="working-indicator-dot">.</span>
-                  <span className="working-indicator-dot">.</span>
-                  <span className="working-indicator-dot">.</span>
-                </span>
-              </>
-            ) : (
-              displayedWorkingText
-            )}
+          <div ref={workingInnerRef} className="working-indicator-inner" aria-hidden="true">
+            <WorkingLabel {...statusLabel} reduceMotion={Boolean(reduceMotion)} />
           </div>
         </div>
       )}

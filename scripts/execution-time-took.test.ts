@@ -4,6 +4,7 @@ import { calculatePlannerDurationMs, formatSessionStartTime, formatTimeTookDurat
 import { calculateExecutionDurationMs, executionSessionTiming } from "../src/services/sessionMetrics.ts";
 import { formatToolDuration } from "../src/utils/toolTiming.ts";
 import type { Execution } from "../src/types.ts";
+import { executionTurnDurationMs, graphExecutionDurationMs, plannerTurnDurationMs } from "../src/services/transcriptDurations.ts";
 
 function createMockExecution(overrides: Partial<Execution> = {}): Execution {
   return {
@@ -22,6 +23,48 @@ function createMockExecution(overrides: Partial<Execution> = {}): Execution {
     ...overrides,
   };
 }
+
+test("turn duration includes fast replies but excludes live attempts and abandoned prefixes", () => {
+  const execution = createMockExecution({ completedAt: 1700 });
+  assert.equal(executionTurnDurationMs(execution), 700);
+  for (const override of [{ historyEndOffset: 42 }, { completedAt: null }, { status: "running" }, { startedAt: 0 }, { completedAt: 900 }]) {
+    assert.equal(executionTurnDurationMs({ ...execution, ...override }), undefined);
+  }
+  for (const status of ["paused", "aborted", "cancelled", "failed"]) {
+    assert.equal(executionTurnDurationMs({ ...execution, status }), 700);
+  }
+});
+
+test("turn duration uses the current Planner attempt rather than session totals", () => {
+  const turn = { planningId: "review", totalPlanningDuration: 3.5, roles: {}, modelDuration: 2 };
+  assert.equal(plannerTurnDurationMs(turn), 3500);
+  assert.equal(plannerTurnDurationMs({ ...turn, status: "running" }), undefined);
+  assert.equal(plannerTurnDurationMs({ ...turn, totalPlanningDuration: 0 }), undefined);
+});
+
+test("turn duration counts parallel Graph executions once and ignores earlier revisions", () => {
+  const state = { phase: "completed", events: [{ type: "graph_revised", sequence: 1, timestamp: 10000 }], executions: [
+    createMockExecution(), createMockExecution({ startedAt: 11000, completedAt: 20000 }),
+    createMockExecution({ startedAt: 13000, completedAt: 23000 }),
+  ] };
+  assert.equal(graphExecutionDurationMs(state), 12000);
+  assert.equal(graphExecutionDurationMs({ ...state, phase: "running" }), undefined);
+});
+
+test("Graph time excludes prior manual revisions and idle gaps before a follow-up", () => {
+  const state = { phase: "followup", events: [{ type: "manual_graph_revised", sequence: 1, timestamp: 10000 }],
+    executions: [createMockExecution(), createMockExecution({ startedAt: 11000, completedAt: 18000 }),
+      createMockExecution({ startedAt: 90000, completedAt: 96000 })],
+    mergers: [createMockExecution({ startedAt: 15000, completedAt: 20000 })] };
+  assert.equal(graphExecutionDurationMs(state), 15000);
+});
+
+test("Graph time stays hidden while a follow-up or standalone merger is running", () => {
+  const done = createMockExecution({ completedAt: 9000 });
+  const live = createMockExecution({ startedAt: 10000, completedAt: null, status: "running" });
+  assert.equal(graphExecutionDurationMs({ phase: "followup", executions: [done, live], events: [] }), undefined);
+  assert.equal(graphExecutionDurationMs({ phase: "completed", executions: [done], mergers: [live], events: [] }), undefined);
+});
 
 test("formatSessionStartTime renders a stable English timestamp for session details", () => {
   const local = new Date(2026, 9, 17, 16, 1, 16);

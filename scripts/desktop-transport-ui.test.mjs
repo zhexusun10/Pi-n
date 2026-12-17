@@ -198,6 +198,7 @@ async function setupContext({
         fullscreen: false,
         maximized: false,
         calls: [],
+        themes: [],
         shownShells: [],
         showAttempts: 0,
         showFailuresRemaining: initialWindowShowFailures,
@@ -225,6 +226,11 @@ async function setupContext({
             if (keepAwake.failWrite) return Promise.reject("Power request failed");
             keepAwake.enabled = args.enabled;
             return Promise.resolve();
+          }
+          if (cmd === "plugin:window|set_theme") {
+            windowState.themes.push(args.value);
+            if (windowState.failTheme) return Promise.reject("Native theme unavailable");
+            return Promise.resolve(null);
           }
           if (cmd === "plugin:window|show") {
             windowState.showAttempts += 1;
@@ -1163,6 +1169,9 @@ test("Windows Mica titlebar exposes the native backdrop and keeps the canvas opa
     const bar = page.locator(".desktop-titlebar.is-windows");
     const canvas = page.locator(".app-shell");
     await bar.waitFor();
+    await page.locator("html[data-windows-theme-ready]").waitFor();
+    const themes = () => page.evaluate(() => window.__TEST_WINDOW__.state.themes);
+    assert.deepEqual(await themes(), [null], "the window starts in native system mode");
     for (const layer of ["html", "body", "#root", ".app-background-root"]) {
       assert.equal(await page.locator(layer).evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)", layer);
     }
@@ -1172,9 +1181,28 @@ test("Windows Mica titlebar exposes the native backdrop and keeps the canvas opa
     assert.equal(await bar.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
     assert.equal(await bar.evaluate(el => getComputedStyle(el).borderBottomWidth), "0px", "Mica titlebar has no bottom divider");
     await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForFunction(() => document.documentElement.classList.contains("dark"));
+    const darkCanvas = await canvas.evaluate(el => getComputedStyle(el).backgroundColor);
+    assert.notEqual(darkCanvas, "rgb(255, 255, 255)");
+    assert.notEqual(darkCanvas, "rgba(0, 0, 0, 0)");
+    assert.equal(await bar.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)", "dark Mica remains visible");
+    await page.waitForFunction(light => getComputedStyle(document.querySelector('.desktop-window-control')).color !== light, lightControlColor);
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.waitForFunction(() => !document.documentElement.classList.contains("dark"));
     assert.equal(await bar.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
-    assert.equal(await control.evaluate(el => getComputedStyle(el).color), lightControlColor, "caption controls stay dark on the light tint");
     assert.equal(await canvas.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(255, 255, 255)");
+    assert.deepEqual(await themes(), [null], "OS changes must not pin the window to a manual theme");
+    await page.locator(".sidebar-theme-btn").click();
+    await page.waitForFunction(() => window.__TEST_WINDOW__.state.themes.at(-1) === "dark");
+    await page.locator("html.dark[data-windows-theme-ready]").waitFor();
+    assert.equal(await bar.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
+    await page.reload();
+    await page.waitForFunction(() => window.__TEST_WINDOW__.state.shownShells.length === 1);
+    assert.deepEqual(await themes(), ["dark"], "apply the saved tint before revealing the window");
+    await page.evaluate(() => { window.__TEST_WINDOW__.state.failTheme = true; });
+    await page.locator(".sidebar-theme-btn").click();
+    await page.waitForFunction(() => window.__TEST_WINDOW__.state.themes.at(-1) === "light");
+    assert.equal(await bar.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(255, 255, 255)", "fall back to an opaque bar on IPC failure");
     await page.evaluate(() => window.__TEST_WINDOW__.setFullscreen(true));
     await bar.waitFor({ state: "hidden" });
     assert.equal(await canvas.evaluate(el => el.getBoundingClientRect().top), 0);

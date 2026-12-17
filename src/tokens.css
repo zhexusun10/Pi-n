@@ -18,6 +18,8 @@
   --sidebar-active-bg: #F2F2F2;
   --code-chip-rgb: var(--neutral-ink-rgb);
   --inline-code-bg: #F2F2F2;
+  --code-block-bg: #0B0F17;
+  --thinking-code-bg: #F8FAFC;
 
   /* 边框、分割线与容器圆角 */
   --radius-compact: 11px;
@@ -47,7 +49,7 @@
   --text-inverse: #FFFFFF;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 
-  /* 品牌色体系（三色标识保留原色；交互重点色默认采用经典蓝，可在 UI 设置切换为黑色） */
+  /* 品牌色体系（三色标识保留原色，交互重点色默认为经典蓝） */
   --pi-coral: #F09082;
   --pi-blue: #4D9ABF;
   --pi-yellow: #F1BE58;
@@ -69,7 +71,7 @@
   --accent: var(--blue-accent-color);
   --accent-color: var(--blue-accent-color);
 
-  /* 黑色重点色与设置预览共用的中性色 */
+  /* 中性色重点色与设置预览共用，沿用 black 作为存储值 */
   --black-accent-rgb: var(--neutral-ink-rgb);
   --black-accent-color: rgb(var(--black-accent-rgb));
   --black-accent-card-rgb: 240 240 240;
@@ -77,6 +79,7 @@
 
   /* 危险与警告状态 */
   --status-danger: #EF4444;
+  --on-danger: #FFFFFF;
   --status-error: #EF4444;
   --status-danger-subtle: #FEF2F2;
   --status-danger-border: #FECACA;
@@ -112,6 +115,7 @@
   --bg-scrim: rgba(15, 23, 42, 0.12);
   /* 弹窗表面阴影：所有对话框共用同一层投影 */
   --shadow-modal: 0 16px 36px -4px rgb(var(--shadow-rgb) / 0.16), 0 4px 12px -2px rgb(var(--shadow-rgb) / 0.06);
+  --graph-grid-dot: #D4D4D4;
   --graph-edge-default: var(--text-tertiary);
   --graph-edge-feedback: #8B5CF6;
   --graph-edge-feedback-bg: #F5F3FF;
@@ -152,7 +156,7 @@
   --selected-node-shadow: 0 0 0 var(--task-node-ring-width, 3px) var(--brand-subtle), 0 4px 12px rgb(var(--shadow-rgb) / 0.1);
 }
 
-/* 黑色重点色：灰色消息气泡 + 黑色输入框/呼吸灯/按钮 */
+/* 中性色：灰色消息气泡，控件与呼吸灯随主题切换深浅 */
 :root[data-accent-color="black"] {
   --bg-surface-hover: var(--black-accent-card-bg);
   --border-hover: #D4D4D4;
@@ -222,4 +226,104 @@
   --running-pulse-glow: rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.4);
   --running-card-rgb: var(--custom-accent-rgb, var(--blue-accent-rgb));
   --running-status-color: var(--brand-default);
+}
+
+/* Keep the reading surface charcoal, with softer whites for long transcripts. */
+:root.dark {
+  color-scheme: dark;
+  --bg-canvas: #1C1C1E;
+  --bg-surface: #232326;
+  --bg-surface-hover: #323236;
+  --border-subtle: #313135;
+  --border-default: #3D3D42;
+  --border-hover: #59595F;
+  --neutral-ink-rgb: 226 226 230;
+  --text-secondary: #B6B6BE;
+  --text-tertiary: #A2A2AB;
+  --text-inverse: var(--bg-canvas);
+  --text-on-code: #DADCE3;
+  --inline-code-bg: #36363B;
+  --code-block-bg: #191A1E;
+  --thinking-code-bg: var(--bg-surface);
+  --sidebar-text-primary: var(--text-primary);
+  --sidebar-text-inactive: #C8C8CE;
+  --sidebar-text-active: #ECECEF;
+  --sidebar-hover-bg: #29292D;
+  --sidebar-active-bg: #323236;
+  --pi-ink: var(--text-primary);
+  --pin-neutral: var(--text-secondary);
+  --bg-overlay: rgb(6 7 10 / 60%);
+  --bg-scrim: rgb(6 7 10 / 44%);
+  --shadow-rgb: 5 6 9;
+  --scrollbar-thumb: rgb(220 220 230 / 24%);
+  --scrollbar-thumb-active: rgb(220 220 230 / 42%);
+
+  --blue-accent-rgb: 133 178 255;
+  --blue-accent-hover: #A8CAFF;
+  --blue-card-bg: #26344B;
+  --blue-card-border: #354A69;
+  --black-accent-card-rgb: 51 51 56;
+  --brand-hover: color-mix(in srgb, var(--brand-default) 85%, white);
+  --brand-active: color-mix(in srgb, var(--brand-default) 75%, white);
+  --brand-subtle: var(--blue-card-bg);
+  --brand-border: var(--blue-card-border);
+  --brand-tint: rgb(var(--blue-accent-rgb) / 14%);
+  --composer-hover-bg: var(--bg-surface-hover);
+  --composer-banner-border: var(--brand-border);
+  --user-bubble-text: var(--text-primary);
+  --running-card-rgb: var(--blue-accent-rgb);
+  --running-status-color: var(--brand-default);
+
+  --status-danger: #FF9191;
+  --on-danger: var(--bg-canvas);
+  --status-error: var(--status-danger);
+  --status-danger-subtle: #40282D;
+  --status-danger-border: #704046;
+  --status-danger-text: #FFB5B5;
+  --status-danger-strong: #FFA5A5;
+  --status-success: #70D5AE;
+  --status-success-subtle: #1C3630;
+  --status-success-border: #335C4F;
+  --status-success-strong: #86E2BD;
+  --provider-credentials-bg: var(--status-success-subtle);
+  --provider-credentials-border: var(--status-success-border);
+  --provider-credentials-text: var(--status-success-strong);
+  --status-warning: #F3BE72;
+  --status-warning-subtle: #3A3023;
+  --status-warning-border: #685234;
+  --status-warning-text: #F5CC92;
+  --status-blocked-text: var(--text-secondary);
+  --graph-grid-dot: #424247;
+  --graph-edge-feedback: #BFA2FA;
+  --graph-edge-feedback-bg: #342A4C;
+  --graph-edge-feedback-text: #CEB5FF;
+  --graph-running-border: #7296CB;
+}
+
+:root.dark[data-accent-color="black"] {
+  --brand-subtle: var(--black-accent-card-bg);
+  --brand-border: var(--border-hover);
+  --brand-tint: rgb(var(--black-accent-rgb) / 10%);
+  --running-card-rgb: var(--black-accent-rgb);
+}
+
+/* Adapt the saved colors for dark backgrounds without changing the user's hex values. */
+:root.dark[data-accent-color="custom"],
+:root.dark .settings-accent-preview.is-custom {
+  --dark-custom-accent: rgb(var(--custom-accent-dark-rgb));
+  --dark-custom-bubble: color-mix(in srgb, var(--custom-accent-secondary-color) 12%, var(--bg-canvas));
+  --dark-custom-border: color-mix(in srgb, var(--dark-custom-accent) 18%, var(--dark-custom-bubble));
+}
+
+:root.dark[data-accent-color="custom"] {
+  --brand-default: var(--dark-custom-accent);
+  --brand-subtle: var(--dark-custom-bubble);
+  --brand-border: var(--dark-custom-border);
+  --brand-tint: color-mix(in srgb, var(--brand-default) 14%, transparent);
+  --brand-tint-strong: var(--brand-tint);
+  --brand-ring: var(--brand-tint);
+  --user-bubble-bg: var(--brand-subtle);
+  --user-bubble-border: var(--brand-border);
+  --running-pulse-glow: rgb(var(--custom-accent-dark-rgb) / 0.4);
+  --running-card-rgb: var(--custom-accent-dark-rgb);
 }

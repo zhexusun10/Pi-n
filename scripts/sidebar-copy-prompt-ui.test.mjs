@@ -1211,6 +1211,82 @@ test("collapsed sidebar lists leave the tab order and the edge never takes focus
   } finally { await context.close(); }
 });
 
+test("theme motion crossfades the canvas and lets the latest toggle win", async () => {
+  const { context, page } = await openApp(async () => false, "en", "no-preference");
+  const errors = [];
+  page.on("pageerror", error => errors.push(String(error)));
+  try {
+    const toggle = page.locator(".sidebar-theme-btn");
+    const started = await toggle.evaluate(async button => {
+      const start = document.startViewTransition.bind(document);
+      let transition;
+      document.startViewTransition = update => transition = start(update);
+      button.click();
+      await transition.ready;
+      const layers = document.getAnimations().map(animation => animation.effect.pseudoElement);
+      button.click();
+      await transition.finished;
+      return layers;
+    });
+    assert.ok(started.includes("::view-transition-new(root)"));
+    assert.ok(started.includes("::view-transition-new(theme-icon)"));
+    await expect(toggle).toHaveAccessibleName("Switch to dark mode");
+    await expect(page.locator("html")).not.toHaveClass(/theme-transition|dark/);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const instant = await toggle.evaluate(button => {
+      button.click();
+      return document.documentElement.matches(".dark:not(.theme-transition)");
+    });
+    assert.equal(instant, true);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("sidebar theme switch aligns with Add and restores a readable dark canvas on reload", async () => {
+  const { context, page } = await openApp(async () => false);
+  try {
+    const toggle = page.locator(".sidebar-theme-btn");
+    await expect(toggle).toHaveAccessibleName("Switch to dark mode");
+    const centers = await page.locator(".sidebar-add-btn svg, .sidebar-theme-btn svg").evaluateAll(icons => icons.map(icon => {
+      const { left, width } = icon.getBoundingClientRect();
+      return left + width / 2;
+    }));
+    assert.equal(centers.length, 3);
+    assert.ok(Math.max(...centers) - Math.min(...centers) < 0.5);
+    const canvas = page.locator(".app-shell");
+    const light = await canvas.evaluate(el => getComputedStyle(el).backgroundColor);
+    const gridColors = selector => page.locator(selector).evaluate(el => {
+      const style = getComputedStyle(el);
+      return [...new Set(["--grid-coral", "--grid-blue", "--grid-yellow"].map(name => style.getPropertyValue(name)))];
+    });
+    assert.equal((await gridColors(".landing-page-grid")).length, 3);
+    await toggle.press("Enter");
+    await expect(toggle).toHaveAccessibleName("Switch to light mode");
+    const { background, contrast } = await canvas.evaluate(el => {
+      const style = getComputedStyle(el);
+      const luminance = rgb => rgb.match(/\d+/g).reduce((total, value, i) => {
+        const c = Number(value) / 255;
+        return total + [0.2126, 0.7152, 0.0722][i] * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+      }, 0);
+      return { background: style.backgroundColor, contrast: (luminance(style.color) + 0.05) / (luminance(style.backgroundColor) + 0.05) };
+    });
+    assert.notEqual(background, "rgb(0, 0, 0)");
+    assert.ok(contrast >= 7, `dark text contrast: ${contrast}`);
+    await page.reload();
+    await expect(toggle).toHaveAccessibleName("Switch to light mode");
+    await expect(canvas).toHaveCSS("background-color", background);
+    const lines = await gridColors(".landing-page-grid");
+    assert.equal(lines.length, 1);
+    await page.locator(".sidebar-bottom-btn").click();
+    await expect(page.getByRole("radio", { name: /Light gray grid/ })).toBeChecked();
+    assert.deepEqual(await gridColors(".settings-background-preview-grid"), lines);
+    await page.keyboard.press("Escape");
+    await toggle.click();
+    await expect(canvas).toHaveCSS("background-color", light);
+    assert.equal((await gridColors(".landing-page-grid")).length, 3);
+  } finally { await context.close(); }
+});
+
 test("the Chinese sidebar localizes navigation labels and project actions", { timeout: 30_000 }, async () => {
   const { context, page } = await openApp(async () => false, "zh-CN");
   try {
@@ -1218,6 +1294,7 @@ test("the Chinese sidebar localizes navigation labels and project actions", { ti
     await header.getByText("工作区", { exact: true }).waitFor();
     await page.locator(".runs-label").getByText("对话", { exact: true }).waitFor();
     await expect(page.locator(".sidebar-bottom").getByRole("button", { name: "设置", exact: true })).toHaveText("设置");
+    await expect(page.locator(".sidebar-theme-btn")).toHaveAccessibleName("切换到深色模式");
     await header.getByRole("button", { name: "收起项目列表", exact: true }).press("Enter");
     await header.getByRole("button", { name: "展开项目列表", exact: true }).press("Enter");
     await header.locator(".sidebar-section-main").hover();

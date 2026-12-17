@@ -379,9 +379,9 @@ test("follow-up in a planning_failed compile conversation stays in the same Run 
 test("post-task review output starts after a divider instead of continuing the planned turn", { timeout: 45_000 }, async () => {
   const config = { repository: "/mock/review-divider", model: "test/model", thinkingLevel: "medium", maxParallel: 2, maxFeedback: 3,
     autoApprove: false, postTaskReview: true };
-  const initial = { planningId: "plan-initial", status: "completed", createdAt: 1, runId: "review-divider-run",
+  const initial = { planningId: "plan-initial", status: "completed", createdAt: 1, runId: "review-divider-run", totalPlanningDuration: 156.3,
     repository: config.repository, roles: { planner: { sessionId: "review-session", sessionStart: 1 } } };
-  const review = { planningId: "plan-review", status: "completed", createdAt: 2, runId: "review-divider-run",
+  const review = { planningId: "plan-review", status: "completed", createdAt: 2, runId: "review-divider-run", totalPlanningDuration: 4.9,
     repository: config.repository, roles: { planner: { sessionId: "review-session", sessionStart: 1 } } };
   const completed = { runId: "review-divider-run", config, planType: "graph", phase: "completed", approved: true,
     paused: false, base: "", feedbackCounts: {}, plan: null, executions: [],
@@ -436,6 +436,8 @@ test("post-task review output starts after a divider instead of continuing the p
     assert.ok(planned < divider && divider < reviewRow,
       `the review must sit below a divider, not inside the planned turn: ${JSON.stringify(rows)}`);
     assert.equal(rows.filter(text => text === "divider").length, 1, "one divider per review turn");
+    await expect(page.locator(".workspace-details .worked-indicator")).toHaveText("Worked for 4s");
+    assert.equal(await page.locator(".planning-activity .turn-duration").count(), 0, "time belongs only in the footer");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

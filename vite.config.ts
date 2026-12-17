@@ -33,9 +33,10 @@ export default defineConfig({
           // Only English sessions load this dictionary.
           if (path.endsWith("/src/i18n/en.ts")) return "i18n-en";
           if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(path)) return "react";
-          // This small primitive is shared by Settings and the transcript.
-          // Keep dialog static imports limited to already-loaded UI modules.
-          if (path.endsWith("/src/components/CollapsibleCardBody.tsx")) return "ui-vendor";
+          // Settings, the shell and the transcript share these UI primitives.
+          // Keep them in the existing startup chunk so dialogs can retry independently.
+          if (path.endsWith("/src/components/CollapsibleCardBody.tsx") ||
+              path.endsWith("/src/services/displayPreferences.ts")) return "ui-vendor";
           if (/\/node_modules\/(?:tailwind-merge|clsx|lucide-react)\//.test(path)) return "ui-vendor";
           // Keep React Flow in the lazy GraphCanvas module. A failed static
           // vendor dependency would remain rejected even after a canvas retry.

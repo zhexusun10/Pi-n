@@ -390,7 +390,7 @@
   align-items: flex-start;
   gap: 8px;
   padding: 6px 10px 6px 8px;
-  background: #ffffff;
+  background: var(--bg-canvas);
   border: var(--border-width) solid var(--border-default, #E7E7E7);
   border-radius: var(--radius-compact);
   box-shadow: 0 1px 2px rgb(var(--shadow-rgb) / 0.04);
@@ -399,8 +399,8 @@
 }
 
 .prompt-box-file-badge:hover {
-  border-color: #CBD5E1;
-  background: #ffffff;
+  border-color: var(--border-hover);
+  background: var(--bg-canvas);
   box-shadow: 0 1px 3px rgb(var(--shadow-rgb) / 0.06);
 }
 
@@ -471,7 +471,7 @@
 }
 
 .prompt-box-file-remove-btn:hover {
-  background: rgba(0, 0, 0, 0.06);
+  background: rgb(var(--neutral-ink-rgb) / 6%);
   color: var(--text-primary);
 }
 
@@ -692,11 +692,10 @@
 }
 
 .prompt-box-mode-btn.active {
-  color: #ffffff;
+  color: var(--text-inverse);
 }
 
 .prompt-box-mode-btn.active .prompt-box-mode-text {
-  color: #ffffff;
   font-weight: var(--font-weight-semibold);
 }
 
@@ -893,7 +892,7 @@
   pointer-events: none;
   transform: translateX(-8px) scale(.84);
 }
-.composer-tool-items button:is(:hover, :focus-visible):enabled { background: rgb(0 0 0 / 4%); color: var(--text-primary); }
+.composer-tool-items button:is(:hover, :focus-visible):enabled { background: rgb(var(--neutral-ink-rgb) / 6%); color: var(--text-primary); }
 .composer-tool-items button:disabled:not([inert]) { opacity: 0.4; cursor: default; }
 .composer-tool-tip {
   position: absolute; z-index: 3; left: 50%; bottom: calc(100% + 5px);

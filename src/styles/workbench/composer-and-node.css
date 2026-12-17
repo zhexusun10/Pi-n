@@ -257,7 +257,7 @@
   box-sizing: border-box;
   padding: 5px 10px;
   margin-bottom: 6px;
-  background: #ffffff;
+  background: var(--bg-canvas);
   border: var(--border-width) solid var(--composer-banner-border);
   box-shadow: var(--composer-banner-shadow);
   border-radius: var(--radius-compact);
@@ -423,7 +423,7 @@
 .create-node-form .form-field input,
 .create-node-form .form-field select,
 .create-node-form .form-field textarea {
-  background: #fff;
+  background: var(--bg-canvas);
 }
 
 .create-node-form .form-field input,

@@ -124,11 +124,11 @@ button.transcript-error-toggle {
 .transcript-error-icon,
 .transcript-error-count {
   flex-shrink: 0;
-  color: #ef4444;
+  color: var(--status-danger);
 }
 
 .transcript-error-label {
-  color: #ef4444;
+  color: var(--status-danger);
   font-size: 12px;
   font-weight: 500;
 }
@@ -293,16 +293,19 @@ button.transcript-error-toggle {
   color: var(--running-status-color);
 }
 
-.tool-status.success {
-  color: #10b981;
+.tool-status.success,
+.meta-val.success {
+  color: var(--status-success);
 }
 
-.tool-status.error {
-  color: #ef4444;
+.tool-status.error,
+.meta-val.error {
+  color: var(--status-error);
 }
 
-.tool-status.warning {
-  color: #f59e0b;
+.tool-status.warning,
+.meta-val.warning {
+  color: var(--status-warning);
 }
 
 .tool-status.interrupted {
@@ -353,18 +356,6 @@ button.transcript-error-toggle {
   font-weight: 600;
 }
 
-.meta-val.success {
-  color: #10b981;
-}
-
-.meta-val.error {
-  color: #ef4444;
-}
-
-.meta-val.warning {
-  color: #f59e0b;
-}
-
 .meta-val.neutral {
   color: var(--text-primary);
 }
@@ -411,7 +402,7 @@ button.transcript-error-toggle {
   font-family: var(--font-mono, monospace);
   font-size: 12px;
   line-height: 20px;
-  background: #0f141c;
+  background: var(--code-block-bg);
   color: var(--text-on-code);
   padding: 8px 10px;
   border-radius: var(--radius-compact);

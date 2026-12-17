@@ -13,7 +13,6 @@
         "fullscreen": false,
         "dragDropEnabled": false,
         "decorations": false,
-        "theme": "Light",
         "noRedirectionBitmap": true,
         "visible": false,
         "backgroundColor": "#FFFFFF"

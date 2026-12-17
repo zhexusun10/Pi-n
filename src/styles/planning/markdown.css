@@ -39,7 +39,7 @@
   aspect-ratio: var(--card-ratio);
   border-radius: var(--radius-compact);
   background: var(--bg-canvas, #FFFFFF);
-  border: var(--border-width) solid rgba(15, 23, 42, 0.1);
+  border: var(--border-width) solid var(--border-default);
   box-shadow: 0 2px 6px rgb(var(--shadow-rgb) / 0.06), 0 10px 26px -8px rgb(var(--shadow-rgb) / 0.14);
   overflow: hidden;
   transform-origin: 50% 62%;
@@ -554,7 +554,7 @@
 .markdown-content pre {
   margin: 10px 0;
   padding: 10px 12px;
-  background: #0b0f17;
+  background: var(--code-block-bg);
   border-radius: var(--radius-compact);
   border: var(--border-width) solid var(--border-default);
   overflow-x: auto;
@@ -581,7 +581,7 @@
   min-width: 0;
   margin: var(--markdown-block-gap, 10px) 0;
   padding-right: 36px;
-  background: #0b0f17;
+  background: var(--code-block-bg);
   border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-compact);
   overflow: hidden;
@@ -607,7 +607,7 @@
 }
 
 .thinking-markdown .code-block-wrapper {
-  background: #f8fafc;
+  background: var(--thinking-code-bg);
   border-radius: var(--radius-compact);
 }
 
@@ -676,7 +676,7 @@
 
 .markdown-content .math-error {
   font-family: var(--font-mono, monospace);
-  color: #dc2626;
+  color: var(--status-danger-strong);
   overflow-wrap: anywhere;
 }
 

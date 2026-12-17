@@ -4,6 +4,8 @@ import { motion } from "motion/react";
 import { Snapshot, GraphNode } from "../../../types";
 import { computeExecutionLayers } from "../../../hooks/useGraphElements";
 import { PublicationCompletedDetails } from "../../PublicationCompletedDetails";
+import { graphExecutionDurationMs } from "../../../services/transcriptDurations";
+import { formatTimeTookDuration } from "../../ExecutionTimeTook";
 
 export function ExecutionOverview({ state, completed, publicationWorking, hasCompletedPublication, repository, onSelectNode }: {
   state: Snapshot;
@@ -35,6 +37,7 @@ export function ExecutionOverview({ state, completed, publicationWorking, hasCom
     return batches;
   }, [state.graph, state.plan]);
 
+  const executionMs = graphExecutionDurationMs(state);
   const totalGraphNodes = state.graph.nodes.length;
   const summaryBatchCount = Math.max(summaryBatches.length, state.plan?.executionBatches.length ?? 0, totalGraphNodes > 0 ? 1 : 0);
   const privateBatch = state.privateBatch ?? [];
@@ -76,6 +79,10 @@ export function ExecutionOverview({ state, completed, publicationWorking, hasCom
               <span>{t("{0} 拓扑边", state.graph.edges.length)}</span>
               <span className="plan-summary-sep" aria-hidden="true">·</span>
               <span className="plan-summary-completed">{t("已完成 {0}/{1}", completed, totalGraphNodes)}</span>
+              {executionMs != null && <>
+                <span className="plan-summary-sep" aria-hidden="true">·</span>
+                <span>{t("执行用时 {0}", formatTimeTookDuration(executionMs))}</span>
+              </>}
             </span>
           )}
           {privateBatch.length > 0 && (

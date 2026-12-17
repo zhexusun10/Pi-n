@@ -141,6 +141,26 @@ body {
   background: var(--bg-canvas);
 }
 
+/* Crossfade the whole view together, including canvas content and portals. */
+:root.theme-transition::view-transition {
+  pointer-events: none;
+}
+
+:root.theme-transition::view-transition-old(root),
+:root.theme-transition::view-transition-new(root) {
+  animation-duration: 260ms;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Older webviews can still ease the main reading surfaces. */
+@supports not (view-transition-name: root) {
+  @media (prefers-reduced-motion: no-preference) {
+    body, .app-shell, .settings-modal, .settings-sections, .settings-nav {
+      transition: background-color 260ms ease, color 260ms ease;
+    }
+  }
+}
+
 /* Keep outline icons the same weight at every size. The solid composer glyphs,
    brand mark and decorative SVG artwork retain their own styling. */
 svg.lucide[fill="none"]:not(.prompt-box-stop-icon) > *,
@@ -295,7 +315,7 @@ h3 {
 }
 
 .desktop-titlebar.is-windows {
-  background: #FFFFFF;
+  background: var(--bg-canvas);
   border-bottom: var(--border-width) solid var(--border-default);
 }
 
@@ -337,12 +357,12 @@ h3 {
 
 .desktop-window-control:hover {
   filter: none;
-  background: rgba(15, 23, 42, 0.06);
+  background: rgb(var(--neutral-ink-rgb) / 6%);
   color: var(--text-primary);
 }
 
 .desktop-window-control:active {
-  background: rgba(15, 23, 42, 0.1);
+  background: rgb(var(--neutral-ink-rgb) / 10%);
 }
 
 .desktop-window-control.is-close:hover {
@@ -366,15 +386,14 @@ h3 {
   flex-direction: column;
 }
 
-/* Native DWM supplies the backdrop only when the Windows shell opted in. */
-:root[data-windows-titlebar-mica],
-:where(html[data-windows-titlebar-mica]) body,
-:where(html[data-windows-titlebar-mica]) .app-background-root {
+/* Expose the native material only after both Mica and its tint are ready. */
+:root[data-windows-titlebar-mica][data-windows-theme-ready],
+:where(html[data-windows-titlebar-mica][data-windows-theme-ready]) body,
+:where(html[data-windows-titlebar-mica][data-windows-theme-ready]) .app-background-root {
   background: transparent;
 }
 
-:where(html[data-windows-titlebar-mica]) .desktop-titlebar.is-windows {
-  /* Let the native light Mica supply the wallpaper tint. */
+:where(html[data-windows-titlebar-mica][data-windows-theme-ready]) .desktop-titlebar.is-windows {
   background: transparent;
   border-bottom: 0;
 }

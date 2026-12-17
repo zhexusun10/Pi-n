@@ -137,6 +137,14 @@
   opacity: 1;
 }
 
+:root.dark .landing-background > svg {
+  opacity: 0.32;
+}
+
+:root.dark .landing-background > :is(.landing-page-custom-image, .landing-page-custom-code) {
+  opacity: 0.45;
+}
+
 .landing-background > * {
   display: block;
   width: 100%;
@@ -211,8 +219,14 @@
   translate: clamp(calc(-1 * var(--title-gutter)), var(--mode-center-offset, 0px), var(--title-gutter)) 0;
 }
 
-/* Three-colour notebook grid in the icon palette. A yellow vertical and a
-   blue horizontal line cross at the centre of the content region. */
+/* Keep the same grid geometry in both modes and in the Settings preview. */
+:root.dark :is(.landing-page-grid, .settings-background-preview-grid) {
+  --grid-line: rgb(var(--neutral-ink-rgb) / 11%);
+  --grid-coral: var(--grid-line);
+  --grid-blue: var(--grid-line);
+  --grid-yellow: var(--grid-line);
+}
+
 .landing-page-grid,
 .settings-background-preview.settings-background-preview-grid {
   --grid-cell: 60px;

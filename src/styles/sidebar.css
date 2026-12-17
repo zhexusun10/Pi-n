@@ -587,12 +587,13 @@
 
 .keyboard-context-menu .context-menu-item:focus-visible:not(:disabled) {
   background: var(--brand-default);
-  color: #FFFFFF;
+  color: var(--text-inverse);
   outline-offset: -2px;
 }
 
 .keyboard-context-menu .context-menu-item.danger:focus-visible:not(:disabled) {
   background: var(--status-danger);
+  color: var(--on-danger);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -635,7 +636,7 @@
 
 .context-menu-item:hover:not(:disabled) {
   background: var(--brand-default);
-  color: #FFFFFF;
+  color: var(--text-inverse);
 }
 
 .context-menu-item:disabled {
@@ -654,7 +655,7 @@
 
 .context-menu-item.danger:hover:not(:disabled) {
   background: var(--status-danger);
-  color: #FFFFFF;
+  color: var(--on-danger);
 }
 
 .context-menu-divider {
@@ -741,8 +742,8 @@
 
 .context-menu-pin-swatch.is-color-black,
 .run-pin-dot.is-color-black {
-  background: #18181B;
-  --pin-glow: rgba(24, 24, 27, 0.35);
+  background: var(--pin-neutral, #18181B);
+  --pin-glow: rgb(var(--neutral-ink-rgb) / 35%);
 }
 
 .context-menu-pin-swatch.is-color-coral,

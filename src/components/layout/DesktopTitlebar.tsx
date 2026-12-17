@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { isMacosTauriDesktop, isWindowsTauriDesktop } from "../../services/apiBase";
+import { useThemePreference } from "../../services/displayPreferences";
 
 export type DesktopTitlebarPlatform = "macos" | "windows" | null;
 
@@ -27,6 +28,8 @@ export function useDesktopTitlebar(): DesktopTitlebarState {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const syncSeqRef = useRef(0);
+  const theme = useThemePreference();
+  const nativeThemeReady = useRef<Promise<void> | null>(null);
 
   const visible = platform !== null && !isFullscreen;
 
@@ -42,6 +45,28 @@ export function useDesktopTitlebar(): DesktopTitlebarState {
     };
   }, [platform, visible]);
 
+  useLayoutEffect(() => {
+    if (platform !== "windows") return;
+    const root = document.documentElement;
+    let active = true;
+    nativeThemeReady.current = (async () => {
+      try {
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        if (!active) return;
+        // Pass the preference, not the resolved color. null lets Windows keep
+        // updating both Mica and WebView2's prefers-color-scheme on OS changes.
+        await getCurrentWindow().setTheme(theme === "system" ? null : theme);
+        if (active) root.setAttribute("data-windows-theme-ready", "");
+      } catch {
+        // Keep an opaque titlebar if this host cannot match the native tint.
+      }
+    })();
+    return () => {
+      active = false;
+      root.removeAttribute("data-windows-theme-ready");
+    };
+  }, [platform, theme]);
+
   useEffect(() => {
     if (platform !== "windows") return;
     if ((window as { __PI_N_START_HIDDEN__?: boolean }).__PI_N_START_HIDDEN__) return;
@@ -53,6 +78,7 @@ export function useDesktopTitlebar(): DesktopTitlebarState {
     const reveal = async (attempt = 0) => {
       try {
         const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        await nativeThemeReady.current;
         if (active) await getCurrentWindow().show();
       } catch (error) {
         if (!active) return;

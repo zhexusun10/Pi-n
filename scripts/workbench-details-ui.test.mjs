@@ -284,7 +284,7 @@ test("follow-up send and completion keep the bottom session-details bar free of 
               const out = assistant(`Follow-up ${turnNum} completed.`);
               const execId = `exec-${turnNum}`;
               const execNext = { id: execId, node: "task", status: "completed", revision: turnNum, attempt: turnNum,
-                startedAt: Date.now(), completedAt: Date.now(), sessionId: "s1", worktree: repository,
+                startedAt: Date.now() - (turnNum === 2 ? 156_000 : 3_000), completedAt: Date.now(), sessionId: "s1", worktree: repository,
                 before: `h${turnNum - 1}`, after: `h${turnNum}`, output: out, outputBytes: Buffer.byteLength(out) };
               current = {
                 ...current, phase: "completed",
@@ -316,6 +316,8 @@ test("follow-up send and completion keep the bottom session-details bar free of 
 
     const input = page.locator(".pane-bottom-chat textarea");
     const idlePlaceholder = await input.getAttribute("placeholder");
+    const elapsed = page.locator(".workspace-details > .worked-indicator");
+    await expect(elapsed).toHaveText("Worked for <1s");
     await input.fill("Follow-up message");
     const baselineTop = await page.locator(".workspace-details-summary").evaluate(el => el.getBoundingClientRect().top);
 
@@ -331,8 +333,10 @@ test("follow-up send and completion keep the bottom session-details bar free of 
         const output = document.querySelector('[data-execution-id="exec-2"] .execution-transcript-content');
         if (summary) {
           const summaryTop = summary.getBoundingClientRect().top;
+          const words = document.querySelectorAll('.worked-indicator-words > span');
           window.__footerSamples.push({
             top: summaryTop,
+            revealing: words.length === 4 && Number(getComputedStyle(words[0]).opacity) > Number(getComputedStyle(words[3]).opacity),
             followTop: followUp?.getBoundingClientRect().top ?? null,
             replyVisible: Boolean(output?.querySelector(".chat-message-assistant") && Number(getComputedStyle(output).opacity) > 0),
             innerGap: inner ? summaryTop - (inner.top + inner.height / 2) : null,
@@ -370,15 +374,20 @@ test("follow-up send and completion keep the bottom session-details bar free of 
     assert.ok(frames.every(frame => Math.abs(frame.followTop - frames[0].followTop) <= 1),
       `the plain follow-up moved before any reply was added: ${JSON.stringify(frames)}`);
     assert.equal(await working.isVisible(), true, "the indicator stays visible while the completed reply is loading");
+    const prefix = await working.locator('.working-indicator-prefix').elementHandle();
+    const prefixBefore = await prefix.boundingBox();
     firstReply.resolve();
     await page.getByText("Follow-up 2 completed.", { exact: true }).waitFor();
     await working.waitFor({ state: "detached" });
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(elapsed).toHaveText("Worked for 2m 36s");
+    await expect(elapsed.locator('.worked-indicator-words > span').last()).toHaveCSS('opacity', '1');
+    assert.deepEqual(await prefix.boundingBox(), prefixBefore, 'the original Work prefix stays in place');
 
     const samples = await page.evaluate(() => {
       window.__recordingFooter = false;
       return window.__footerSamples;
     });
+    assert.ok(samples.some(sample => sample.revealing), 'the suffix reveals from left to right, not as a single fade');
     const measureGaps = () => page.locator(".workspace-details-summary").evaluate(summary => {
       const bar = summary.getBoundingClientRect();
       const reply = document.querySelector('[data-execution-id="exec-2"]');
@@ -427,9 +436,9 @@ test("follow-up send and completion keep the bottom session-details bar free of 
       assert.ok(gaps.textGaps.every((gap, i) => Math.abs(gap - spacing[i]) <= 1),
         `tool spacing should match from the bubble stroke and the reply text: ${JSON.stringify(gaps)}`);
     }
-    assert.ok(Math.abs(gaps.footerGap - 1) < 1, "reply tools end 1px above session details");
-    assert.ok(Math.abs(gaps.above - 14) <= 1 && Math.abs(gaps.below - 16) <= 1,
-      `finished reply should leave 14px above and 16px below session details: ${JSON.stringify(gaps)}`);
+    assert.ok(Math.abs(gaps.footerGap - 25) < 1, "reply tools leave one 24px slot for Worked for above session details");
+    assert.ok(Math.abs(gaps.above - 38) <= 1 && Math.abs(gaps.below - 16) <= 1,
+      `the elapsed row should not change the other footer gaps: ${JSON.stringify(gaps)}`);
     const replyFrames = samples.filter(frame => frame.followTop !== null);
     assert.ok(replyFrames.every(frame => frame.innerGap !== null || frame.replyVisible),
       `the waiting row disappeared before the reply was visible: ${JSON.stringify(replyFrames)}`);
@@ -440,10 +449,11 @@ test("follow-up send and completion keep the bottom session-details bar free of 
       `bottom session-details bar drifted by ${maxDrift.toFixed(3)}px during follow-up send/completion: ${JSON.stringify(samples.filter(s => Math.abs(s.top - baselineTop) >= 0.1))}`);
     const innerGapSamples = samples.filter(sample => sample.innerGap !== null);
     assert.ok(innerGapSamples.length > 0, "working indicator inner row should be sampled during follow-up");
-    const replyCenterGap = baselineTop - (stamp.y + stamp.height / 2);
+    const worked = await elapsed.boundingBox();
+    const replyCenterGap = baselineTop - (worked.y + worked.height / 2);
     const maxInnerGapDrift = Math.max(...innerGapSamples.map(sample => Math.abs(sample.innerGap - replyCenterGap)));
     assert.ok(maxInnerGapDrift < 0.5,
-      `Working and the reply timestamp should align above session details: ${JSON.stringify({ replyCenterGap, maxInnerGapDrift })}`);
+      `Working and Worked for should align above session details: ${JSON.stringify({ replyCenterGap, maxInnerGapDrift })}`);
 
     // Multi-line + image attachment follow-up must collapse the composer before
     // Working… reveals so the follow-up bubble and Working… never bounce up and down.
@@ -486,6 +496,7 @@ test("follow-up send and completion keep the bottom session-details bar free of 
     await input.press("Enter");
     await page.locator(".workspace-details > .working-indicator").waitFor({ state: "attached" });
     await page.locator(".workspace-details > .working-indicator").waitFor({ state: "detached" });
+    await expect(elapsed).toHaveText("Worked for 3s");
     await page.waitForTimeout(80);
 
     const multiSamples = await page.evaluate(() => {

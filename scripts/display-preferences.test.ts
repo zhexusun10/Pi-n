@@ -32,6 +32,7 @@ import {
   setCustomAccentSecondaryHex,
   normalizeHexColor,
   hexToRgbTriplet,
+  darkAccentRgbTriplet,
   accentInverseTextColor,
   collapseCardsEnabled,
   readCollapseCards,
@@ -244,6 +245,22 @@ test("accent color defaults to blue and preserves saved black or custom hex choi
   assert.equal(readCustomAccentSecondaryHex({ getItem: () => null }), null);
   assert.equal(readCustomAccentSecondaryHex({ getItem: () => "#f1f5f9" }), "#F1F5F9");
   assert.equal(readCustomAccentSecondaryHex({ getItem: () => "invalid" }), null);
+});
+
+test("dark accents keep readable colors and lift dim ones on lighter dark surfaces", () => {
+  for (const hex of ["#F09082", "#10B981", "#FDE047", "#FFF"]) {
+    assert.equal(darkAccentRgbTriplet(hex), hexToRgbTriplet(hex));
+  }
+  const luminance = (rgb: number[]) => rgb.reduce((sum, channel, i) => {
+    const v = channel / 255;
+    return sum + [0.2126, 0.7152, 0.0722][i] * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  }, 0);
+  const background = luminance([54, 54, 59]);
+  for (const hex of ["#000", "#0000FF", "#E11D48", "#2B66E5", "#CA8A04"]) {
+    const adjusted = darkAccentRgbTriplet(hex).split(" ").map(Number);
+    const ratio = (luminance(adjusted) + 0.05) / (background + 0.05);
+    assert.ok(ratio >= 4.5 && ratio < 4.8, `${hex} should be legible without excess whitening: ${ratio}`);
+  }
 });
 
 test("accent color and custom hex persist locally and remain usable when storage writes fail", () => {

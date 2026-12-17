@@ -16,6 +16,7 @@ import { ConversationBranches } from "../../ConversationBranches";
 import { EditableUserBubble } from "../ChatBubbles";
 import type { CardsTransitionPhase } from "../../ActivitySummaryRow";
 import { ExecutionTimeTookText, formatSessionStartTime } from "../../ExecutionTimeTook";
+import { executionTurnDurationMs, plannerTurnDurationMs } from "../../../services/transcriptDurations";
 import { SessionTokenUsage } from "../../SessionTokenUsage";
 import { AmbientHookArtifacts } from "../../ambient-hook/AmbientHookArtifacts";
 import { ExecutionTranscript, ExecutionTranscriptPlaceholder } from "../../ExecutionTranscript";
@@ -427,6 +428,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
               onToggle={toggleDetailsPanel}
               label={t("会话信息")}
               showWorking={isMainViewWorking}
+              turnDurationMs={serialExecution?.id === inherited?.execution_id ? undefined : executionTurnDurationMs(serialExecution)}
               workingInPlace={Boolean(latestFollowUp)}
               holdWorkingForReply={holdWorkingForReply}
               compacting={isMainViewWorking && !!serialExecution?.id && !!compactingAttempts[serialExecution.id]}
@@ -585,6 +587,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
             onToggle={toggleDetailsPanel}
             label={t("规划会话信息")}
             showWorking={isMainViewWorking}
+            turnDurationMs={plannerActivityRunning ? undefined : plannerTurnDurationMs(failedPlanning ?? state.planning ?? plannerTurnHistory.at(-1))}
             workingInPlace={plannerStream.isContinuation && plannerStream.runId === state.runId}
             compacting={isMainViewCompacting}
             workingLabel={backgroundBashStatusText(activity, 'planner') ?? publicationWorkingLabel}

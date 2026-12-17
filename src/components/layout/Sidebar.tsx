@@ -3,9 +3,10 @@ import { ambientHookSummary } from "../../services/ambientHookMessage";
 import { t } from "../../i18n";
 import React, { useState } from "react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
-import { Plus, Settings2, Trash2, Copy, Split, Loader2, createLucideIcon, RotateCcw, Search, Pin, PinOff, Check, ChevronDown } from "lucide-react";
+import { Plus, Settings2, Moon, Sun, Trash2, Copy, Split, Loader2, createLucideIcon, RotateCcw, Search, Pin, PinOff, Check, ChevronDown } from "lucide-react";
 import { DEFAULT_PIN_DOT_COLOR, PIN_DOT_COLORS, type PinDotColor, type PlanMode, type ProjectItem } from "../../types";
 import { readStorageString, STORAGE_KEYS, storedPinColor, writeStorageString } from "../../services/appStorage";
+import { toggleDarkMode, useDarkMode, useThemePreference } from "../../services/displayPreferences";
 import { SidebarFrame } from "./SidebarFrame";
 import type { RunIndicator } from "../../services/runIndicators";
 import { groupSidebarRuns } from "../../features/conversation/sidebarGroups";
@@ -490,6 +491,18 @@ interface SidebarProps {
   isReady?: boolean;
   isOpeningProject?: boolean;
   loadingRunId?: string | null;
+}
+
+function ThemeButton() {
+  const dark = useDarkMode();
+  const label = dark ? t("切换到浅色模式") : t("切换到深色模式");
+  const title = useThemePreference() === "system" ? t("{0}（当前跟随系统）", label) : label;
+  const Icon = dark ? Sun : Moon;
+  return (
+    <button type="button" className="sidebar-theme-btn" onClick={toggleDarkMode} aria-label={label} title={title}>
+      <Icon size={16} aria-hidden="true" />
+    </button>
+  );
 }
 
 function SidebarSectionHeader({
@@ -1378,12 +1391,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           onClick={onOpenSettings}
           aria-label={t("设置")}
         >
-          <Settings2 size={18} />
+          <Settings2 size={16} />
           <span>{t("设置")}</span>
           {hasUpdateAvailable && (
             <i className="sidebar-update-dot" aria-hidden="true" title={t("发现新版本")} />
           )}
         </button>
+        <ThemeButton />
       </div>
 
       {projectContextMenu && (

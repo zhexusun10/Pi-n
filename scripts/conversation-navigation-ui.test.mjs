@@ -131,11 +131,11 @@ for (const [mode, pinned] of [["serial", false], ["graph", false], ["serial", tr
         // The latest failed attempt is open until the next turn owns that slot.
         await page.evaluate(() => window.audit.setExecutions(previous => previous.map(exec => ({ ...exec, status: "failed" }))));
       }
-      const working = page.locator(".working-indicator-inner");
+      const working = page.locator(".working-indicator .working-indicator-inner");
       await page.evaluate(() => {
         window.audit.frames = [];
         const sample = () => {
-          const inner = document.querySelector(".working-indicator-inner");
+          const inner = document.querySelector(".working-indicator .working-indicator-inner");
           if (inner) {
             // Track the label separately from the bouncing dots.
             const label = inner.querySelector(".working-indicator-label").getBoundingClientRect();
@@ -150,7 +150,7 @@ for (const [mode, pinned] of [["serial", false], ["graph", false], ["serial", tr
         window.audit.send();
       });
       await page.waitForFunction(() => window.audit.frames.length >= 3 &&
-        getComputedStyle(document.querySelector(".working-indicator-inner")).opacity === "1");
+        getComputedStyle(document.querySelector(".working-indicator .working-indicator-inner")).opacity === "1");
       if (mode === "graph") assert.equal(await page.getByText("Earlier reply", { exact: true }).count(), 0);
       const waiting = await page.evaluate(() => window.audit.frames);
       const xs = waiting.map(frame => frame.x), ys = waiting.map(frame => frame.y);
@@ -169,10 +169,12 @@ for (const [mode, pinned] of [["serial", false], ["graph", false], ["serial", tr
       const after = await barTop();
       assert.ok(exit.every(frame => Math.abs(frame.top - replyTop) <= 1), `Working slid back up on completion: ${JSON.stringify(exit)}`);
       const tops = [before, ...exit.map(frame => frame.bar), after];
-      assert.ok(tops.every(top => Math.abs(top - before) <= 1), `swapping Working for the reply tools moved the footer: ${tops}`);
+      assert.ok(tops.every(top => Math.abs(top - before) <= 1), `swapping Working for elapsed time moved the footer: ${tops}`);
+      const elapsed = await page.locator(".worked-indicator").boundingBox();
+      assert.ok(Math.abs(elapsed.y + elapsed.height / 2 - (replyTop + workingHeight / 2)) <= 1,
+        `elapsed time should take Working’s place: ${JSON.stringify({ replyTop, elapsed })}`);
       const time = await page.locator('[data-execution-id="current"] .reply-actions time').boundingBox();
-      assert.ok(Math.abs(time.y + time.height / 2 - (replyTop + workingHeight / 2)) <= 1,
-        `the reply tools should take Working’s place: ${JSON.stringify({ replyTop, time })}`);
+      assert.ok(time.y + time.height <= elapsed.y + 1, "reply tools stay above the elapsed row");
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });

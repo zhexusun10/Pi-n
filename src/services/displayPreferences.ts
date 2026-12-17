@@ -51,6 +51,101 @@ function writableStorage(storage?: WritableStorage): WritableStorage | null {
   return null;
 }
 
+// Keep the first-paint fallback in public/theme-init.js in sync.
+export type ThemePreference = "light" | "dark" | "system";
+const THEME_KEY = "pi_n_theme_v1";
+const systemTheme = typeof window !== "undefined" ? window.matchMedia?.("(prefers-color-scheme: dark)") : undefined;
+const reducedMotion = typeof window !== "undefined" ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : undefined;
+const themeListeners = new Set<() => void>();
+let themePreference: ThemePreference = (() => {
+  try {
+    const saved = readableStorage()?.getItem(THEME_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+  } catch { /* Follow the system. */ }
+  return "system";
+})();
+
+export function currentThemePreference(): ThemePreference {
+  return themePreference;
+}
+
+export function isDarkMode(): boolean {
+  return themePreference === "system" ? !!systemTheme?.matches : themePreference === "dark";
+}
+
+function applyTheme() {
+  if (typeof document === "undefined") return;
+  // A second toggle may have arrived while the browser captured the old view.
+  const dark = isDarkMode();
+  const root = document.documentElement;
+  const changed = root.classList.contains("dark") !== dark;
+  root.classList.toggle("dark", dark);
+  // Capture the final palette, not the first frame of a button's hover fade.
+  // Leave layout, scrolling and other ongoing animations alone.
+  if (changed && typeof CSSTransition !== "undefined" && (themeTransition || reducedMotion?.matches)) {
+    for (const animation of document.getAnimations()) {
+      if (animation instanceof CSSTransition && /(?:color|shadow|fill|stroke)$/.test(animation.transitionProperty)) {
+        animation.finish();
+      }
+    }
+  }
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (meta) meta.content = dark ? "#1c1c1e" : "#FFFFFF";
+  for (const listener of themeListeners) listener();
+}
+
+let themeTransition: ViewTransition | undefined;
+function transitionTheme() {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  themeTransition?.skipTransition();
+  if (!document.startViewTransition || document.hidden || reducedMotion?.matches || root.classList.contains("dark") === isDarkMode()) {
+    applyTheme();
+    return;
+  }
+  root.classList.add("theme-transition");
+  const transition = document.startViewTransition(applyTheme);
+  themeTransition = transition;
+  // Interrupted transitions still run their update, but reject `ready`.
+  void transition.ready.catch(() => {});
+  void transition.finished.then(() => {
+    if (themeTransition !== transition) return;
+    themeTransition = undefined;
+    root.classList.remove("theme-transition");
+  });
+}
+
+applyTheme();
+systemTheme?.addEventListener("change", () => {
+  if (themePreference === "system") transitionTheme();
+});
+
+export function setThemePreference(preference: ThemePreference): void {
+  if (themePreference === preference) return;
+  themePreference = preference;
+  transitionTheme();
+  try {
+    writableStorage()?.setItem(THEME_KEY, preference);
+  } catch { /* Keep the current theme even if storage is unavailable. */ }
+}
+
+export function toggleDarkMode(): void {
+  setThemePreference(isDarkMode() ? "light" : "dark");
+}
+
+function subscribeToTheme(listener: () => void) {
+  themeListeners.add(listener);
+  return () => { themeListeners.delete(listener); };
+}
+
+export function useThemePreference(): ThemePreference {
+  return useSyncExternalStore(subscribeToTheme, currentThemePreference, currentThemePreference);
+}
+
+export function useDarkMode(): boolean {
+  return useSyncExternalStore(subscribeToTheme, isDarkMode, isDarkMode);
+}
+
 /** Watching an execution auto-expands reasoning blocks by default. Opt-out via stored preference. */
 export function readAutoExpandCot(storage?: ReadableStorage): boolean {
   try {
@@ -332,22 +427,41 @@ export function normalizeHexColor(input: string): string | null {
   return null;
 }
 
-export function hexToRgbTriplet(hex: string): string {
+function accentChannels(hex: string): number[] {
   const normalized = normalizeHexColor(hex) ?? DEFAULT_CUSTOM_ACCENT_HEX;
-  const r = Number.parseInt(normalized.slice(1, 3), 16);
-  const g = Number.parseInt(normalized.slice(3, 5), 16);
-  const b = Number.parseInt(normalized.slice(5, 7), 16);
-  return `${r} ${g} ${b}`;
+  return [1, 3, 5].map(offset => Number.parseInt(normalized.slice(offset, offset + 2), 16));
+}
+
+function relativeLuminance(rgb: number[]): number {
+  const [r, g, b] = rgb.map(channel => {
+    const s = channel / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function hexToRgbTriplet(hex: string): string {
+  return accentChannels(hex).join(" ");
+}
+
+/** Find the smallest white tint that meets the luminance floor. Using the
+ * lighter inline-code surface (#36363B) as a reference leaves over 4.5:1 contrast. */
+export function darkAccentRgbTriplet(hex: string): string {
+  const rgb = accentChannels(hex);
+  const minimum = 0.36;
+  if (relativeLuminance(rgb) >= minimum) return rgb.join(" ");
+  const tint = (amount: number) => rgb.map(c => Math.round(c + (255 - c) * amount / 255));
+  let low = 0, high = 255;
+  while (low + 1 < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (relativeLuminance(tint(mid)) < minimum) low = mid;
+    else high = mid;
+  }
+  return tint(high).join(" ");
 }
 
 export function accentInverseTextColor(hex: string): string {
-  const normalized = normalizeHexColor(hex) ?? DEFAULT_CUSTOM_ACCENT_HEX;
-  const channels = [1, 3, 5].map((offset) => {
-    const s = Number.parseInt(normalized.slice(offset, offset + 2), 16) / 255;
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  });
-  const luminance = 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-  return luminance > 0.55 ? tokens.textPrimary : "#FFFFFF";
+  return relativeLuminance(accentChannels(hex)) > 0.55 ? tokens.textPrimary : "#FFFFFF";
 }
 
 /** Derive the message bubble tint by mixing 8% of the primary accent onto white. */
@@ -404,11 +518,13 @@ export function applyAccentColor(
     const resolvedSecondary = (secondaryInput && normalizeHexColor(secondaryInput)) || deriveSecondaryAccentHex(resolved);
     root.style.setProperty("--custom-accent-color", resolved);
     root.style.setProperty("--custom-accent-rgb", hexToRgbTriplet(resolved));
+    root.style.setProperty("--custom-accent-dark-rgb", darkAccentRgbTriplet(resolved));
     root.style.setProperty("--custom-accent-inverse", accentInverseTextColor(resolved));
     root.style.setProperty("--custom-accent-secondary-color", resolvedSecondary);
   } else {
     root.style.removeProperty("--custom-accent-color");
     root.style.removeProperty("--custom-accent-rgb");
+    root.style.removeProperty("--custom-accent-dark-rgb");
     root.style.removeProperty("--custom-accent-inverse");
     root.style.removeProperty("--custom-accent-secondary-color");
   }

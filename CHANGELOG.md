@@ -9,10 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Workbench footer keeps `Work` in place and reveals the rest of `Worked for …` word by word after each reply. It shows only that turn’s duration, even for short replies. Graph overviews show active execution time for the latest revision once work settles, excluding idle gaps and counting parallel work only once.
+- Appearance follows the system by default. Choose Light, Dark or Follow system in **Settings → Desktop**, or switch directly between light and dark in the sidebar. Theme changes fade smoothly unless reduced motion is enabled. Open terminals change colors without restarting, and the Windows 11 Mica titlebar matches the chosen theme.
 - Both READMEs now show larger text in macOS screenshots and switch between light and dark images. Browse Windows screenshots in the [English](assets/windows/README.md) or [Chinese](assets/windows/README.zh-CN.md) gallery.
 
 ### Changed
 
+- File icons in Markdown stay monochrome on hover. README and README.md now use the Markdown icon.
+- In dark mode, running tasks stand out with a blue tint and a status dot. Status labels stay larger when you zoom out of the execution graph.
+- The Black accent is now called Neutral. Dark mode preserves bright custom colors and lightens darker ones just enough for readability without changing saved hex values.
+- Left-aligned Settings with the sidebar headings and reduced the icon size and spacing.
 - On macOS, the divider beside the execution graph and File changes now fades into the titlebar.
 
 ## [2.8.0] - 2026-12-17

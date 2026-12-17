@@ -446,7 +446,7 @@
 .workspace-terminal-input-error {
   flex: 0 0 auto;
   padding: 6px 12px;
-  color: #b42318;
+  color: var(--status-danger-strong);
   font-size: 12px;
   overflow-wrap: anywhere;
 }

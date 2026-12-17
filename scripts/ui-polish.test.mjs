@@ -70,6 +70,7 @@ for (const language of ["en", "zh-CN"]) {
         models: [{ provider: "test", id: "model", name: "Model", api: "mock", available: true, contextWindow: 1000, thinkingLevels: ["off"], thinkingLevelFallbacks: {} }] },
       extension_command: { instance: "standalone", commands: [] },
       pi_extensions: { globalDirectory: "/mock", extensions: [] },
+      storage_usage: { dataBytes: 1024, workspaceBytes: 0, engineBytes: 0, partial: false },
       environment_capabilities: { platform: "windows", arch: "x86_64", nativeWorkspace: true },
     };
     const errors = [];
@@ -140,6 +141,9 @@ for (const language of ["en", "zh-CN"]) {
       await expand.click();
       await expectHomeLayout(page);
       await page.setViewportSize({ width: 320, height: 420 });
+      await expectHomeLayout(page);
+      // The compact controls now leave room for the title at 420px.
+      await page.setViewportSize({ width: 320, height: 360 });
       await expectHomeLayout(page, false);
       assert.equal(await input.inputValue(), longDraft);
       await input.fill("");

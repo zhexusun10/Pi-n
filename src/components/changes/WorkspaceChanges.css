@@ -236,7 +236,7 @@
 }
 
 .changed-file-item[data-status="modified"] .changed-file-status {
-  color: #D97706;
+  color: var(--status-warning-text);
 }
 .changed-file-item[data-status="added"] .changed-file-status {
   color: var(--status-success-strong);
@@ -245,7 +245,7 @@
   color: var(--status-danger-strong);
 }
 .changed-file-item[data-status="renamed"] .changed-file-status {
-  color: #7C3AED;
+  color: var(--graph-edge-feedback-text);
 }
 
 .changed-file-path-group {
@@ -546,22 +546,21 @@
 }
 .file-preview-pane .changes-pane-state { overflow-wrap: anywhere; }
 
-/* Light-theme syntax token colors harmonizing with Pi^n's palette */
 .diff-tok-keyword {
-  color: #7C3AED;
+  color: var(--graph-edge-feedback-text);
 }
 .diff-tok-string {
-  color: #047857;
+  color: var(--status-success-strong);
 }
 .diff-tok-comment {
   color: var(--text-tertiary);
   font-style: italic;
 }
 .diff-tok-number {
-  color: #B45309;
+  color: var(--status-warning-text);
 }
 .diff-tok-type {
-  color: #1D4ED8;
+  color: var(--blue-accent-color);
 }
 
 @media (prefers-reduced-motion: reduce) {

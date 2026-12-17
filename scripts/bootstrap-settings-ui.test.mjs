@@ -135,6 +135,58 @@ function planningPage(body, planningId) {
 const recoveryBootstrap = snapshot => ({ ...bootstrap, snapshot: empty, runs: [snapshot.runId],
   conversations: [{ runId: snapshot.runId, repository, title: snapshot.graph.originalGoal, phase: snapshot.phase, hasActiveExecutions: false }] });
 
+test("Desktop appearance follows system changes until a saved or sidebar override", async () => {
+  const { context, page, errors } = await app(async (route, command, body) => {
+    if (command !== "save_config") return false;
+    assert.equal("theme" in body.config, false);
+    await route.fulfill({ json: { result: { ...bootstrap, config: body.config } } });
+    return true;
+  });
+  const desktop = page.getByRole("region", { name: "Desktop settings" });
+  const option = name => desktop.getByRole("radio", { name, exact: true });
+  const mode = async dark => {
+    await page.waitForFunction(expected => document.documentElement.classList.contains("dark") === expected, dark);
+    await page.getByRole("button", { name: dark ? "Switch to light mode" : "Switch to dark mode" }).waitFor();
+  };
+  const save = async () => {
+    await page.locator(".save-config-btn").click();
+    await page.locator(".settings-modal").waitFor({ state: "hidden" });
+  };
+  try {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await mode(true);
+    await openSettings(page);
+    assert.ok(await option("Follow system").isChecked());
+    await option("Light").check();
+    await page.locator(".settings-cancel-btn").click();
+    await mode(true);
+    await openSettings(page);
+    assert.ok(await option("Follow system").isChecked());
+    await option("Light").check();
+    await save();
+    await mode(false);
+    await page.reload();
+    await mode(false);
+    await page.locator(".sidebar-theme-btn").click();
+    await page.emulateMedia({ colorScheme: "light" });
+    await mode(true);
+    await openSettings(page);
+    assert.ok(await option("Dark").isChecked());
+    await option("Follow system").check();
+    await save();
+    await mode(false);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await mode(true);
+    await page.reload();
+    await mode(true);
+    await page.locator(".sidebar-theme-btn").click();
+    await mode(false);
+    await openSettings(page);
+    assert.ok(await option("Light").isChecked());
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("Settings sidebar keeps the selected section until manual scrolling resumes", async () => {
   const { context, page } = await app(async () => false);
   try {
