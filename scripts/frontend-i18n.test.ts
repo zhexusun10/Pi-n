@@ -104,7 +104,7 @@ test("Chinese backend diagnostics localize to English without untranslated warni
     "工作区快照缺少可解析的 HEAD：missing ref",
     "当前 Run 中找不到所选执行。",
     "必须提供文件路径。",
-    "文件已不在当前 Run 的工作区或仓库中。",
+    "文件或许已不在当前的工作区或仓库中。",
     "无法启动系统文件打开器：spawn error",
   ];
   for (const diagnostic of backendDiagnostics) {

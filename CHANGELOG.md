@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- Clicking `README` or `CHANGELOG` in a reply now previews the corresponding root `.md` file when the exact filename is absent.
-
 ## [2.8.0] - 2026-12-17
 
 ### Added
@@ -25,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Clicking `README` or `CHANGELOG` in a reply now previews the root `.md` file when the exact filename is absent. Missing files show a short message without a Retry button.
 - Collapsed card summaries and message controls no longer flash as they scroll past the pointer. The conversation also reserves the correct height for summaries to avoid repeated scroll corrections.
 - Restored the gap above Working… when reply text follows an expanded activity card.
 - Retrying a stopped first Compile turn now starts approved work. Stop cancels pending approvals, and explicitly approving the draft later allows post-task review.

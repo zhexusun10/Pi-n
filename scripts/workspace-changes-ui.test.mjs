@@ -108,15 +108,23 @@ test("Planner file preview retries in place and closes back to the conversation 
     let request;
     await page.route("**/api/get_workspace_file_preview", async route => {
       request = route.request().postDataJSON();
-      await route.fulfill({ status: 404, json: { error: "Missing workspace file" } }).catch(() => {});
+      if (request.path === "README") {
+        return route.fulfill({ status: 404, json: { errorInfo: { code: "NOT_FOUND", retryable: false,
+          message: "文件或许已不在当前的工作区或仓库中。" } } });
+      }
+      await route.fulfill({ status: 503, json: { error: "Workspace temporarily unavailable" } }).catch(() => {});
     });
     await page.locator(".workbench").evaluate(element => { element.parentElement.style.container = "workspace-stage / inline-size"; });
     await page.evaluate(() => window.changesAudit.setPlannerItems([
-      { id: "ref", type: "text", role: "assistant", status: "success", content: "[Guide](docs/guide.md#L2)" },
+      { id: "ref", type: "text", role: "assistant", status: "success", content: "README and [Guide](docs/guide.md#L2)" },
     ]));
-    await page.getByRole("link", { name: "Guide (line 2)" }).click();
+    await page.getByRole("link", { name: "README" }).click();
     const preview = page.getByTestId("workspace-file-preview");
-    await expect(preview.getByRole("alert")).toContainText("Missing workspace file");
+    await expect(preview.getByRole("alert")).toHaveText("The file may no longer be in the current workspace or repository.");
+    await expect(preview.getByRole("button", { name: "Retry" })).toHaveCount(0);
+    await preview.getByRole("button", { name: "Close file preview" }).click();
+    await page.getByRole("link", { name: "Guide (line 2)" }).click();
+    await expect(preview.getByRole("alert")).toContainText("Workspace temporarily unavailable");
     assert.equal(request.path, "docs/guide.md");
     assert.equal(request.runId, "changes-run");
     assert.equal(request.executionId, undefined);

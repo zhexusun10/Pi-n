@@ -9,6 +9,8 @@ use std::{
     thread,
 };
 
+const FILE_MISSING: &str = "文件或许已不在当前的工作区或仓库中。";
+
 #[derive(Clone)]
 struct OpenFileExecution {
     id: String,
@@ -145,7 +147,7 @@ pub(super) fn resolve_open_file_target(roots: &[PathBuf], path: &str) -> ApiResu
             return Ok(target);
         }
     }
-    Err(ApiError::missing("文件已不在当前 Run 的工作区或仓库中。"))
+    Err(ApiError::missing(FILE_MISSING))
 }
 
 /// Markdown belongs to a particular execution, or to the Planner. Never use
@@ -204,7 +206,7 @@ fn preview_target(roots: &[PathBuf], raw: &str) -> ApiResult<(String, PathBuf)> 
                     .or_else(|| path.strip_prefix(root.canonicalize().ok()?).ok())
             })
             .min_by_key(|rel| rel.as_os_str().len())
-            .ok_or("文件已不在当前 Run 的工作区或仓库中。")?
+            .ok_or_else(|| ApiError::missing(FILE_MISSING))?
     } else {
         path.strip_prefix(".").unwrap_or(path)
     };

@@ -337,7 +337,7 @@ export const en: Record<string, string> = {
   "无法打开文件：{0}": "Could not open file: {0}",
   "当前 Run 中找不到所选执行。": "The selected execution was not found in this Run.",
   "必须提供文件路径。": "A file path is required.",
-  "文件已不在当前 Run 的工作区或仓库中。": "The file is no longer available in this Run's workspace or repository.",
+  "文件或许已不在当前的工作区或仓库中。": "The file may no longer be in the current workspace or repository.",
   "无法启动系统文件打开器：{0}": "Failed to launch the system file opener: {0}",
   "此对话不属于当前工作区，请在对应工作区中打开。": "This conversation belongs to another workspace. Open it in its own workspace.",
   "项目绑定已失效，请重新选择目录。": "The project binding is no longer valid. Please select the directory again.",

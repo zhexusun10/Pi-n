@@ -590,7 +590,7 @@ fn open_workspace_file_rejects_missing_files_and_unknown_executions_without_laun
         &service,
     )
     .unwrap_err();
-    assert!(missing.message.contains("文件已不在"));
+    assert_eq!(missing.message, "文件或许已不在当前的工作区或仓库中。");
     let unknown = open_workspace_file(
         &serde_json::json!({ "runId": run, "path": "missing.rs", "executionIds": ["unknown"] }),
         &service,
@@ -660,7 +660,11 @@ fn workspace_file_preview_reads_scoped_text_without_opening_or_escaping_the_run(
     assert_eq!(read("README").unwrap()["content"], "exact");
     write_open_file(&worktree, "CHANGELOG.md", "changes");
     assert_eq!(read("CHANGELOG").unwrap()["path"], "CHANGELOG.md");
-    assert!(read("docs/README").is_err());
+    for missing in ["docs/README", outside.join("secret.txt").to_str().unwrap()] {
+        let error = read(missing).unwrap_err();
+        assert_eq!(error.code, crate::api_contract::ErrorCode::NotFound);
+        assert_eq!(error.message, "文件或许已不在当前的工作区或仓库中。");
+    }
     assert_eq!(read("src/中文 guide.md").unwrap()["content"], "hello");
     assert!(read("src/file.bin").unwrap()["content"].is_null());
     write_open_file(&worktree, "other/lib.rs", "ambiguous");

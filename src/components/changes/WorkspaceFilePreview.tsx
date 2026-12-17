@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { FileCode2, FileDiff, Loader2, X } from "lucide-react";
 import { localizeError, t } from "../../i18n";
+import { isTransientReadError } from "../../services/apiClient";
 import { runtimeService } from "../../services/runtime";
 import type { FileDiffLine } from "../../types";
 import type { FilePreviewRequest } from "../markdownFileLinks";
 import { DiffLinesView } from "./ChangedFileRow";
 
-type Preview = { path: string; lines: FileDiffLine[] | null } | { error: string };
+type Preview = { path: string; lines: FileDiffLine[] | null } | { error: string; retryable: boolean };
 
 export function WorkspaceFilePreview({ id, file, onSelectChanges, onClose }: {
   id: string;
@@ -27,7 +28,7 @@ export function WorkspaceFilePreview({ id, file, onSelectChanges, onClose }: {
         setResult({ path, lines });
       })
       .catch(error => {
-        if (!abort.signal.aborted) setResult({ error: localizeError(error) });
+        if (!abort.signal.aborted) setResult({ error: localizeError(error), retryable: isTransientReadError(error) });
       });
     return () => abort.abort();
   }, [file, retry]);
@@ -58,7 +59,7 @@ export function WorkspaceFilePreview({ id, file, onSelectChanges, onClose }: {
       ) : "error" in result ? (
         <div className="changes-pane-state" role="alert">
           <span>{result.error || t("无法预览文件")}</span>
-          <button type="button" className="changed-file-diff-retry" onClick={() => setRetry(count => count + 1)}>{t("重试")}</button>
+          {result.retryable && <button type="button" className="changed-file-diff-retry" onClick={() => setRetry(count => count + 1)}>{t("重试")}</button>}
         </div>
       ) : !result.lines?.length ? (
         <div className="changes-pane-state">{result.lines ? t("文件为空") : t("二进制文件")}</div>
