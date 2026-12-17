@@ -1,15 +1,24 @@
-// Run `node scripts/readme-screenshots.mjs` from the repo root. Capture the real
-// Windows frontend in both languages with synthetic Tauri, PTY and API data.
+// Run `node scripts/readme-screenshots.mjs` for macOS or add `--platform windows`
+// for the Windows gallery (lossless WebP via cwebp, available with `brew install webp`).
+// Both use the real frontend with synthetic Tauri, PTY and API data.
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { posix, win32 } from 'node:path';
+import { parseArgs } from 'node:util';
 import { createServer } from 'vite';
 import { connectOrLaunchBrowser } from './fixtures/ui-browser.mjs';
-import { createWindowsCapture, createWindowsContext } from './fixtures/readme-windows.mjs';
+import { createDesktopCapture, createDesktopContext } from './fixtures/readme-desktop.mjs';
 
-const home = String.raw`C:\Users\Alex`;
-const repository = `${home}\\Projects\\pulse-cloud`;
-const secondaryRepository = `${home}\\Projects\\pulse-docs`;
-const dataPath = `${home}\\.pi-n`;
+const { values: { platform } } = parseArgs({ options: { platform: { type: 'string', default: 'macos' } } });
+assert.ok(['windows', 'macos'].includes(platform), 'Expected --platform windows or --platform macos');
+const macos = platform === 'macos';
+const outputDir = `assets/${platform}`;
+const paths = macos ? posix : win32;
+const home = macos ? '/Users/alex' : String.raw`C:\Users\Alex`;
+const repository = paths.join(home, 'Projects', 'pulse-cloud');
+const secondaryRepository = paths.join(home, 'Projects', 'pulse-docs');
+const dataPath = paths.join(home, '.pi-n');
 
 const demoModel = { id: 'gpt-6.3-astra', provider: 'openai-codex', name: 'GPT-6.3 Astra' };
 const model = `${demoModel.provider}/${demoModel.id}`;
@@ -231,7 +240,7 @@ async function checkReply(page, { rowCount, example }) {
 }
 
 const server = await createServer({
-  cacheDir: 'node_modules/.vite-readme-capture',
+  cacheDir: `node_modules/.vite-readme-capture-${platform}`,
   server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, open: false, watch: null },
 });
 
@@ -261,19 +270,19 @@ try {
 
     const landingGoal = zh
       ? '/goal 修复 OAuth 令牌刷新竞态，补上这两条回归测试：\n同一会话的 10 个并发请求只刷新一次，两个会话各刷新一次。'
-      : '/goal Fix the OAuth refresh race. Add two regression tests:\n10 concurrent requests in one session → 1 refresh. Two sessions → 2.';
+      : '/goal Fix the OAuth refresh race. Test both cases:\n10 requests in one session → 1 refresh. Two sessions → 2.';
 
     const minimalGoal = zh
-      ? '优化 /v1/events 的慢查询。对比 200 并发下的性能，再跑一遍回归测试。'
-      : 'Speed up /v1/events. Compare performance at 200 concurrent users and run the regression tests.';
+      ? '优化 /v1/events 慢查询，对比 200 并发下的性能。'
+      : 'Speed up /v1/events and benchmark it at 200 users.';
 
     const terminalGoal = zh
       ? '为 Webhook 派发增加幂等键去重与指数退避重试，并确认测试套件全部通过。'
       : 'Add idempotency-key dedup and retry backoff to webhooks, then run tests.';
 
     const graphGoal = zh
-      ? '给 pulse-cloud 接入 Stripe 订阅计费。用户可以升级套餐、查看本月用量。用端到端测试确认仪表盘显示的配额与后台实际执行的限制一致，最后给我一份发布清单。'
-      : 'Add Stripe billing to pulse-cloud. Let customers upgrade their plan and see monthly usage. Test that the quota shown on the dashboard matches the limit the worker enforces. Finish with a release checklist.';
+      ? '接入 Stripe 订阅计费，支持升级套餐和查看用量。验证仪表盘配额与后台限制一致，给出发布清单。'
+      : 'Add Stripe upgrades and usage tracking. Test that dashboard quotas match worker limits. Include a release checklist.';
 
     // -------------------------------------------------------------------------
     // 1) Collapsed activities, a Markdown benchmark report and two file diffs.
@@ -282,13 +291,13 @@ try {
       ? '我先看事件列表的查询和表上的索引，确认慢在哪里。'
       : "I'll check the event query and the indexes on the table first.";
     const minimalFinding = zh
-      ? '查到了：接口按组织筛选，再按时间倒序取最近 50 条，但没有索引能同时满足这两个条件。我会补上联合索引，再跑回归测试。'
-      : 'The endpoint filters by organization and sorts by date to get the latest 50 events. No index covers both. A composite index should remove the extra sort.';
+      ? '查询按组织筛选、按时间排序。我会补一个联合索引，再跑回归测试。'
+      : 'A composite index can cover the organization filter and date sort.';
     const minimalSummary = [
       zh ? '### 200 并发下，p99 延迟降低了 91%' : '### 91% lower p99 latency at 200 concurrent users',
       zh
-        ? 'Postgres 现在可以沿联合索引直接读取最近 **50 条**事件。`EXPLAIN ANALYZE` 中的 `Sort` 节点已消失。'
-        : 'Postgres now reads the latest **50 events** directly from the index. The `Sort` step is gone from `EXPLAIN ANALYZE`.',
+        ? 'Postgres 通过联合索引读取最近 **50 条**事件。`EXPLAIN ANALYZE` 中的 `Sort` 节点已消失。'
+        : 'Postgres reads the latest **50 events** from the index. The `Sort` step is gone.',
       [
         zh ? '| 指标 | 优化前 | 优化后 | 变化 |' : '| Metric | Before | After | Change |',
         '| :--- | ---: | ---: | ---: |',
@@ -298,9 +307,9 @@ try {
         zh ? '| 数据库 CPU 占用 | 78% | 19% | 降低 59 个百分点 |' : '| Postgres CPU | 78% | 19% | −59 pp |',
       ].join('\n'),
       zh
-        ? '> 这组数据来自热缓存。首次查询仍会访问数据库，但也能用上新索引。'
-        : '> These are warm-cache results. The first request still hits Postgres, but it also benefits from the new index.',
-      zh ? '24 项回归测试全部通过。' : 'All 24 regression tests passed.',
+        ? '> 以上是热缓存结果。首次查询会用到新索引。24 项回归测试全部通过。'
+        : '> Warm cache. The first request uses the index. All 24 tests passed.',
+
     ].join('\n\n');
     const assistantText = text => ({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } });
 
@@ -505,33 +514,17 @@ try {
     // -------------------------------------------------------------------------
     // 2) Detailed tool cards followed by a copyable TypeScript test and case matrix.
     // -------------------------------------------------------------------------
-    const directThinking = zh
-      ? '先读取 `src/auth/session.ts` 定位并发刷新竞态，查阅 RFC 9700 关于 Refresh Token 轮换的安全建议，随后在 `src/auth/singleFlight.ts` 实现按 `sessionId` 合并的单飞锁并更新 `src/auth/session.ts` 原子写入轮换后的令牌，最后运行 `vitest` 验证并发场景。'
-      : 'Inspect `src/auth/session.ts` to pinpoint the concurrent refresh race, check RFC 9700 refresh token rotation guidance, add a per-session single-flight lock in `src/auth/singleFlight.ts`, update `src/auth/session.ts` to persist rotated tokens atomically before waking waiters, and run the `vitest` suite.';
-
-    const directSearchOutput = JSON.stringify({
-      provider: 'keenable',
-      results: [
-        {
-          title: 'RFC 9700 — OAuth 2.0 Security Best Current Practice (Refresh Token Rotation)',
-          url: 'https://datatracker.ietf.org/doc/html/rfc9700#section-4.14',
-          snippet: 'Serialize concurrent refresh requests per client session so rotated refresh tokens are never replayed.',
-        },
-      ],
-    }, null, 2);
-
     const refreshTest = [
-      'it("coalesces concurrent refreshes for the same session", async () => {',
-      '  const requests = Array.from({ length: 10 }, () => getValidTokens("sess_42"));',
-      '  const tokens = await Promise.all(requests);',
+      'it("refreshes once per session", async () => {',
+      '  const request = () => getValidTokens("sess_42");',
+      '  await Promise.all(Array.from({ length: 10 }, request));',
       '  expect(rotationMock).toHaveBeenCalledTimes(1);',
-      '  expect(new Set(tokens.map(t => t.accessToken)).size).toBe(1);',
       '});',
     ];
     const directSummary = [
       zh
-        ? '已修复 `src/auth/session.ts` 中的竞态。现在，同一会话的 **10 个并发请求只刷新一次令牌**。'
-        : 'Fixed the race in `src/auth/session.ts`. **Ten concurrent requests** in one session now share **one refresh**.',
+        ? '已修复 `src/auth/session.ts` 的竞态。同一会话的 **10 个并发请求只刷新一次**。'
+        : 'Fixed `src/auth/session.ts`. **Ten requests** now share **one refresh**.',
       ['```typescript', ...refreshTest, '```'].join('\n'),
       [
         zh ? '| 回归场景 | 并发请求 | 刷新次数 | 验证结果 |' : '| Regression case | Requests | Refreshes | Result |',
@@ -540,47 +533,14 @@ try {
         zh ? '| 两个会话，各自过期 | 5 + 5 | 2 | ✅ 会话相互隔离 |' : '| Two expired sessions | 5 + 5 | 2 | ✅ Sessions stay isolated |',
         zh ? '| 令牌仍在有效期内 | 10 | 0 | ✅ 复用现有令牌 |' : '| Valid token | 10 | 0 | ✅ Existing token reused |',
       ].join('\n'),
-      zh ? '**18 项测试全部通过**，用时 312 ms。' : '**All 18 tests passed** in 312 ms.',
     ].join('\n\n');
 
     const directEvents = [
       {
-        type: 'message_end',
-        message: { role: 'assistant', content: [{ type: 'thinking', thinking: directThinking }] },
-      },
-      {
-        type: 'tool_execution_start',
-        toolCallId: 'direct-read-session',
-        toolName: 'read',
-        args: { path: 'src/auth/session.ts' },
-      },
-      {
-        type: 'tool_execution_end',
-        toolCallId: 'direct-read-session',
-        toolName: 'read',
-        isError: false,
-        durationMs: 18,
-        result: { content: [{ type: 'text', text: 'export async function getValidTokens(sessionId: string) { ... }' }] },
-      },
-      {
-        type: 'tool_execution_start',
-        toolCallId: 'direct-web-search',
-        toolName: 'web_search',
-        args: { query: 'RFC 9700 OAuth refresh token rotation' },
-      },
-      {
-        type: 'tool_execution_end',
-        toolCallId: 'direct-web-search',
-        toolName: 'web_search',
-        isError: false,
-        durationMs: 580,
-        result: { content: [{ type: 'text', text: directSearchOutput }] },
-      },
-      {
         type: 'tool_execution_start',
         toolCallId: 'direct-edit-session',
         toolName: 'edit',
-        args: { path: 'src/auth/session.ts', oldText: 'export async function refreshAccessToken', newText: 'export async function refreshAccessToken' },
+        args: { path: 'src/auth/session.ts', oldText: 'return refresh(sessionId);', newText: 'return refreshFlight.run(sessionId, () => refresh(sessionId));' },
       },
       {
         type: 'tool_execution_end',
@@ -620,8 +580,8 @@ try {
         {
           path: 'src/auth/session.ts',
           status: 'modified',
-          additions: 29,
-          deletions: 6,
+          additions: 20,
+          deletions: 4,
           nodes: ['task'],
           executionIds: ['exec-direct-1'],
           source: 'edit',
@@ -629,7 +589,7 @@ try {
         {
           path: 'src/auth/singleFlight.ts',
           status: 'added',
-          additions: 21,
+          additions: 16,
           deletions: 0,
           nodes: ['task'],
           executionIds: ['exec-direct-1'],
@@ -638,8 +598,8 @@ try {
         {
           path: 'tests/auth/session.test.ts',
           status: 'modified',
-          additions: 34,
-          deletions: 4,
+          additions: refreshTest.length,
+          deletions: 0,
           nodes: ['task'],
           executionIds: ['exec-direct-1'],
           source: 'edit',
@@ -650,8 +610,8 @@ try {
       modifiedCount: 2,
       deletedCount: 0,
       renamedCount: 0,
-      totalAdditions: 84,
-      totalDeletions: 10,
+      totalAdditions: 36 + refreshTest.length,
+      totalDeletions: 4,
     };
 
     const directDiffs = {
@@ -663,7 +623,7 @@ try {
         truncated: false,
         hiddenLines: 0,
         lines: [
-          { kind: 'hunk', text: '@@ -12,12 +12,35 @@ import { requestTokenRotation } from "./oauth";' },
+          { kind: 'hunk', text: '@@ -12,10 +12,26 @@ import { requestTokenRotation } from "./oauth";' },
           { kind: 'context', text: 'import { sessionStore } from "./store";' },
           { kind: 'added', text: 'import { SingleFlight } from "./singleFlight";' },
           { kind: 'context', text: '' },
@@ -704,7 +664,7 @@ try {
         truncated: false,
         hiddenLines: 0,
         lines: [
-          { kind: 'hunk', text: '@@ -0,0 +1,21 @@' },
+          { kind: 'hunk', text: '@@ -0,0 +1,16 @@' },
           { kind: 'added', text: 'export class SingleFlight<T> {' },
           { kind: 'added', text: '  private readonly inFlight = new Map<string, Promise<T>>();' },
           { kind: 'added', text: '' },
@@ -777,7 +737,7 @@ try {
             model: config.model,
             durationSeconds: 39.4,
             assistantMessages: 2,
-            tools: 3,
+            tools: 2,
             toolErrors: 0,
             usage: { input: 28400, output: 3120, cacheRead: 19200, cacheWrite: 0, reasoning: 980, totalTokens: 51700 },
           },
@@ -790,7 +750,7 @@ try {
 
     // -------------------------------------------------------------------------
     // 3) Clean short conversation for Shot 3 (Docked Terminal + Slash Commands)
-    //    so the `/c` command palette floats cleanly in open whitespace with
+    //    so the `/mod` command palette floats cleanly in open whitespace with
     //    zero awkward text collisions behind the popup!
     // -------------------------------------------------------------------------
     const terminalSummary = zh
@@ -1155,7 +1115,7 @@ try {
     // 5) Bundled Pi extensions, providers & slash commands fixture
     // -------------------------------------------------------------------------
     const extensionCatalog = {
-      globalDirectory: `${home}\\.pi\\agent`,
+      globalDirectory: paths.join(home, '.pi', 'agent'),
       searchSettings: { providers: [], locked: null, publicAllowed: true, search: null, fetch: null },
       extensions: [
         {
@@ -1271,18 +1231,26 @@ try {
       { name: 'mcp', description: zh ? '查看、登录或重连 MCP 服务器' : 'Inspect, log in, or reconnect MCP servers', source: 'builtin:mcp' },
     ];
 
-    const prompt = `PS ${repository}> `;
+    const prompt = macos ? 'alex@MacBook-Pro \x1b[1;34mpulse-cloud\x1b[0m % ' : `PS ${repository}> `;
     const terminalOutputSample = [
       `${prompt}\x1b[33mgit\x1b[0m status --short\r\n`,
       ' \x1b[33mM\x1b[0m src/webhooks/queue.ts\r\n',
       ' \x1b[33mM\x1b[0m tests/webhooks/queue.test.ts\r\n',
       `${prompt}\x1b[33mnpx\x1b[0m vitest run tests/webhooks/queue.test.ts\r\n`,
+      '\r\n',
       ' \x1b[32m✓\x1b[0m tests/webhooks/queue.test.ts \x1b[90m(12 tests)\x1b[0m \x1b[33m248ms\x1b[0m\r\n',
-      ' \x1b[1;32mTest Files\x1b[0m  \x1b[1;32m1 passed\x1b[0m \x1b[90m(1)\x1b[0m   \x1b[1;32mTests\x1b[0m  \x1b[1;32m12 passed\x1b[0m \x1b[90m(12)\x1b[0m\r\n',
+      '\r\n',
+      ' \x1b[1;32mTest Files\x1b[0m  \x1b[1;32m1 passed\x1b[0m \x1b[90m(1)\x1b[0m',
+      '\r\n      ',
+      '\x1b[1;32mTests\x1b[0m  \x1b[1;32m12 passed\x1b[0m \x1b[90m(12)\x1b[0m\r\n',
       prompt,
     ].join('');
 
-    const context = await createWindowsContext(browser, lang, terminalOutputSample);
+    // Use smaller logical windows at 2× so text stays readable when GitHub scales the images down.
+    const viewportSize = { width: 1408, height: 792 };
+    const context = await createDesktopContext(browser, lang, platform, {
+      terminalOutput: terminalOutputSample, viewport: viewportSize, deviceScaleFactor: 2,
+    });
     await context.addInitScript(({
       repository,
       secondaryRepository,
@@ -1330,8 +1298,8 @@ try {
       });
       setScoped('pi_n_run_labels', runLabels);
       setScoped('pi_n_config', config);
-      localStorage.setItem('pi_n_workbench_split_ratio', '0.52');
-      localStorage.setItem('pi_n_changes_split_ratio', '0.52');
+      localStorage.setItem('pi_n_workbench_split_ratio', '0.5');
+      localStorage.setItem('pi_n_changes_split_ratio', '0.54');
     }, {
       repository,
       secondaryRepository,
@@ -1514,7 +1482,7 @@ try {
           result = { instance: 'demo-cmd', commands: slashCommands };
           break;
         case 'environment_capabilities':
-          result = { platform: 'windows', arch: 'x86_64', nativeWorkspace: true };
+          result = { platform, arch: macos ? 'aarch64' : 'x86_64', nativeWorkspace: true };
           break;
         default:
           errors.push(`Unexpected API: ${command}`);
@@ -1534,17 +1502,39 @@ try {
     page.on('pageerror', error => errors.push(String(error)));
 
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`, { waitUntil: 'domcontentloaded' });
-    const captureFrame = await createWindowsCapture(page);
+    const captureFrame = await createDesktopCapture(page, platform);
+    await page.locator('.sidebar-bottom-btn').waitFor();
+    const themes = await page.locator('.sidebar-theme-btn').count() ? ['light', 'dark'] : ['light'];
+    if (themes.length === 1) console.warn('No theme switch on this revision. Only refreshing light images.');
     const capture = async (name, { highlight, ...options } = {}) => {
       if (highlight) await highlight.hover();
       else await page.mouse.move(10, 10);
       await page.evaluate(() => document.fonts.ready);
-      const path = `assets/readme-${name}${zh ? '-zh' : ''}.png`;
-      screenshots.set(path, await captureFrame(options));
-      console.log(`Captured ${path}`);
+      // Exercise the app's system theme switching, including open menus and the PTY.
+      for (const colorScheme of themes) {
+        await page.emulateMedia({ colorScheme });
+        await page.waitForFunction(dark => document.documentElement.classList.contains('dark') === dark, colorScheme === 'dark');
+        const path = `${outputDir}/readme-${name}${zh ? '-zh' : ''}${colorScheme === 'dark' ? '-dark' : ''}.webp`;
+        const png = await captureFrame(options);
+        if (!options.target && !options.clip) {
+          assert.equal(png.readUInt32BE(16) * 9, png.readUInt32BE(20) * 16, `${name} must be 16:9 including the frame`);
+        }
+        const image = execFileSync('cwebp', ['-quiet', '-lossless', '-exact', '-m', '5', '-o', '-', '--', '-'], { input: png });
+        screenshots.set(path, image);
+        console.log(`Captured ${path}`);
+      }
+      await page.emulateMedia({ colorScheme: 'light' });
     };
     const captureComposer = async name => {
       await page.locator('[data-testid="composer-fast-toggle"][aria-pressed="true"] svg').waitFor({ timeout: 5000 });
+      if (macos && name !== 'home') {
+        const gap = await page.evaluate(() => {
+          const message = document.querySelector('.initial-query-scroll .chat-bubble-user');
+          const titlebar = document.querySelector('.desktop-titlebar.is-macos');
+          return message.getBoundingClientRect().top - titlebar.getBoundingClientRect().bottom;
+        });
+        assert.equal(gap, 18, `preserve the macOS resting gap above the first message in ${name}`);
+      }
       await capture(name);
     };
 
@@ -1562,6 +1552,8 @@ try {
     await page.locator('.landing-screen textarea').fill(landingGoal);
     await page.locator('.landing-screen textarea').blur();
     await page.waitForFunction(() => getComputedStyle(document.querySelector('.landing-background')).opacity === '1');
+    assert.ok(await page.locator('.runs-label .sidebar-section-title').evaluate(el => el.scrollWidth <= el.clientWidth + 1),
+      'show the full Conversation heading');
     assert.deepEqual(await page.locator('.landing-screen .prompt-box-mode-btn').allTextContents(), ['Direct', 'Compile']);
     await captureComposer('home');
     // Show the expanded tools in the close-up and the default + in the full window.
@@ -1596,11 +1588,17 @@ try {
     // -------------------------------------------------------------------------
     // Keep both activity rows and the text separating them visible in the capture.
     // -------------------------------------------------------------------------
+    // Keep both panes legible at README width by using the app's sidebar handle.
+    const collapseSidebar = async () => {
+      await page.locator('.sidebar-resizer').dragTo(page.locator('.app-shell'), { targetPosition: { x: 0, y: 200 } });
+      await page.locator('.sidebar-expand').waitFor();
+    };
     await page.locator('[data-run-id="demo-minimal"]').click();
+    await collapseSidebar();
     const collapseCards = page.getByTestId('collapse-cards-trigger');
     await collapseCards.click();
     const rows = page.getByTestId('activity-summary-row');
-    const finalLine = page.getByText(zh ? '24 项回归测试全部通过。' : 'All 24 regression tests passed.', { exact: true });
+    const finalLine = page.locator('.initial-query-scroll blockquote');
     await finalLine.waitFor();
     assert.equal(await rows.count(), 2);
     const changes = page.getByTestId('workspace-changes-trigger');
@@ -1629,6 +1627,7 @@ try {
     assert.equal(await collapseCards.getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('.initial-query-scroll img').count(), 0);
     await captureComposer('minimal');
+    await page.locator('.sidebar-expand').click();
     await changes.click();
     await pane.waitFor({ state: 'hidden' });
     await collapseCards.click(); // Show the detailed transcript behind Settings.
@@ -1639,6 +1638,7 @@ try {
     await page.locator('[data-run-id="demo-terminal"]').click();
     await page.locator('.tool-call-card').first().waitFor();
     await page.waitForTimeout(250);
+    await page.setViewportSize({ ...viewportSize, height: 960 }); // Fit Settings crops above the footer.
     await page.locator('.sidebar-bottom-btn').click();
     await page.locator('.settings-modal').waitFor();
     const enabled = page.locator('.extension-settings ul').first();
@@ -1697,22 +1697,26 @@ try {
     // -------------------------------------------------------------------------
     // Shot 3: Docked Workspace Terminal + Pi Slash Commands (clean spacious view)
     // -------------------------------------------------------------------------
+    await page.setViewportSize(viewportSize);
     await collapseCards.click();
     await page.getByTestId('activity-summary-row').waitFor();
     await page.getByTestId('composer-tools').click();
     await page.getByTestId('composer-terminal-action').click();
     await page.locator('.workspace-terminal-dock').waitFor();
     await page.getByTestId('composer-terminal-toggle').waitFor();
-    await page.locator('.workspace-terminal-title-shell').getByText('pwsh', { exact: true }).waitFor();
+    await page.locator('.workspace-terminal-title-shell').getByText(macos ? 'zsh' : 'pwsh', { exact: true }).waitFor();
     await page.locator('.xterm-rows').filter({ hasText: '12 passed' }).waitFor();
     const composerInput = page.locator('.pane-bottom-chat textarea').first();
     await composerInput.click();
-    await composerInput.fill('/c');
+    await composerInput.fill('/mod');
     await page.locator('.prompt-box-suggestion-item').first().waitFor();
     await page.waitForTimeout(350);
-    await page.locator('.initial-query-scroll').evaluate(el => { el.scrollTop = 0; });
+    if (!macos) await page.locator('.initial-query-scroll').evaluate(el => { el.scrollTop = 0; });
     await page.waitForTimeout(150);
     assert.equal(await collapseCards.getAttribute('aria-pressed'), 'true');
+    const palette = await page.locator('.prompt-box-suggestions-popover').boundingBox();
+    const footer = await collapseCards.boundingBox();
+    assert.ok(palette.y >= footer.y + footer.height, 'command palette must clear the last reply');
     await captureComposer('terminal');
 
     await composerInput.fill('');
@@ -1731,13 +1735,32 @@ try {
     await page.mouse.move(10, 10);
     assert.equal(await pane.isVisible(), false);
     await page.waitForTimeout(450);
-    await page.locator('.initial-query-scroll').evaluate(scroll => {
+    if (!macos) await page.locator('.initial-query-scroll').evaluate(scroll => {
       scroll.dispatchEvent(new WheelEvent('wheel', { deltaY: -1200, bubbles: true }));
       scroll.scrollTop = 0;
     });
     await page.waitForTimeout(200);
     await checkReply(page, { rowCount: 3, example: refreshTest.join('\n') });
     await captureComposer('direct');
+
+    // Give the regression test and its implementation the full window width.
+    await collapseSidebar();
+    await changes.click();
+    const session = pane.locator('[data-file-path="src/auth/session.ts"]');
+    await session.locator('.changed-file-row').click();
+    const diff = session.locator('.changed-file-diff-box');
+    await diff.waitFor();
+    await page.waitForFunction(() => {
+      const panel = document.querySelector('.changed-file-diff-reveal');
+      return panel?.clientHeight >= panel?.scrollHeight && panel?.clientHeight > 0;
+    });
+    assert.ok(await diff.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight),
+      'show the entire session.ts diff');
+    await checkReply(page, { rowCount: 3, example: refreshTest.join('\n') });
+    await captureComposer('review');
+    await changes.click();
+    await pane.waitFor({ state: 'hidden' });
+    await page.locator('.sidebar-expand').click();
 
     // -------------------------------------------------------------------------
     // Shot 5: Compile Mode (Active 7-Node, 4-Batch Parallel Execution Graph)
@@ -1748,7 +1771,7 @@ try {
     await page.waitForTimeout(1000);
 
     assert.equal(await page.locator('.plan-summary-card').count(), 0);
-    await page.locator('.initial-query-scroll').evaluate(scroll => {
+    if (!macos) await page.locator('.initial-query-scroll').evaluate(scroll => {
       scroll.dispatchEvent(new WheelEvent('wheel', { deltaY: -1200, bubbles: true }));
       scroll.scrollTop = 0;
     });
@@ -1802,7 +1825,8 @@ try {
     assert.deepEqual(errors, []);
     await context.close();
   }
-  await Promise.all([...screenshots].map(([path, png]) => writeFile(path, png)));
+  await mkdir(outputDir, { recursive: true });
+  await Promise.all([...screenshots].map(([path, image]) => writeFile(path, image)));
   console.log(`Updated ${screenshots.size} README screenshots.`);
 } finally {
   await browser?.close();

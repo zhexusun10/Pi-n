@@ -1,0 +1,111 @@
+# Piⁿ on macOS
+
+[Back to Piⁿ](../../README.md) · [Windows](../windows/README.md) · [简体中文](README.zh-CN.md)
+
+These screenshots use a sample project called `pulse-cloud`. The conversations, benchmarks and test results are illustrative.
+
+## Direct · Review a fix alongside its tests
+
+Ten requests hit an expired token in the same session. How many times should it refresh? The test on the left checks for one refresh. The diff in `session.ts` shows how the requests share it.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="readme-review-dark.webp">
+    <img src="readme-review.webp" width="100%" alt="With the sidebar closed, a TypeScript test and three regression cases sit beside the OAuth refresh diff.">
+  </picture>
+</p>
+
+## Compile · Follow parallel tasks
+
+Three of seven billing tasks are complete. The dashboard and usage worker are running in parallel. The purple line shows how an end-to-end check can send a metering issue back to the worker.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="readme-graph-dark.webp">
+    <img src="readme-graph.webp" width="100%" alt="The billing plan on the left and a live execution graph with two running tasks and a feedback path on the right.">
+  </picture>
+</p>
+
+## Choose how much detail to show
+
+The tool cards show which file changed and which test command ran.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="readme-direct-dark.webp">
+    <img src="readme-direct.webp" width="100%" alt="The Direct conversation shows tool cards above the concurrency test and regression table.">
+  </picture>
+</p>
+
+Collapse the cards to compare benchmark results with the SQL index and TypeScript cache changes.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="readme-minimal-dark.webp">
+    <img src="readme-minimal.webp" width="100%" alt="Before and after measurements for the events endpoint alongside two file diffs.">
+  </picture>
+</p>
+
+## Slash commands and terminal
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="readme-terminal-dark.webp">
+    <img src="readme-terminal.webp" width="100%" alt="The /mod command filter above a docked zsh terminal showing git status and Vitest output.">
+  </picture>
+</p>
+
+## Start from Home
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="readme-home-dark.webp">
+    <img src="readme-home.webp" width="100%" alt="The default tri-color grid alongside two workspaces, pinned conversations, a branch and an Ambient group.">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="readme-prompt-dark.webp">
+    <img src="readme-prompt.webp" width="700" alt="A /goal prompt specifies two OAuth regression tests in Direct mode with Fast enabled.">
+  </picture>
+</p>
+
+### Branches and sections
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="readme-branches-dark.webp">
+    <img src="readme-branches.webp" width="520" alt="The Auth &amp; sessions section contains a conversation and its numbered branch, with Create branch highlighted.">
+  </picture>
+</p>
+
+### Ambient Hook
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="readme-ambient-hook-dark.webp">
+    <img src="readme-ambient-hook.webp" width="650" alt="A local OpenAPI check starts a new Compile only for breaking changes.">
+  </picture>
+</p>
+
+### Plugins and interface settings
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="readme-plugins-dark.webp">
+    <img src="readme-plugins.webp" width="620" alt="Five default plugins and the optional global pi-n-fast extension.">
+  </picture>
+</p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="readme-composer-dark.webp">
+    <img src="readme-composer.webp" width="650" alt="Compile hidden with attachment, terminal and Ambient Hook buttons enabled.">
+  </picture>
+</p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="readme-appearance-dark.webp">
+    <img src="readme-appearance.webp" width="650" alt="Accent and Home background options with Blue and Tri-color grid selected.">
+  </picture>
+</p>

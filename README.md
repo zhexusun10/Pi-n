@@ -28,8 +28,11 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme-home.png" width="100%" alt="Pi^n home with the main branch, pinned conversations and the Ambient group in the sidebar. The composer shows an OAuth task in Direct mode. A solid lightning bolt to the left of the model name indicates Fast is on.">
-  <br><sub>Native desktop workbench for macOS &amp; Windows (plus browser build for Linux). Start in <strong>Direct</strong> mode with one upgraded Pi agent, or switch to <strong>Compile</strong> to orchestrate parallel execution graphs.</sub>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-home-dark.webp">
+    <img src="assets/macos/readme-home.webp" width="100%" alt="Pi^n home on macOS with the main branch, pinned conversations and the Ambient group in the sidebar. The composer shows an OAuth task in Direct mode. A solid lightning bolt to the left of the model name indicates Fast is on.">
+  </picture>
+  <br><sub>Native desktop workbench for macOS &amp; Windows (plus browser build for Linux). Start in <strong>Direct</strong> mode with one upgraded Pi agent, or switch to <strong>Compile</strong> to orchestrate parallel execution graphs. <a href="assets/windows/README.md">View Windows screenshots →</a></sub>
 </p>
 
 ---
@@ -94,12 +97,18 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 ### Inspect Every Step—or Read Just the Signal
 
 <p align="center">
-  <img src="assets/readme-direct.png" width="100%" alt="Direct on Windows shows tool calls, a copyable TypeScript test and a table of three regression cases. Ten requests in one session trigger a single token refresh.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-direct-dark.webp">
+    <img src="assets/macos/readme-direct.webp" width="100%" alt="Direct on macOS shows tool calls, a copyable TypeScript test and a table of three regression cases. Ten requests in one session trigger a single token refresh.">
+  </picture>
   <br><sub><strong>Detailed view:</strong> Expand a tool call, copy the TypeScript test from the reply, or compare refresh counts across sessions in the table.</sub>
 </p>
 
 <p align="center">
-  <img src="assets/readme-minimal.png" width="100%" alt="Collapsed activity summaries and an example table comparing latency, throughput and database CPU before and after the fix, alongside SQL and TypeScript diffs.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-minimal-dark.webp">
+    <img src="assets/macos/readme-minimal.webp" width="100%" alt="Collapsed activity summaries and an example table comparing latency, throughput and database CPU before and after the fix, alongside SQL and TypeScript diffs.">
+  </picture>
   <br><sub><strong>Collapsed cards:</strong> Compare the warm-cache benchmark results with the index and cache edits in <strong>File changes</strong>.</sub>
 </p>
 
@@ -114,7 +123,10 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 Start with one diagnosis of an OAuth refresh race. Implement in-process `single-flight` in the original conversation and explore concurrency across replicas in a branch. Both inherit the same context up to the fork, then evolve independently.
 
 <p align="center">
-  <img src="assets/readme-branches.png" width="520" alt="The Auth &amp; sessions section groups the original conversation with its numbered branch. The menu shows Create branch, Pin conversation, and Move to section.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-branches-dark.webp">
+    <img src="assets/macos/readme-branches.webp" width="520" alt="The Auth &amp; sessions section groups the original conversation with its numbered branch. The menu shows Create branch, Pin conversation, and Move to section.">
+  </picture>
 </p>
 
 - **Session forks** — In Direct mode, branch from any completed reply or the sidebar into an independent Direct session with the message and tool history up to that point. Each conversation keeps its own text draft.
@@ -123,8 +135,11 @@ Start with one diagnosis of an OAuth refresh race. Implement in-process `single-
 ### Docked Native Terminal & Instant Slash Commands (`/`)
 
 <p align="center">
-  <img src="assets/readme-terminal.png" width="100%" alt="Pi^n Direct workbench with the /c slash command palette showing /copy, /compact, /mcp, and /scoped-models, and the docked PowerShell terminal running git status and Vitest">
-  <br><sub>Docked native PTY terminal (<code>xterm.js</code>) paired with the interactive <code>/</code> command palette (filtered to <code>/c</code>).</sub>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-terminal-dark.webp">
+    <img src="assets/macos/readme-terminal.webp" width="100%" alt="Pi^n Direct workbench with the /mod command palette showing /model and /scoped-models, and the docked zsh terminal running git status and Vitest">
+  </picture>
+  <br><sub>Docked native PTY terminal (<code>xterm.js</code>) paired with the interactive <code>/</code> command palette (filtered to <code>/mod</code>).</sub>
 </p>
 
 - **Real Shell, Right Where You Code** — Pop open an `xterm.js` PTY terminal in your project directory (or home directory before binding a workspace) straight from the composer. Run multiple shells, split panes side by side, and keep dev servers and test watchers running while minimized or switching workspaces.
@@ -137,7 +152,10 @@ Start with one diagnosis of an OAuth refresh race. Implement in-process `single-
 In **Settings → UI**, turn on **Hide Compile mode** to start new conversations in Direct without prewarming Compile. Under **Composer buttons**, choose whether to show Attachments, Terminal, and Ambient Hook. You can still use `/ambienthook` if you hide the button.
 
 <p align="center">
-  <img src="assets/readme-composer.png" width="650" alt="UI settings with Compile hidden, the graph overview disabled, and the attachment, terminal, and Ambient Hook buttons selected.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-composer-dark.webp">
+    <img src="assets/macos/readme-composer.webp" width="650" alt="UI settings with Compile hidden, the graph overview disabled, and the attachment, terminal, and Ambient Hook buttons selected.">
+  </picture>
 </p>
 </details>
 
@@ -147,7 +165,10 @@ In **Settings → UI**, turn on **Hide Compile mode** to start new conversations
 In **Settings → UI**, switch between **Blue**, **Black**, or **Custom** Hex accent colors (with a primary color and an automatic or custom message bubble tint), and pick **Tri-color grid**, **Animated paths**, or **Custom** (uploaded images, static HTML, CSS, SVG, or GLSL shaders). The browser version also supports JavaScript Canvas backgrounds.
 
 <p align="center">
-  <img src="assets/readme-appearance.png" width="650" alt="Appearance settings showing Blue, Black, and Custom Hex accent color options (Main and Tint hex pickers) above Tri-color grid, Animated paths, and Custom image or code home background options.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-appearance-dark.webp">
+    <img src="assets/macos/readme-appearance.webp" width="650" alt="Appearance settings showing Blue, Neutral, and Custom Hex accent color options (Main and Tint hex pickers) above Tri-color grid, Animated paths, and Custom image or code home background options.">
+  </picture>
 </p>
 </details>
 
@@ -158,7 +179,10 @@ In **Settings → UI**, switch between **Blue**, **Black**, or **Custom** Hex ac
 Manage the five default plugins in **Settings → Extensions**. **Settings → Harness** controls MCP Code Mode. While `pi-simple-timeout` is enabled, foreground and background `bash` commands show the last **20 KiB or 2,000 lines**, whichever limit is reached first. Truncated results include a path to the full log.
 
 <p align="center">
-  <img src="assets/readme-plugins.png" width="620" alt="Five default plugins plus the optional pi-n-fast set to Global.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-plugins-dark.webp">
+    <img src="assets/macos/readme-plugins.webp" width="620" alt="Five default plugins plus the optional pi-n-fast set to Global.">
+  </picture>
   <br><sub>This example also enables <code>pi-n-fast</code>. Click <strong>Add</strong> under <strong>Available extensions</strong>, then <strong>Configure</strong> to choose <strong>Per session</strong> or <strong>Global</strong>.</sub>
 </p>
 
@@ -184,7 +208,10 @@ Most multi-agent frameworks trap execution inside a fragile chat loop where a "S
 **Pi<sup>n</sup> compiles the workflow out of the conversation.** Switch the composer from **Direct** to **Compile** whenever a goal splits cleanly into parallel tracks—such as schema migrations, API endpoints, background workers, frontend UI, and end-to-end verification.
 
 <p align="center">
-  <img src="assets/readme-graph.png" width="100%" alt="Pi^n Compile mode executing a 7-node, 4-batch full-stack billing & usage graph: completed schema migration and Stripe client, parallel billing API, React UI, and usage metering lanes, downstream E2E security audit with a purple dashed Feedback loop back to usage metering, and final docs & release node">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-graph-dark.webp">
+    <img src="assets/macos/readme-graph.webp" width="100%" alt="Pi^n Compile mode executing a 7-node, 4-batch full-stack billing & usage graph: completed schema migration and Stripe client, parallel billing API, React UI, and usage metering lanes, downstream E2E security audit with a purple dashed Feedback loop back to usage metering, and final docs & release node">
+  </picture>
   <br><sub>A seven-node billing graph: migrations, Stripe client, and billing API are complete. The dashboard and metering worker run in parallel. If the displayed quota diverges from the enforced limit after an upgrade, verification node <code>06</code> can route metering errors back to <code>05_usage_metering</code> via the purple <strong>Feedback</strong> edge.</sub>
 </p>
 
@@ -254,7 +281,10 @@ Connect any event you can listen for, inside or outside Pi, to any action Pi or 
 Use `/ambienthook <rule>` to describe **the event source, trigger condition, and action**, or choose a target session from **+ → Ambient Hook** in the composer.
 
 <p align="center">
-  <img src="assets/readme-ambient-hook.png" width="650" alt="Ambient Hook with Follow description selected. A local oasdiff check logs compatible OpenAPI changes without calling a model. Only breaking changes start a Compile to update the frontend and SDK in parallel and run contract tests.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-ambient-hook-dark.webp">
+    <img src="assets/macos/readme-ambient-hook.webp" width="650" alt="Ambient Hook with Follow description selected. A local oasdiff check logs compatible OpenAPI changes without calling a model. Only breaking changes start a Compile to update the frontend and SDK in parallel and run contract tests.">
+  </picture>
 </p>
 
 The dialog opens a separate Direct session to write the Hook. Each trigger can resume the original conversation, start a new Direct or Compile, or run a script. The **Ambient** sidebar group keeps the authoring sessions together.
@@ -317,7 +347,10 @@ npm run dev
 3. **Scale to Compile mode** — Compile independent workstreams into an execution graph, then review and commit the resulting changes in your repo.
 
 <p align="center">
-  <img src="assets/readme-prompt.png" width="700" alt="A Direct /goal with two regression cases: ten concurrent requests in one session trigger one refresh; two sessions trigger two.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-prompt-dark.webp">
+    <img src="assets/macos/readme-prompt.webp" width="700" alt="A Direct /goal with two regression cases: ten concurrent requests in one session trigger one refresh; two sessions trigger two.">
+  </picture>
 </p>
 
 <details>

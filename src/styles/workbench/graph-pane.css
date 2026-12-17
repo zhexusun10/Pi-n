@@ -81,6 +81,19 @@
   pointer-events: none;
 }
 
+/* Fade the line from the toolbar's bottom edge to the window top. Keep the
+   resize target below the macOS drag region. */
+@container workspace-stage (width > 720px) {
+  .has-desktop-titlebar .is-tauri-macos .workbench-resizer::before {
+    --divider-fade: linear-gradient(
+      to bottom, transparent, black calc(var(--workbench-titlebar-inset) + var(--workbench-header-height))
+    );
+    top: calc(-1 * var(--workbench-titlebar-inset));
+    -webkit-mask-image: var(--divider-fade);
+    mask-image: var(--divider-fade);
+  }
+}
+
 .workbench-resizer:focus-visible {
   outline: 2px solid var(--brand-default);
   outline-offset: -2px;

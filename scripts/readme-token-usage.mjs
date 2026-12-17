@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'vite';
 import { fixtureExecutionPage, fixtureFileChanges, fixtureSummaries } from './fixtures/current-api.mjs';
 import { connectOrLaunchBrowser } from './fixtures/ui-browser.mjs';
-import { createWindowsCapture, createWindowsContext } from './fixtures/readme-windows.mjs';
+import { createDesktopCapture, createDesktopContext } from './fixtures/readme-desktop.mjs';
 
 function loadRecording({ dataPath, runId }) {
   const db = new DatabaseSync(join(dataPath, 'events.sqlite'), { readOnly: true });
@@ -39,7 +39,7 @@ function loadRecording({ dataPath, runId }) {
 }
 
 async function capture(browser, origin, snapshot, lang) {
-  const context = await createWindowsContext(browser, lang);
+  const context = await createDesktopContext(browser, lang, 'windows');
   const { config, runId, executions: [execution] } = snapshot;
   const { repository } = config;
   const { model, contextUsage } = execution.metrics;
@@ -83,7 +83,7 @@ async function capture(browser, origin, snapshot, lang) {
     page.on('pageerror', error => errors.push(error.message));
     await page.clock.setFixedTime(new Date(execution.completedAt + 45_000));
     await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 90_000 });
-    const captureFrame = await createWindowsCapture(page);
+    const captureFrame = await createDesktopCapture(page, 'windows');
     await page.locator(`[data-run-id="${runId}"]`).click();
     await page.getByText('Hi! What can I help you with?', { exact: true }).first().waitFor();
     await page.getByTestId('activity-summary-row').waitFor();

@@ -53,11 +53,18 @@ gh repo view zhexusun10/pi-n --json description,homepageUrl,repositoryTopics
 - [English product homepage](../README.md)
 - [Chinese product homepage](../README.zh-CN.md)
 
-The English and Simplified Chinese screenshots use the Windows desktop UI, including the app’s caption buttons, Windows workspace paths and a PowerShell terminal. Each language has five full windows (Home, Direct, collapsed cards with diffs, terminal, Compile) and six detail crops (the `/goal` prompt, branching and sidebar sections, enabled extensions, composer settings, appearance, Ambient Hook). The opening Home capture and the `/goal` close-up in Quick Start use the same task as the Direct conversation.
+Both READMEs show macOS screenshots. The opening caption links to the [English](../assets/windows/README.md) or [Chinese](../assets/windows/README.zh-CN.md) Windows gallery. Each picture uses a dark WebP source for dark color schemes and a light WebP fallback. The token measurements below are separate recordings.
 
-Run `node scripts/readme-screenshots.mjs` from the repository root after installing dependencies. Windows uses installed Microsoft Edge by default. On other hosts, install Playwright Chromium (`npx playwright install chromium`) or select a browser with `PI_N_BROWSER_CHANNEL`. Use a font with Simplified Chinese coverage. The script mocks Tauri and the API; no backend, real project or credentials are needed. Review `assets/readme-*.png` in both languages and keep the README captions aligned.
+After installing dependencies, put `cwebp` on your PATH (`brew install webp` on macOS). Use installed Edge on Windows or Playwright Chromium (`npx playwright install chromium`), or select a browser with `PI_N_BROWSER_CHANNEL`. Use a font with Simplified Chinese coverage.
 
-Both capture scripts use `scripts/fixtures/readme-windows.mjs`. Playwright cannot capture the native desktop compositor, so the helper places a recorded light Mica color sample behind the transparent Windows titlebar and slightly enhances its saturation. It does not capture the desktop at runtime. A thin outline and shadow sit in transparent padding around each image. Full windows retain the original 2592 × 1458 content at 1.5× scale inside a 2688 × 1512 PNG. Detail crops have their own edges and no titlebar.
+Run both commands from the repository root with the updated workbench UI. The script uses demo data and simulated Tauri and terminal responses. It captures both languages and switches themes on the same screen.
+
+```sh
+node scripts/readme-screenshots.mjs
+node scripts/readme-screenshots.mjs --platform windows
+```
+
+Review [macOS](../assets/macos/) and [Windows](../assets/windows/) at README width. The full windows use a 1408 × 792 viewport at 2× scale. Their frames keep the 16:9 aspect ratio. Detail crops follow the size of each menu or dialog. Playwright captures the frontend, and `scripts/fixtures/readme-desktop.mjs` adds the native window controls on macOS or a sampled Mica tint on Windows.
 
 To re-capture the two Pi^n context screenshots, run `node scripts/readme-token-usage.mjs <recording.json>` with local metadata containing the original `dataPath` and `runId`. This opens `events.sqlite` read-only, checks the published GPT-6 Luna `Hi` measurement and replays the recorded output through the same Windows UI. Do not commit the metadata, database or logs. This is not a new measurement and does not replace the original Codex screenshot. The shared `assets/readme-context.svg` uses the two displayed token counts, not the percentages of different context windows. Keep its labels, bar lengths and both READMEs in sync if the measurements change.
 

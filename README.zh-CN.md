@@ -28,8 +28,11 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme-home-zh.png" width="100%" alt="Pi^n 首页：侧栏显示 main 分支、置顶对话和 Ambient 分组。输入框中是修复 OAuth 刷新竞态的任务，当前选中 Direct，模型名左侧的实心闪电表示 Fast 已开启。">
-  <br><sub>支持 macOS、Windows 原生桌面端（以及 Linux 浏览器发布包）。默认在 <strong>Direct</strong> 模式下使用增强版单 Pi Agent，或一键切换 <strong>Compile</strong> 驱动并行执行图。</sub>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-home-zh-dark.webp">
+    <img src="assets/macos/readme-home-zh.webp" width="100%" alt="Pi^n macOS 首页：侧栏显示 main 分支、置顶对话和 Ambient 分组。输入框中是修复 OAuth 刷新竞态的任务，当前选中 Direct，模型名左侧的实心闪电表示 Fast 已开启。">
+  </picture>
+  <br><sub>支持 macOS、Windows 原生桌面端（以及 Linux 浏览器发布包）。默认在 <strong>Direct</strong> 模式下使用增强版单 Pi Agent，或一键切换 <strong>Compile</strong> 驱动并行执行图。<a href="assets/windows/README.zh-CN.md">查看 Windows 图集 →</a></sub>
 </p>
 
 ---
@@ -94,12 +97,18 @@
 ### 详尽审查与简约阅读，一键共存
 
 <p align="center">
-  <img src="assets/readme-direct-zh.png" width="100%" alt="Windows 版 Direct 详尽视图：工具卡片下方是可复制的 TypeScript 并发测试和三组回归用例表，同一会话的 10 个请求只触发一次令牌刷新。">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-direct-zh-dark.webp">
+    <img src="assets/macos/readme-direct-zh.webp" width="100%" alt="macOS 版 Direct 详尽视图：工具卡片下方是可复制的 TypeScript 并发测试和三组回归用例表，同一会话的 10 个请求只触发一次令牌刷新。">
+  </picture>
   <br><sub><strong>详尽视图：</strong>展开卡片查看工具调用，直接复制回复中的 TypeScript 测试，或在表格中对照不同会话的刷新次数。</sub>
 </p>
 
 <p align="center">
-  <img src="assets/readme-minimal-zh.png" width="100%" alt="收起卡片后，左侧用表格对比示例接口优化前后的延迟、吞吐量和数据库 CPU 占用，右侧展示 SQL 索引和 TypeScript 缓存的代码差异。">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-minimal-zh-dark.webp">
+    <img src="assets/macos/readme-minimal-zh.webp" width="100%" alt="收起卡片后，左侧用表格对比示例接口优化前后的延迟、吞吐量和数据库 CPU 占用，右侧展示 SQL 索引和 TypeScript 缓存的代码差异。">
+  </picture>
   <br><sub><strong>收起卡片：</strong>在回复中阅读压测结果和缓存条件，打开右侧的<strong>文件变更</strong>，对照索引和缓存的改动。</sub>
 </p>
 
@@ -114,7 +123,10 @@
 从同一次 OAuth 竞态分析出发，主对话继续实现进程内的 `single-flight`，分支推演多实例部署下的并发控制。两条对话共享分叉点之前的上下文，之后各自独立演进。
 
 <p align="center">
-  <img src="assets/readme-branches-zh.png" width="500" alt="侧栏「登录与会话」分区中的原对话与编号分支，右键菜单显示创建分支、置顶对话和移至分区。">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-branches-zh-dark.webp">
+    <img src="assets/macos/readme-branches-zh.webp" width="500" alt="侧栏「登录与会话」分区中的原对话与编号分支，右键菜单显示创建分支、置顶对话和移至分区。">
+  </picture>
 </p>
 
 - **会话级 Fork** — 仅 Direct 模式支持从任意已完成的回复或侧栏创建独立的 Direct 会话，继承截至分叉点的消息与工具记录。每条对话单独保留文字草稿。
@@ -123,8 +135,11 @@
 ### 停靠式原生终端与 Pi 斜杠指令（`/`）
 
 <p align="center">
-  <img src="assets/readme-terminal-zh.png" width="100%" alt="Pi^n 停靠式 xterm.js 终端与斜杠指令面板：上方为 /c 过滤后的 /copy、/compact、/mcp、/scoped-models 指令列表，下方 PowerShell 终端运行 git status 与 Vitest">
-  <br><sub>底部停靠的原生 PTY 终端（<code>xterm.js</code>）搭配交互式 <code>/</code> 指令面板（输入 <code>/c</code> 实时筛选）。</sub>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-terminal-zh-dark.webp">
+    <img src="assets/macos/readme-terminal-zh.webp" width="100%" alt="Pi^n 停靠式 xterm.js 终端与斜杠指令面板：上方为 /mod 筛选出的 /model 和 /scoped-models 指令，下方 zsh 终端运行 git status 与 Vitest">
+  </picture>
+  <br><sub>底部停靠的原生 PTY 终端（<code>xterm.js</code>）搭配交互式 <code>/</code> 指令面板（输入 <code>/mod</code> 实时筛选）。</sub>
 </p>
 
 - **随时可用的停靠终端** — 从输入框一键打开当前项目目录（未绑定项目时默认主目录）的真实 Shell（`xterm.js` PTY），支持多会话、左右分屏和拖拽调高，最小化或切换工作区时开发服务器与测试监听继续运行。
@@ -137,7 +152,10 @@
 在 **Settings → UI** 中开启**隐藏 Compile 模式**，新对话就只用 Direct，也不再预热 Compile。在**输入框按钮**中，可以分别选择是否显示附件、终端和 Ambient Hook。即使隐藏 Ambient Hook 按钮，仍可用 `/ambienthook` 创建 Hook。
 
 <p align="center">
-  <img src="assets/readme-composer-zh.png" width="650" alt="UI 设置中已隐藏 Compile 模式，执行拓扑概览不可用，输入框保留附件、终端和 Ambient Hook 按钮。">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-composer-zh-dark.webp">
+    <img src="assets/macos/readme-composer-zh.webp" width="650" alt="UI 设置中已隐藏 Compile 模式，执行拓扑概览不可用，输入框保留附件、终端和 Ambient Hook 按钮。">
+  </picture>
 </p>
 </details>
 
@@ -147,7 +165,10 @@
 在 **Settings → UI** 中可选择**蓝色**、**黑色**或**自定义** Hex 重点色（支持主色与自动派生或自定义的消息气泡次色），并可在**三色格子**、**动态线条**或**自定义**（上传图片或粘贴静态 HTML、CSS、SVG、GLSL 代码）之间切换首页背景。浏览器版还支持 JavaScript Canvas 背景。
 
 <p align="center">
-  <img src="assets/readme-appearance-zh.png" width="650" alt="外观设置展示蓝色、黑色与自定义 Hex 重点色（主色与次色选择器），以及三色格子、动态线条和自定义图片或代码首页背景选项。">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-appearance-zh-dark.webp">
+    <img src="assets/macos/readme-appearance-zh.webp" width="650" alt="外观设置展示蓝色、中性色与自定义 Hex 重点色（主色与次色选择器），以及三色格子、动态线条和自定义图片或代码首页背景选项。">
+  </picture>
 </p>
 </details>
 
@@ -158,7 +179,10 @@
 打开 **Settings → 扩展** 管理内置插件，其中五款默认启用。**Settings → Harness** 可配置 MCP Code Mode。启用 `pi-simple-timeout` 时，前后台 `bash` 命令只向模型返回输出末尾的 **20 KiB 或 2,000 行**（以先达到的限制为准），截断时附上完整日志路径。
 
 <p align="center">
-  <img src="assets/readme-plugins-zh.png" width="620" alt="五款默认插件与额外挂载的全局 pi-n-fast。">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-plugins-zh-dark.webp">
+    <img src="assets/macos/readme-plugins-zh.webp" width="620" alt="五款默认插件与额外挂载的全局 pi-n-fast。">
+  </picture>
   <br><sub>图中已额外挂载 <code>pi-n-fast</code>。在<strong>待选扩展</strong>中点击<strong>添加</strong>，再通过<strong>配置</strong>选择「会话级」或「全局」。</sub>
 </p>
 
@@ -185,7 +209,10 @@
 **Pi<sup>n</sup> 将工作流从对话中彻底“编译”出来。** 当一个功能可以自然拆分为例如数据库迁移、后端接口、异步 Worker、前端界面与端到端测试等并行工作流时，把输入框切换至 **Compile** 模式即可。
 
 <p align="center">
-  <img src="assets/readme-graph-zh.png" width="100%" alt="Pi^n Compile 模式实时执行全栈计费与用量系统 7 节点 4 批次并行执行拓扑图：已完成数据库迁移与 Stripe 客户端，计费 API 已完成，React 仪表盘与用量计量 Worker 正在并行开发，下游全栈 E2E 安全审计挂载紫色虚线执行反馈回路指向用量计量节点，最终完成文档与发布">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-graph-zh-dark.webp">
+    <img src="assets/macos/readme-graph-zh.webp" width="100%" alt="Pi^n Compile 模式实时执行全栈计费与用量系统 7 节点 4 批次并行执行拓扑图：已完成数据库迁移与 Stripe 客户端，计费 API 已完成，React 仪表盘与用量计量 Worker 正在并行开发，下游全栈 E2E 安全审计挂载紫色虚线执行反馈回路指向用量计量节点，最终完成文档与发布">
+  </picture>
   <br><sub>计费系统的 7 节点执行图：迁移、Stripe 客户端与计费 API 已完成，仪表盘和计量 Worker 正在并行开发。若套餐升级后页面配额与实际限额不一致，验收节点 <code>06</code> 可沿紫色 <strong>Feedback</strong> 边将计量问题发回 <code>05_usage_metering</code>。</sub>
 </p>
 
@@ -255,7 +282,10 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 用 `/ambienthook <规则>` 描述**监听什么、触发条件和执行动作**，或在输入框的 **+ → Ambient Hook** 中指定目标会话。
 
 <p align="center">
-  <img src="assets/readme-ambient-hook-zh.png" width="650" alt="新建 Ambient Hook 时选择「按描述决定」：用 oasdiff 在本地比对 OpenAPI 规范，兼容改动只记日志，不调用模型。遇到破坏性变更才新开 Compile，并行检查前端和 SDK，修复受影响的调用并运行契约测试。">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-ambient-hook-zh-dark.webp">
+    <img src="assets/macos/readme-ambient-hook-zh.webp" width="650" alt="新建 Ambient Hook 时选择「按描述决定」：用 oasdiff 在本地比对 OpenAPI 规范，兼容改动只记日志，不调用模型。遇到破坏性变更才新开 Compile，并行检查前端和 SDK，修复受影响的调用并运行契约测试。">
+  </picture>
 </p>
 
 弹窗会启动独立的 Direct 会话编写 Hook。事件触发后，可以续接原对话、新开 Direct / Compile，或仅运行脚本。所有编写会话集中在侧栏的 **Ambient** 分组。
@@ -318,7 +348,10 @@ npm run dev
 3. **按需切换 Compile 并行加速** — 将独立工作流编译为执行图，完成后直接在项目目录审查变更并提交。
 
 <p align="center">
-  <img src="assets/readme-prompt-zh.png" width="700" alt="Direct 中的 /goal 示例：同一会话的 10 个并发请求只刷新一次，两个会话各刷新一次。">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-prompt-zh-dark.webp">
+    <img src="assets/macos/readme-prompt-zh.webp" width="700" alt="Direct 中的 /goal 示例：同一会话的 10 个并发请求只刷新一次，两个会话各刷新一次。">
+  </picture>
 </p>
 
 <details>

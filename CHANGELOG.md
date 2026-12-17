@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Both READMEs now show larger text in macOS screenshots and switch between light and dark images. Browse Windows screenshots in the [English](assets/windows/README.md) or [Chinese](assets/windows/README.zh-CN.md) gallery.
+
+### Changed
+
+- On macOS, the divider beside the execution graph and File changes now fades into the titlebar.
+
 ## [2.8.0] - 2026-12-17
 
 ### Added
