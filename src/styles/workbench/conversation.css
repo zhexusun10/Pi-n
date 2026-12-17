@@ -156,7 +156,8 @@
   transition: opacity 0.18s ease, color 0.15s ease, transform 0.15s ease;
 }
 
-.chat-user-message-card-wrapper:not(:hover, :has(:focus-visible)) .chat-bubble-tools > :is(time, .chat-message-copy-btn:not(.copied), .chat-message-edit-btn) {
+.chat-user-message-card-wrapper:is(:not(:hover), [data-transcript-scrolling] *):not(:has(:focus-visible))
+  .chat-bubble-tools > :is(time, .chat-message-copy-btn:not(.copied), .chat-message-edit-btn) {
   opacity: 0;
   pointer-events: none;
 }
@@ -503,17 +504,17 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
     height: 4px;
   }
 
-  .reply-actions:not(:hover, :has(:focus-visible), :has([role="status"])) > :is(time, button:not(.copied)) {
+  .reply-actions:is(:not(:hover), [data-transcript-scrolling] *):not(:has(:focus-visible, [role="status"]))
+    > :is(time, button:not(.copied)) {
     opacity: 0;
     pointer-events: none;
   }
 }
 
-/* The live label and the completed reply tools share a 24px row. Keep the
-   normal column gap after cards, summaries and user messages. */
+/* Only standalone text can share the reply tools' slot. Keep the column gap
+   for activity transcripts, even when a line of text follows the last card. */
 .serial-execution-panel:has(
-  .execution-transcript-content:last-child [data-transcript-at-end] > [data-transcript-id]:last-child
-  .chat-bubble-assistant > :only-child .markdown-content
+  .execution-transcript-content:last-child [data-standalone-reply] .chat-bubble-assistant > :only-child .markdown-content
 ) + .workspace-details[data-working] {
   margin-top: var(--reply-footer-offset);
 }

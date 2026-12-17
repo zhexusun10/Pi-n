@@ -546,7 +546,10 @@ test("working indicator and footer controls follow the message stream bottom ins
   const shortRun = makeSnapshot("short-dock-run", shortOutput, true);
   const summaryOnlyRun = makeSnapshot("summary-only-run", summaryOnlyOutput, true);
   const longRun = makeSnapshot("long-dock-run", longOutput, true);
-  const snapshots = { "short-dock-run": shortRun, "summary-only-run": summaryOnlyRun, "long-dock-run": longRun };
+  const snapshots = {
+    "short-dock-run": shortRun, "summary-only-run": summaryOnlyRun, "long-dock-run": longRun,
+    "card-then-text": makeSnapshot("card-then-text", summaryOnlyOutput + assistant("After the card."), true),
+  };
   const empty = {
     runId: "", config: null, planType: "serial", phase: "draft", approved: false, paused: false,
     graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {}, plan: null, executions: [], events: [], base: "", feedbackCounts: {},
@@ -784,6 +787,23 @@ test("working indicator and footer controls follow the message stream bottom ins
     });
     assert.ok(Math.abs(summaryRhythm.summaryToWorking - summaryRhythm.summaryToRichText) <= 0.5,
       `trailing summary-to-working gap must match summary-to-rich-text gap: ${JSON.stringify(summaryRhythm)}`);
+
+    // Expanding a summary must not pull Working into the final card or the text following it.
+    const workingGap = last => last.evaluate(el =>
+      document.querySelector(".workspace-details .working-indicator-inner").getBoundingClientRect().top -
+      el.getBoundingClientRect().bottom);
+    await page.getByTestId("collapse-cards-trigger").click();
+    const cards = page.getByTestId("tool-call-card");
+    await expect(cards).toHaveCount(2);
+    assert.equal(await workingGap(cards.last()), 12);
+    await page.locator('[data-run-id="card-then-text"]').click();
+    await page.getByText("After the card.", { exact: true }).waitFor();
+    const lastText = page.locator(".chat-message-assistant").last();
+    for (const count of [0, 2]) {
+      await page.getByTestId("collapse-cards-trigger").click();
+      await expect(cards).toHaveCount(count);
+      assert.equal(await workingGap(lastText), 12);
+    }
   } finally {
     fetchReply.resolve();
     await context?.close();

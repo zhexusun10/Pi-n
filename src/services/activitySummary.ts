@@ -189,8 +189,8 @@ export function summarizeActivityGroup(
       return {
         icon: "terminal",
         text: command
-          ? (toolRunning ? tr("正在运行 {0}", command) : tr("已运行 {0}", command))
-          : (toolRunning ? tr("正在运行 1 条命令") : tr("已运行 1 条命令")),
+          ? (toolRunning ? tr("正在运行 {0}", command) : tr("运行 {0}", command))
+          : (toolRunning ? tr("正在运行 1 条命令") : tr("运行 1 条命令")),
         isRunning,
         hasError,
         itemCount: items.length,
@@ -202,8 +202,8 @@ export function summarizeActivityGroup(
       return {
         icon: "read",
         text: path
-          ? (toolRunning ? tr("正在浏览 {0}", path) : tr("已浏览 {0}", path))
-          : tr("已浏览 1 个文件"),
+          ? (toolRunning ? tr("正在浏览 {0}", path) : tr("浏览 {0}", path))
+          : tr("浏览 1 个文件"),
         isRunning,
         hasError,
         itemCount: items.length,
@@ -213,7 +213,7 @@ export function summarizeActivityGroup(
     if (fileTool === "write") {
       const path = generating ? undefined : inlineFilePath(singleTool);
       if (path) {
-        const text = isConfirmedFileCreation(singleTool) ? tr("已新建 {0}", path) : tr("已写入 {0}", path);
+        const text = isConfirmedFileCreation(singleTool) ? tr("新建 {0}", path) : tr("写入 {0}", path);
         return { icon: "write", text, isRunning, hasError, itemCount: items.length };
       }
     }
@@ -221,7 +221,7 @@ export function summarizeActivityGroup(
     if (fileTool === "edit") {
       const path = generating ? undefined : inlineFilePath(singleTool);
       if (path) {
-        const text = toolRunning ? tr("正在编辑 {0}", path) : tr("已编辑 {0}", path);
+        const text = toolRunning ? tr("正在编辑 {0}", path) : tr("编辑 {0}", path);
         return { icon: "edit", text, isRunning, hasError, itemCount: items.length };
       }
     }
@@ -231,8 +231,8 @@ export function summarizeActivityGroup(
       return {
         icon: "web",
         text: detail
-          ? (toolRunning ? tr("正在搜索 {0}", detail) : tr("已搜索 {0}", detail))
-          : tr("已搜索网络"),
+          ? (toolRunning ? tr("正在搜索 {0}", detail) : tr("搜索 {0}", detail))
+          : tr("搜索网络"),
         isRunning,
         hasError,
         itemCount: items.length,
@@ -242,7 +242,7 @@ export function summarizeActivityGroup(
     if (otherToolCount === 1 && toolName && normalizedToolName !== "tool") {
       return {
         icon: "tool",
-        text: toolRunning ? tr("正在调用 {0}", toolName) : tr("已调用 {0}", toolName),
+        text: toolRunning ? tr("正在调用 {0}", toolName) : tr("调用 {0}", toolName),
         isRunning,
         hasError,
         itemCount: items.length,
@@ -253,17 +253,17 @@ export function summarizeActivityGroup(
   const segments: Array<{ icon: ActivitySummaryIcon; count: number; label: string }> = [];
 
   if (listCount > 0) {
-    segments.push({ icon: "folder", count: listCount, label: tr("已列出文件") });
+    segments.push({ icon: "folder", count: listCount, label: tr("列出文件") });
   }
   if (searchCount > 0) {
-    segments.push({ icon: "search", count: searchCount, label: tr("已搜索代码") });
+    segments.push({ icon: "search", count: searchCount, label: tr("搜索代码") });
   }
   if (readCount > 0) {
     const count = Math.max(1, readPaths.size + readWithoutPathCount);
     segments.push({
       icon: "read",
       count,
-      label: count === 1 ? tr("已浏览 1 个文件") : tr("已浏览 {0} 个文件", count),
+      label: count === 1 ? tr("浏览 1 个文件") : tr("浏览 {0} 个文件", count),
     });
   }
   const createdCount = createdPaths.size + createdWithoutPathCount;
@@ -271,14 +271,14 @@ export function summarizeActivityGroup(
     segments.push({
       icon: "write",
       count: createdCount,
-      label: createdCount === 1 ? tr("已新建 1 个文件") : tr("已新建 {0} 个文件", createdCount),
+      label: createdCount === 1 ? tr("新建 1 个文件") : tr("新建 {0} 个文件", createdCount),
     });
   }
   if (writeCount > 0) {
     const count = Math.max(1, writePaths.size + writeWithoutPathCount);
     const label = writeRunning
       ? (count === 1 ? tr("正在写入 1 个文件") : tr("正在写入 {0} 个文件", count))
-      : (count === 1 ? tr("已写入 1 个文件") : tr("已写入 {0} 个文件", count));
+      : (count === 1 ? tr("写入 1 个文件") : tr("写入 {0} 个文件", count));
     segments.push({ icon: "write", count, label });
   }
   if (editCount > 0) {
@@ -286,7 +286,7 @@ export function summarizeActivityGroup(
     segments.push({
       icon: "edit",
       count,
-      label: count === 1 ? tr("已修改 1 个文件") : tr("已修改 {0} 个文件", count),
+      label: count === 1 ? tr("修改 1 个文件") : tr("修改 {0} 个文件", count),
     });
   }
   if (bashCount > 0) {
@@ -294,35 +294,35 @@ export function summarizeActivityGroup(
       icon: "terminal",
       count: bashCount,
       label: bashCount === 1
-        ? (bashRunning ? tr("正在运行 1 条命令") : tr("已运行 1 条命令"))
-        : tr("已运行 {0} 条命令", bashCount),
+        ? (bashRunning ? tr("正在运行 1 条命令") : tr("运行 1 条命令"))
+        : tr("运行 {0} 条命令", bashCount),
     });
   }
   if (webCount > 0) {
     segments.push({
       icon: "web",
       count: webCount,
-      label: webCount === 1 ? tr("已搜索网络") : tr("已搜索 {0} 次网络", webCount),
+      label: webCount === 1 ? tr("搜索网络") : tr("网络搜索 {0} 次", webCount),
     });
   }
   if (readGraphCount > 0) {
-    segments.push({ icon: "graph", count: readGraphCount, label: tr("已读取任务图") });
+    segments.push({ icon: "graph", count: readGraphCount, label: tr("读取任务图") });
   }
   if (editGraphCount > 0) {
-    segments.push({ icon: "graph", count: editGraphCount, label: tr("已更新任务图") });
+    segments.push({ icon: "graph", count: editGraphCount, label: tr("更新任务图") });
   }
   if (otherToolCount > 0) {
     segments.push({
       icon: "tool",
       count: otherToolCount,
-      label: otherToolCount === 1 ? tr("调用了 1 个工具") : tr("调用了 {0} 个工具", otherToolCount),
+      label: otherToolCount === 1 ? tr("调用 1 个工具") : tr("调用 {0} 个工具", otherToolCount),
     });
   }
   if (compactionCount > 0) {
     segments.push({
       icon: "compaction",
       count: compactionCount,
-      label: compactionCount === 1 ? tr("已压缩上下文") : tr("已压缩 {0} 次上下文", compactionCount),
+      label: compactionCount === 1 ? tr("压缩上下文") : tr("压缩上下文 {0} 次", compactionCount),
     });
   }
   const firstActivity = hasError ? items.find(item => item.type !== "thinking" && item.type !== "notice") : undefined;
@@ -350,7 +350,7 @@ export function summarizeActivityGroup(
   if (segments.length === 0) {
     return {
       icon: "thinking",
-      text: isRunning ? tr("正在思考…") : tr("已思考"),
+      text: isRunning ? tr("正在思考…") : tr("思考"),
       isRunning,
       hasError,
       itemCount: items.length,

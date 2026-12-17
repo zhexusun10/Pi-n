@@ -795,6 +795,23 @@ fn post_task_review_approval_survives_repeated_continuation() {
 }
 
 #[test]
+fn post_task_review_approval_requires_confirmation_when_settings_are_unreadable() {
+    let (_temp, repo, service) = setup(true, true);
+    let root = service.runtime.lock().unwrap().root.clone();
+    fs::write(root.join("config.json"), "{").unwrap();
+    fs::write(repo.join("release-review"), "go").unwrap();
+    drive(service.clone());
+    wait_for_driver_exit(&service);
+    let runtime = service.runtime.lock().unwrap();
+    let replay = runtime.store.load(&runtime.state.run_id).unwrap();
+    assert_eq!(replay.phase, "awaiting_approval");
+    assert!(!replay.approved);
+    assert_eq!(replay.nodes["first"].status, "completed");
+    assert_eq!(replay.nodes["second"].status, "waiting");
+    assert!(!repo.join("second.txt").exists());
+}
+
+#[test]
 fn post_task_review_approval_write_failure_cannot_dispatch_the_draft() {
     let (_temp, repo, service) = setup(true, false);
     let root = service.runtime.lock().unwrap().root.clone();

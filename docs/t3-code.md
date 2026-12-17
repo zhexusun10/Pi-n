@@ -47,6 +47,16 @@ On **Identity**, set **Label** to `Piⁿ`, then explicitly set **Instance ID** t
 
 `acpRegistry_local_acp` 是 T3 根据默认名称 `Local ACP` 生成的实例 ID。如果已有对话使用这个 ID，建议保留，在 **Settings → Providers** 中只修改显示名称和重点色。T3 v0.1.16 为本地 ACP 命令显示颜色徽标，不支持自定义图标。
 
+## Direct: see work in progress / 查看实时操作
+
+In T3 Code v0.1.16, select **Settings → Chat → Tool calls in chat → Show all**. During a turn, click the activity under **Working for …** (for example, **Read …** or **Running rg**) to expand earlier steps and inspect commands and results. After the reply, expand **Worked for …**. T3 groups these steps even with **Show all** selected.
+
+Direct announces a tool as soon as the model provides its name and ID, then fills in the file or command when execution starts. If the model sends no visible output for the first 10 seconds, clients supporting ACP notices get one update. A model may take time before requesting any tools. Compile intentionally shows only Planner messages.
+
+在 T3 Code v0.1.16 的 **Settings → Chat → Tool calls in chat** 选择 **Show all**。执行时点击 **Working for …** 下方的 **Read …** 或 **Running rg** 等操作，就能展开之前的步骤，查看命令和结果。回复结束后，点击 **Worked for …** 回看。即使选了 **Show all**，T3 也会把连续操作折叠到一起。
+
+Direct 在模型给出工具名称和 ID 时就显示该操作，执行开始时再补上文件路径或命令。模型可能先花一段时间处理请求，尚未调用工具；前 10 秒没有可见输出时，支持 ACP 通知的客户端会收到一次提示。Compile 仍只展示 Planner 对话。
+
 ## Compile: chat with Planner / 与 Planner 对话
 
 Choose **Piⁿ Mode → Compile** in T3's model picker (CLI: `--option mode=compile`). **Direct** is the default. This is separate from T3's Plan interaction mode. Desktop and release packages include the native runtime. In a checkout, build it once and rebuild after backend changes:
@@ -72,13 +82,14 @@ node scripts/cargo.mjs build --manifest-path backend/Cargo.toml --bin pi-n
 
 ## Scope and permissions / 能力与权限
 
-- Negotiates stable **ACP v1 over stdio**, including when T3 offers v2 preview. For other ACP clients use the same executable and arguments, or `npm run --silent acp` from the checkout. Only JSON-RPC goes to stdout.
+- The same stdio launcher negotiates **ACP v2 Preview** when offered, or **ACP v1** for older clients. No new flags or T3 settings are needed. For other ACP clients use the same executable and arguments, or `npm run --silent acp` from the checkout. Only JSON-RPC goes to stdout.
+- In v2, `session/prompt` returns a `messageId` on insertion. Watch `state_update` for completion (`idle`), cancellation or errors. Additional prompts wait in order; `session/cancel` stops the current turn and withdraws waiting prompts. Retry the same submission with the same `idempotencyKey` to avoid repeating retained work. `session/resume` returns current state; include `replayFrom: { type: "start" }` to replay the transcript through `replay_complete` first. Only Direct supports whole-session forks.
 - Models and thinking levels come from Piⁿ Direct. Model IDs too long for T3's 128-character limit, or with `/` in the provider name, use stable `pi-n-…` aliases in the picker protocol. Pi still sends the original ID to the model provider.
 - Supports Direct extensions, slash commands, skills (`$name`), text, resource links, embedded text and images (vision model required). T3's stdio/HTTP MCP servers are registered for that session only. Commands requiring a Pi-specific interactive dialog must be configured in Piⁿ. Graph visualization and background Bash wakes remain workbench features.
 - Each session runs in the requested project directory. **Not a sandbox.** Start with **Supervised**: in Direct, reads run directly and other tools ask T3 for permission. Compile requests execution permission for the whole turn instead. T3 may automatically approve based on the tool and selected permission mode. Trust the client and its configured MCP servers: starting an MCP server may execute local code. Pi project-local configuration is untrusted by default; append `--trust-project` only for an instance restricted to trusted repositories.
-- Authentication and models default to `~/.pi-n/pi-agent` (override with `PI_CODING_AGENT_DIR`). Direct ACP history is separate under `acp-sessions/`. Use T3's **List sessions** for a project to import a previous ACP conversation. Reopening and whole-session forks require the original project directory. Empty probes create no conversation. Workbench runs are not imported or overwritten.
+- Authentication and models default to `~/.pi-n/pi-agent` (override with `PI_CODING_AGENT_DIR`). In v2, `auth/logout` ends access on that connection, not shared provider logins. Direct ACP history is separate under `acp-sessions/`. Use T3's **List sessions** for a project to import a previous ACP conversation. Reopening and whole-session forks require the original project directory. Empty probes create no conversation. Workbench runs are not imported or overwritten.
 
-**中文说明：** 使用稳定版 ACP v1。Direct 支持模型与推理等级、流式消息、图片、工具审批、中断、恢复、整段分支和 T3 的 MCP。默认复用 `~/.pi-n/pi-agent` 的认证与模型，历史单独保存在 `acp-sessions/`。建议先选 **Supervised**。这不是沙箱；只连接可信客户端和 MCP 服务。默认不信任项目本地 Pi 配置，只有确认该实例下的所有项目都可信才追加 `--trust-project`。任务图可视化、后台 Bash 唤醒和需要 Pi 专用交互界面的配置请在工作台内使用。
+**中文说明：** 同一个启动器自动协商 ACP v2 预览版或稳定版 v1，无需修改 T3 配置。v2 收到消息 ID 只表示消息已插入，`state_update` 变为 `idle` 才表示本轮结束。后续消息按顺序排队，中断会同时撤销尚未插入的消息。Direct 支持模型与推理等级、流式消息、图片、工具审批、中断、恢复、整段分支和 T3 的 MCP。默认复用 `~/.pi-n/pi-agent` 的认证与模型，v2 的 `auth/logout` 仅结束当前连接的访问，不退出共享的提供商账号。历史单独保存在 `acp-sessions/`。建议先选 **Supervised**。这不是沙箱；只连接可信客户端和 MCP 服务。默认不信任项目本地 Pi 配置，只有确认该实例下的所有项目都可信才追加 `--trust-project`。任务图可视化、后台 Bash 唤醒和需要 Pi 专用交互界面的配置请在工作台内使用。
 
 ## Acceptance / 验收
 
@@ -89,4 +100,4 @@ npm run test:t3
 npm run test:t3 -- --browser
 ```
 
-`test:acp-compile` builds and exercises the native runtime. `test:t3` requires that build and the real `t3` CLI on `PATH` (or `T3_BIN` pointing to its absolute executable). The browser option also needs Playwright Chromium (`npx playwright install chromium`). To verify a relocated desktop build, run its bundled Node with `scripts/accept-t3.mjs --browser --entrypoint /path/to/runtime/engine/entrypoint.mjs` from this checkout. The test uses a temporary home, Git project and loopback inference endpoint. It checks model discovery and reasoning level selection, a real file write, restart with the original native transcript, and a call to T3's own MCP server bound to the correct thread. It also switches to Compile, verifies a node's file write and Planner's review, and restarts T3 to continue the same graph. The browser path additionally changes models, interrupts a streaming reply, sends another turn and checks Supervised rejection of both a Direct edit and an entire Compile turn before Planner starts. No live model credentials are needed.
+`test:acp-compile` builds and exercises the native runtime. `test:t3` requires that build and the real `t3` CLI on `PATH` (or `T3_BIN` pointing to its absolute executable). The browser option also needs Playwright Chromium (`npx playwright install chromium`). To verify a relocated desktop build, run its bundled Node with `scripts/accept-t3.mjs --browser --entrypoint /path/to/runtime/engine/entrypoint.mjs` from this checkout. The test uses a temporary home, Git project and loopback inference endpoint. It checks model discovery and reasoning level selection, a real file write, restart with the original native transcript, and a call to T3's own MCP server bound to the correct thread. It also switches to Compile, verifies a node's file write and Planner's review, and restarts T3 to continue the same graph. The browser path also holds the model response open while checking the wait notice, pending call, file read, search and command in T3's live activity log. It changes models, interrupts a streaming reply, sends another turn and checks Supervised rejection of both a Direct edit and an entire Compile turn before Planner starts. No live model credentials are needed.

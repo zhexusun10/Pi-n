@@ -3,7 +3,7 @@ import { isManagedAttachmentPath } from "../utils/attachmentPath";
 import { DesktopBackendError, fetchApi, getTauriInvoke, isCurrentApiResponse, isTauriDesktop, probeDesktopBackendError, resolveBackendBaseUrl } from "./apiBase";
 import { invalidateTranscriptCaches } from "./transcriptCache";
 import { ApiRequestError, requestPolicy, jsonRequest, observeApiResponse, requestHeaders, responseError, recoverOperationResponse, retryLookupRead } from "./apiClient";
-import type { ApiCommand, ExecutionOutputPage, PlanningOutputPage, OperationStatus, ConversationSearchResponse } from "./apiContract.generated";
+import type { ApiCommand, ExecutionOutputPage, PlanningOutputPage, OperationStatus, ConversationSearchResponse, StorageUsage } from "./apiContract.generated";
 import { validateSnapshot } from "./snapshotDelta";
 import { createRunQueries } from "./runQueries";
 import { createRunControl } from "./runControls";
@@ -136,6 +136,7 @@ export const runtimeService = {
     }
     return request<Bootstrap>("bootstrap");
   },
+  storageUsage: (signal?: AbortSignal) => request<StorageUsage>("storage_usage", {}, signal, 60_000),
   hostPreflight: (signal?: AbortSignal) => request<HostPreflight>("host_preflight", {}, signal),
   repositoryStatus: (repository: string, signal?: AbortSignal, includeBranch = false) =>
     request<{ repository: string; valid: boolean; error: string | null; missing?: boolean; sizeLimitExceeded?: boolean; branchStatus?: GitBranchStatus | null }>(

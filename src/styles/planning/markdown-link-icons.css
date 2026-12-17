@@ -1,0 +1,93 @@
+/* Material Icon Theme & Octicons (MIT): see public/link-icons.LICENSE.txt. */
+
+/* Static local assets only. Pseudo-elements keep icons out of selections,
+   accessible names, and the Markdown stream's text nodes. */
+.markdown-content :is(.markdown-file-link, a[data-github])::before {
+  content: "";
+  /* Inline padding keeps the icon with the first word across a line break. */
+  padding-inline-start: 1.14em;
+  margin-inline-end: 0.2em;
+}
+
+.markdown-file-link {
+  --link-icon: url("material-icon-theme/icons/file.svg");
+}
+
+.markdown-content .markdown-file-link::before {
+  background: var(--text-secondary);
+  mask: var(--link-icon) center / contain no-repeat;
+}
+
+.markdown-content .markdown-file-link:hover::before {
+  mask: none;
+  background: var(--link-icon) center / contain no-repeat;
+}
+
+.markdown-content a[data-github]::before {
+  background: url("@primer/octicons/build/svg/mark-github-16.svg") center / 88% no-repeat;
+}
+
+.markdown-file-link:is([data-file-name$=".ts"], [data-file-name$=".mts"], [data-file-name$=".cts"]) { --link-icon: url("material-icon-theme/icons/typescript.svg"); }
+.markdown-file-link:is([data-file-name$=".js"], [data-file-name$=".mjs"], [data-file-name$=".cjs"]) { --link-icon: url("material-icon-theme/icons/javascript.svg"); }
+.markdown-file-link[data-file-name$=".tsx"] { --link-icon: url("material-icon-theme/icons/react_ts.svg"); }
+.markdown-file-link[data-file-name$=".jsx"] { --link-icon: url("material-icon-theme/icons/react.svg"); }
+.markdown-file-link[data-file-name$=".vue"] { --link-icon: url("material-icon-theme/icons/vue.svg"); }
+.markdown-file-link[data-file-name$=".svelte"] { --link-icon: url("material-icon-theme/icons/svelte.svg"); }
+.markdown-file-link[data-file-name$=".astro"] { --link-icon: url("material-icon-theme/icons/astro.svg"); }
+.markdown-file-link:is([data-file-name$=".html"], [data-file-name$=".htm"]) { --link-icon: url("material-icon-theme/icons/html.svg"); }
+.markdown-file-link[data-file-name$=".css"] { --link-icon: url("material-icon-theme/icons/css.svg"); }
+.markdown-file-link:is([data-file-name$=".scss"], [data-file-name$=".sass"]) { --link-icon: url("material-icon-theme/icons/sass.svg"); }
+.markdown-file-link[data-file-name$=".less"] { --link-icon: url("material-icon-theme/icons/less.svg"); }
+
+.markdown-file-link[data-file-name$=".rs"] { --link-icon: url("material-icon-theme/icons/rust.svg"); }
+.markdown-file-link[data-file-name$=".go"] { --link-icon: url("material-icon-theme/icons/go.svg"); }
+.markdown-file-link:is([data-file-name$=".py"], [data-file-name$=".pyi"]) { --link-icon: url("material-icon-theme/icons/python.svg"); }
+.markdown-file-link[data-file-name$=".ipynb"] { --link-icon: url("material-icon-theme/icons/jupyter.svg"); }
+.markdown-file-link:is([data-file-name$=".rb"], [data-file-name="rakefile"], [data-file-name="gemfile"]) { --link-icon: url("material-icon-theme/icons/ruby.svg"); }
+.markdown-file-link[data-file-name$=".php"] { --link-icon: url("material-icon-theme/icons/php.svg"); }
+.markdown-file-link[data-file-name$=".java"] { --link-icon: url("material-icon-theme/icons/java.svg"); }
+.markdown-file-link:is([data-file-name$=".kt"], [data-file-name$=".kts"]) { --link-icon: url("material-icon-theme/icons/kotlin.svg"); }
+.markdown-file-link[data-file-name$=".swift"] { --link-icon: url("material-icon-theme/icons/swift.svg"); }
+.markdown-file-link[data-file-name$=".c"] { --link-icon: url("material-icon-theme/icons/c.svg"); }
+.markdown-file-link[data-file-name$=".h"] { --link-icon: url("material-icon-theme/icons/h.svg"); }
+.markdown-file-link:is([data-file-name$=".cpp"], [data-file-name$=".cc"], [data-file-name$=".cxx"]) { --link-icon: url("material-icon-theme/icons/cpp.svg"); }
+.markdown-file-link:is([data-file-name$=".hpp"], [data-file-name$=".hxx"]) { --link-icon: url("material-icon-theme/icons/hpp.svg"); }
+.markdown-file-link[data-file-name$=".cs"] { --link-icon: url("material-icon-theme/icons/csharp.svg"); }
+.markdown-file-link[data-file-name$=".m"] { --link-icon: url("material-icon-theme/icons/objective-c.svg"); }
+.markdown-file-link[data-file-name$=".mm"] { --link-icon: url("material-icon-theme/icons/objective-cpp.svg"); }
+.markdown-file-link[data-file-name$=".dart"] { --link-icon: url("material-icon-theme/icons/dart.svg"); }
+.markdown-file-link[data-file-name$=".scala"] { --link-icon: url("material-icon-theme/icons/scala.svg"); }
+.markdown-file-link[data-file-name$=".lua"] { --link-icon: url("material-icon-theme/icons/lua.svg"); }
+.markdown-file-link[data-file-name$=".r"] { --link-icon: url("material-icon-theme/icons/r.svg"); }
+.markdown-file-link:is([data-file-name$=".sh"], [data-file-name$=".bash"], [data-file-name$=".zsh"], [data-file-name$=".fish"], [data-file-name$=".bat"]) { --link-icon: url("material-icon-theme/icons/console.svg"); }
+.markdown-file-link[data-file-name$=".ps1"] { --link-icon: url("material-icon-theme/icons/powershell.svg"); }
+
+.markdown-file-link:is([data-file-name$=".json"], [data-file-name$=".jsonc"], [data-file-name$=".json5"], [data-file-name$=".jsonl"]) { --link-icon: url("material-icon-theme/icons/json.svg"); }
+.markdown-file-link:is([data-file-name$=".yaml"], [data-file-name$=".yml"]) { --link-icon: url("material-icon-theme/icons/yaml.svg"); }
+.markdown-file-link[data-file-name$=".toml"] { --link-icon: url("material-icon-theme/icons/toml_light.svg"); }
+.markdown-file-link[data-file-name$=".xml"] { --link-icon: url("material-icon-theme/icons/xml.svg"); }
+.markdown-file-link[data-file-name$=".sql"] { --link-icon: url("material-icon-theme/icons/database.svg"); }
+.markdown-file-link[data-file-name$=".graphql"] { --link-icon: url("material-icon-theme/icons/graphql.svg"); }
+.markdown-file-link[data-file-name$=".proto"] { --link-icon: url("material-icon-theme/icons/proto.svg"); }
+.markdown-file-link:is([data-file-name$=".csv"], [data-file-name$=".tsv"]) { --link-icon: url("material-icon-theme/icons/table.svg"); }
+.markdown-file-link[data-file-name$=".md"] { --link-icon: url("material-icon-theme/icons/markdown.svg"); }
+.markdown-file-link[data-file-name$=".mdx"] { --link-icon: url("material-icon-theme/icons/mdx.svg"); }
+.markdown-file-link:is([data-file-name$=".txt"], [data-file-name$=".rst"]) { --link-icon: url("material-icon-theme/icons/document.svg"); }
+.markdown-file-link[data-file-name$=".pdf"] { --link-icon: url("material-icon-theme/icons/pdf.svg"); }
+.markdown-file-link[data-file-name$=".log"] { --link-icon: url("material-icon-theme/icons/log.svg"); }
+.markdown-file-link:is([data-file-name$=".diff"], [data-file-name$=".patch"]) { --link-icon: url("material-icon-theme/icons/diff.svg"); }
+.markdown-file-link:is([data-file-name$=".ini"], [data-file-name$=".cfg"], [data-file-name$=".conf"], [data-file-name=".editorconfig"]) { --link-icon: url("material-icon-theme/icons/settings.svg"); }
+.markdown-file-link[data-file-name$=".gradle"] { --link-icon: url("material-icon-theme/icons/gradle.svg"); }
+.markdown-file-link[data-file-name$=".lock"] { --link-icon: url("material-icon-theme/icons/lock.svg"); }
+
+/* Exact names take precedence over their extensions. */
+.markdown-file-link[data-file-name="package.json"] { --link-icon: url("material-icon-theme/icons/nodejs.svg"); }
+.markdown-file-link[data-file-name="package-lock.json"] { --link-icon: url("material-icon-theme/icons/npm.svg"); }
+.markdown-file-link[data-file-name="tsconfig.json"] { --link-icon: url("material-icon-theme/icons/tsconfig.svg"); }
+.markdown-file-link:is([data-file-name=".gitignore"], [data-file-name=".gitattributes"]) { --link-icon: url("material-icon-theme/icons/git.svg"); }
+.markdown-file-link:is([data-file-name=".env"], [data-file-name^=".env."]) { --link-icon: url("material-icon-theme/icons/tune.svg"); }
+.markdown-file-link[data-file-name="dockerfile"] { --link-icon: url("material-icon-theme/icons/docker.svg"); }
+.markdown-file-link[data-file-name="makefile"] { --link-icon: url("material-icon-theme/icons/makefile.svg"); }
+.markdown-file-link[data-file-name="license"] { --link-icon: url("material-icon-theme/icons/license.svg"); }
+.markdown-file-link:is([data-file-name="readme"], [data-file-name="readme.md"]) { --link-icon: url("material-icon-theme/icons/readme.svg"); }
+.markdown-file-link:is([data-file-name="changelog"], [data-file-name="changelog.md"]) { --link-icon: url("material-icon-theme/icons/changelog.svg"); }

@@ -13,6 +13,8 @@ function makeLink(element: HTMLElement, { path, line }: FileReference) {
   element.setAttribute("role", "link");
   element.tabIndex = 0;
   element.dataset.filePath = path;
+  // Icon selectors match the destination, not the label or line suffix.
+  element.dataset.fileName = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
   if (line) element.dataset.fileLine = String(line);
   element.title = line ? `${path}:${line}` : path;
 }

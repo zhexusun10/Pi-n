@@ -38,6 +38,18 @@ pub struct ApiErrorInfo {
     pub request_id: String,
 }
 
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageUsage {
+    #[ts(type = "number")]
+    pub data_bytes: u64,
+    #[ts(type = "number")]
+    pub workspace_bytes: u64,
+    #[ts(type = "number")]
+    pub engine_bytes: u64,
+    pub partial: bool,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotPollRequest {
@@ -305,6 +317,7 @@ pub(crate) fn render_typescript(policies: BTreeMap<&str, BTreeMap<&str, RequestP
         Value::decl(),
         ErrorCode::decl(),
         ApiErrorInfo::decl(),
+        StorageUsage::decl(),
         SnapshotPollRequest::decl(),
         ExecutionUpdate::decl(),
         SnapshotDelta::decl(),

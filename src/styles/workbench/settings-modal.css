@@ -488,9 +488,16 @@
   justify-content: space-between;
   gap: 12px;
   padding: 11px 14px;
-  border-radius: 12px;
-  border: var(--border-width) solid var(--border-default);
-  background: var(--bg-surface);
+  min-height: 62px;
+}
+
+.settings-path-box + .settings-path-box {
+  border-top: var(--border-width) solid var(--border-subtle);
+}
+
+.settings-path-meta[role="status"] {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
 .settings-path-meta {

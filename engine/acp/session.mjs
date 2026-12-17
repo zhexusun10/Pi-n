@@ -37,15 +37,30 @@ export class Session {
       if (event.method === 'setStatus' && event.statusKey === 'pi-n:acp:rss') this.workerRss = Number(event.statusText);
       if (['confirm', 'select', 'input', 'editor'].includes(event.method)) void this.dialog(event, this.rpc);
     }
-    if (!this.turn) return;
-    for (const update of this.turn.updates(this.cwd, event)) {
+    const turn = this.turn;
+    if (!turn) return;
+    // Don't start the clock for worker startup, local commands or later model
+    // requests. T3 keeps notices in the timeline, so report a past interval.
+    if (event.type === 'turn_start' && this.options.notices && !turn.last && !turn.waitNotice) {
+      turn.waitNotice = setTimeout(() => {
+        if (turn.cancellation.signal.aborted) return;
+        void this.update({ sessionUpdate: 'notice', severity: 'info',
+          title: 'Piⁿ · No text or tool calls from the model in the first 10 seconds.' }).catch(() => this.cancel());
+      }, 10000);
+    }
+    for (const update of turn.updates(this.cwd, event)) {
+      if (turn.waitNotice) {
+        clearTimeout(turn.waitNotice);
+        turn.waitNotice = undefined;
+      }
       void this.update(update).catch(() => this.cancel());
     }
   }
 
   async permission(call, signal) {
+    const subject = this.options.v2 ? { title: call.title, subject: { type: 'tool_call', toolCall: call } } : { toolCall: call };
     const { outcome } = await this.client.request('session/request_permission', {
-      sessionId: this.id, options: permissions, toolCall: call,
+      sessionId: this.id, options: permissions, ...subject,
     }, { cancellationSignal: signal, stopWaitingOnCancel: true });
     return !signal.aborted && outcome.outcome === 'selected' && outcome.optionId === 'allow';
   }
@@ -67,20 +82,24 @@ export class Session {
     rpc.send({ type: 'extension_ui_response', id: event.id, ...(confirmed ? { confirmed } : { cancelled: true }) });
   }
 
-  async publishCommands(commands) {
+  commands(commands) {
     this.skills.clear();
-    const availableCommands = commands.map(({ name, description, source }) => {
+    return commands.map(({ name, description, source }) => {
       if (source === 'skill' && name.startsWith('skill:')) {
         this.skills.add(name.slice(6));
         name = `$${name.slice(6)}`;
       }
       return { name, description: description || name };
     });
-    await this.update({ sessionUpdate: 'available_commands_update', availableCommands });
+  }
+
+  async publishCommands(commands) {
+    this.availableCommands = this.commands(commands);
+    await this.update({ sessionUpdate: 'available_commands_update', availableCommands: this.availableCommands });
   }
 
   // Opening a picker or replaying a thread is metadata work, not a turn.
-  async open(manager, load) {
+  async setup(manager) {
     const trusted = this.options.trusted || enabledSettings().trustProject;
     const { models, availableModels, commands, initial, thinking } = await discover(this.cwd, trusted);
     this.models = models;
@@ -90,12 +109,17 @@ export class Session {
     const saved = context?.model;
     const model = saved && models.get(key({ provider: saved.provider, id: saved.modelId }));
     this.select(model || initial, context?.thinkingLevel ?? initial.preferred ?? thinking);
+    this.directCommands = commands;
+    return availableModels;
+  }
+
+  async open(manager, load) {
+    const availableModels = await this.setup(manager);
     if (load) {
       const history = { entries: manager.getEntries(), leafId: manager.getLeafId() };
       for (const update of replay(this.cwd, history)) await this.update(update);
     }
-    this.directCommands = commands;
-    await this.publishCommands(this.mode === 'compile' ? [] : commands);
+    await this.publishCommands(this.mode === 'compile' ? [] : this.directCommands);
     return { configOptions: this.config(), modes: { currentModeId: this.mode, availableModes: modes },
       models: { currentModelId: this.model.modelId, availableModels } };
   }
@@ -115,7 +139,7 @@ export class Session {
     return options;
   }
 
-  configure({ configId, value }) {
+  configure({ configId, value }, initial = false) {
     if (this.turn || !this.model) throw invalid('Cannot configure a busy session');
     if (configId === 'model') {
       const model = this.models.get(value);
@@ -125,7 +149,7 @@ export class Session {
       if (this.mode !== value) {
         this.mode = value;
         if (value === 'compile') void this.release();
-        void this.publishCommands(value === 'compile' ? [] : this.directCommands).catch(() => {});
+        if (!initial) void this.publishCommands(value === 'compile' ? [] : this.directCommands).catch(() => {});
       }
     } else if (configId === 'thinking' && this.model.levels.includes(value)) this.thinking = value;
     else throw invalid('Unknown Piⁿ configuration option or value');
@@ -194,15 +218,24 @@ export class Session {
     } finally { this.compileTask = undefined; }
   }
 
-  async prompt(prompt, signal) {
-    if (this.turn || !this.model) throw invalid('Piⁿ session is not ready or is already running');
+  prepare(prompt) {
     const input = promptContent(prompt, this.skills);
     if (input.images.length && !this.model.input?.includes('image')) throw invalid('Select a vision model for images');
+    return input;
+  }
+
+  async prompt(prompt, signal) {
+    if (this.turn || !this.model) throw invalid('Piⁿ session is not ready or is already running');
+    return this.run(prompt, this.prepare(prompt), { signal });
+  }
+
+  async run(prompt, input, { signal, userMessageId }) {
     const turn = this.turn = new Turn();
+    turn.userMessageId = userMessageId;
     // A child can exit during startup, before the prompt receipt exists.
     turn.settled.promise.catch(() => {});
     const cancel = () => this.cancel();
-    signal.addEventListener('abort', cancel, { once: true });
+    signal?.addEventListener('abort', cancel, { once: true });
     try {
       if (this.mode === 'compile') return await this.compile(input, turn);
       const rpc = await this.acquire(turn);
@@ -223,7 +256,8 @@ export class Session {
       if (error instanceof RequestError) throw error;
       throw RequestError.internalError(undefined, error.message);
     } finally {
-      signal.removeEventListener('abort', cancel);
+      clearTimeout(turn.waitNotice);
+      signal?.removeEventListener('abort', cancel);
       if (this.sessionFile && existsSync(this.sessionFile)) this.options.file = this.sessionFile;
       this.turn = undefined;
       this.idleSince = Date.now();

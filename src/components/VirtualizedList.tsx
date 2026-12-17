@@ -118,7 +118,9 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
     }
     const kind = rowHeightKind(id);
     const prevForStats = statsHeightsRef.current.get(id);
-    if (prevForStats !== undefined || statsHeightsRef.current.size < 400) {
+    // Summary headers have a fixed height. An individually expanded group
+    // must not inflate the estimate for every unseen collapsed strip.
+    if (kind !== "summary" && (prevForStats !== undefined || statsHeightsRef.current.size < 400)) {
       const stats = kindHeightStatsRef.current.get(kind) ?? { sum: 0, count: 0 };
       if (prevForStats !== undefined) {
         stats.sum = Math.max(0, stats.sum - prevForStats) + height;

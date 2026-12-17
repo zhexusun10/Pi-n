@@ -5,7 +5,133 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { ask, connect, fixture, launcher, reply } from './fixtures/acp.mjs';
 
-test('ACP negotiates with T3, switches models, streams, gates tools, reloads and cancels Direct turns', { timeout: 45000 }, async t => {
+test('ACP v2 discovers options, approves a tool, replays stable IDs and deduplicates retries across restarts', { timeout: 30000 }, async t => {
+  const f = await fixture();
+  let api = await connect(f, 2);
+  t.after(async () => { try { await api.close(); } finally { f.close(); } });
+  const project = { cwd: f.project };
+  assert.ok(api.hello.capabilities.session.mcp.http);
+  assert.ok(api.hello.authMethods.some(m => m.type === 'terminal' && m.methodId === 'openai'));
+  const options = await api.call('session/options', project);
+  assert.ok(options.availableCommands.some(c => c.type === 'command' && c.name === 'goal'));
+  assert.ok(options.configOptions.some(o => o.configId === 'model'));
+  const model = { configId: 'model', type: 'id', value: 'fixture/vision/test' };
+  await assert.rejects(api.call('session/new', { ...project, configOptions: [model, model] }), { code: -32602 });
+  await assert.rejects(api.call('session/new', { ...project, mcpServers: [{ type: 'stdio', name: 'test', command: 'relative' }] }), { code: -32602 });
+  const { sessionId, configOptions } = await api.call('session/new', { ...project, configOptions: [model] });
+  assert.equal(configOptions.find(o => o.configId === 'model').currentValue, model.value);
+  await api.call('session/set_config_option', { sessionId, configId: 'thinking', type: 'id', value: 'low' });
+  assert.deepEqual(api.updates, []);
+  assert.deepEqual(readdirSync(join(f.agent, 'acp-sessions')), []);
+  const params = { sessionId, idempotencyKey: 'opaque secret', prompt: [{ type: 'text', text: 'write-proof' }] };
+  await assert.rejects(api.call('session/prompt', { ...params, idempotencyKey: '' }), { code: -32602 });
+  await assert.rejects(api.call('session/prompt', { ...params, prompt: [{ type: '_unsupported' }] }), { code: -32602 });
+  f.allow = true;
+  const receipt = await api.call('session/prompt', params);
+  assert.deepEqual(await api.call('session/prompt', params), receipt);
+  await t.waitFor(() => assert.equal(api.updates.at(-1)?.state, 'idle'), { timeout: 12000 });
+  assert.equal(api.updates.at(-1).stopReason, 'end_turn');
+  assert.equal(api.updates[0].state, 'running');
+  assert.equal(api.updates.find(u => u.sessionUpdate === 'user_message').messageId, receipt.messageId);
+  assert.equal(reply(api), 'Piⁿ:written');
+  const answer = api.updates.find(u => u.sessionUpdate === 'agent_message_chunk').messageId;
+  assert.equal(f.requests[0].reasoning_effort, 'low');
+  const calls = api.updates.filter(u => u.sessionUpdate === 'tool_call_update');
+  assert.deepEqual(calls.map(u => u.status), ['pending', 'in_progress', 'completed']);
+  assert.equal(api.approvals[0].subject.type, 'tool_call');
+  assert.equal(api.approvals[0].subject.toolCall.toolCallId, calls[0].toolCallId);
+  assert.equal(calls.at(-1).content.find(c => c.type === 'diff').changes[0].path, join(f.project, 'proof.txt'));
+  assert.doesNotMatch(JSON.stringify([api.updates, f.requests]), /opaque secret/);
+  await api.close();
+  api = await connect(f, 2);
+  assert.equal((await api.call('session/list', project)).sessions[0].sessionId, sessionId);
+  const resume = { ...project, sessionId };
+  await assert.rejects(api.call('session/resume', { ...resume, replayFrom: { type: '_future' } }), { code: -32602 });
+  await api.call('session/resume', resume);
+  assert.deepEqual(api.updates.map(u => u.state), ['idle']);
+  await api.call('session/resume', { ...resume, replayFrom: { type: 'start' } });
+  assert.deepEqual(api.updates.slice(-2).map(u => u.sessionUpdate), ['replay_complete', 'state_update']);
+  assert.equal(api.updates.find(u => u.sessionUpdate === 'user_message').messageId, receipt.messageId);
+  assert.equal(api.updates.find(u => u.sessionUpdate === 'agent_message').messageId, answer);
+  assert.deepEqual(await api.call('session/prompt', params), receipt);
+  assert.equal(api.approvals.length, 0);
+  assert.equal(f.requests.length, 2);
+  const cursor = api.updates.find(u => u.sessionUpdate === 'cursor_update');
+  const fork = await api.call('session/fork', { ...resume, cursorId: cursor.cursorId });
+  assert.notEqual(fork.sessionId, sessionId);
+  const next = await api.call('session/prompt', { ...params, sessionId: fork.sessionId, prompt: [{ type: 'text', text: 'remember-proof' }] });
+  assert.notEqual(next.messageId, receipt.messageId);
+  await t.waitFor(() => assert.equal(reply(api), 'Piⁿ:remembered'), { timeout: 10000 });
+});
+
+test('ACP v2 acknowledges before completion, queues in order and cancels held prompts and approvals', { timeout: 30000 }, async t => {
+  const f = await fixture();
+  const api = await connect(f, 2);
+  t.after(async () => { try { await api.close(); } finally { f.close(); } });
+  const { sessionId } = await api.call('session/new', { cwd: f.project });
+  const send = (text, idempotencyKey) => api.call('session/prompt', { sessionId, idempotencyKey, prompt: [{ type: 'text', text }] });
+  const first = await send('hold-open', 'first');
+  await f.waiting;
+  assert.ok(first.messageId);
+  const pending = ['held', 'held'].map(key => assert.rejects(send('must-not-run', key), { code: -32800 }));
+  await api.cancel(sessionId);
+  f.permission = Promise.withResolvers();
+  f.decision = Promise.withResolvers();
+  f.allow = true;
+  await send('write-proof', 'held');
+  await Promise.all(pending);
+  await f.permission.promise;
+  const stops = () => api.updates.filter(u => u.state === 'idle').map(u => u.stopReason);
+  assert.deepEqual(stops(), ['cancelled']);
+  await t.waitFor(() => assert.equal(api.updates.at(-1).state, 'requires_action'));
+  await api.cancel(sessionId);
+  await t.waitFor(() => assert.equal(stops().length, 2), { timeout: 5000 });
+  f.decision.resolve();
+  assert.ok(!existsSync(join(f.project, 'proof.txt')));
+  const receipts = await Promise.all([send('one'), send('two', 'two'), send('two', 'two'), send('three')]);
+  assert.deepEqual(receipts[1], receipts[2]);
+  await t.waitFor(() => assert.equal(stops().length, 5), { timeout: 10000 });
+  assert.deepEqual(stops(), ['cancelled', 'cancelled', 'end_turn', 'end_turn', 'end_turn']);
+  assert.deepEqual(api.updates.filter(u => u.sessionUpdate === 'user_message').map(u => u.content[0].text),
+    ['hold-open', 'write-proof', 'one', 'two', 'three']);
+  await send('hold-open');
+  const held = assert.rejects(send('closed'), { code: -32800 });
+  await api.call('session/close', { sessionId });
+  await held;
+  await assert.rejects(send('closed'), { code: -32002 });
+});
+
+test('ACP v2 reports execution errors after insertion and can continue v1 history in both directions', { timeout: 30000 }, async t => {
+  const f = await fixture();
+  writeFileSync(join(f.agent, 'acp.json'), JSON.stringify({ enabled: true, maxWorkers: 1 }));
+  const v1 = await connect(f), v2 = await connect(f, 2);
+  t.after(async () => { try { await Promise.all([v1.close(), v2.close()]); } finally { f.close(); } });
+  const project = { cwd: f.project, mcpServers: [] };
+  const { sessionId } = await v1.call('session/new', project);
+  await ask(v1, sessionId, 'hello from v1');
+  await v1.call('session/close', { sessionId });
+  await v2.call('session/resume', { ...project, sessionId, replayFrom: { type: 'start' } });
+  assert.equal(v2.updates.find(u => u.sessionUpdate === 'user_message').content[0].text, 'hello from v1');
+  v2.updates.length = 0;
+  const other = await v1.call('session/new', project);
+  const busy = ask(v1, other.sessionId, 'hold-open');
+  await f.waiting;
+  assert.ok((await ask(v2, sessionId, 'no capacity')).messageId);
+  await t.waitFor(() => assert.equal(v2.updates.at(-1)?.stopReason, 'error'));
+  assert.match(v2.updates.at(-1).error.message, /worker limit/);
+  await v1.cancel(other.sessionId);
+  await busy;
+  await ask(v2, sessionId, 'hello from v2');
+  await t.waitFor(() => assert.equal(v2.updates.at(-1)?.stopReason, 'end_turn'), { timeout: 10000 });
+  await v2.call('auth/logout', {});
+  await assert.rejects(v2.call('session/new', project), { code: -32000 });
+  v1.updates.length = 0;
+  await v1.call('session/load', { ...project, sessionId });
+  assert.deepEqual(v1.updates.filter(u => u.sessionUpdate === 'user_message_chunk').map(u => u.content.text),
+    ['hello from v1', 'hello from v2']);
+});
+
+test('ACP v1 switches models, streams, gates tools, reloads and cancels Direct turns', { timeout: 45000 }, async t => {
   const f = await fixture();
   let api;
   t.after(async () => { try { await api?.close(); } finally { f.close(); } });
@@ -34,7 +160,9 @@ test('ACP negotiates with T3, switches models, streams, gates tools, reloads and
   assert.equal(api.approvals[0].toolCall.locations[0].path, proof);
   assert.ok(!existsSync(proof));
   assert.equal(reply(api), 'Piⁿ:rejected');
-  assert.ok(api.updates.some(u => u.sessionUpdate === 'tool_call_update' && u.status === 'failed'));
+  const denied = api.updates.filter(u => u.sessionUpdate.startsWith('tool_call'));
+  assert.deepEqual(denied.map(u => u.status), ['pending', 'in_progress', 'failed']);
+  assert.ok(denied.every(u => u.toolCallId === api.approvals[0].toolCall.toolCallId));
   api.updates.length = 0;
   f.allow = true;
   await ask(api, sessionId, 'write-proof');
@@ -67,6 +195,33 @@ test('ACP negotiates with T3, switches models, streams, gates tools, reloads and
   assert.equal((await held).stopReason, 'cancelled');
   assert.equal((await ask(api, sessionId, 'hello')).stopReason, 'end_turn');
   assert.match(reply(api), /Piⁿ:hello$/);
+});
+
+test('ACP announces a streaming tool before arguments, then closes it on cancellation without execution', { timeout: 20000 }, async t => {
+  const f = await fixture();
+  const api = await connect(f);
+  t.after(async () => { try { await api.close(); } finally { f.close(); } });
+  const project = { cwd: f.project, mcpServers: [] };
+  const { sessionId } = await api.call('session/new', project);
+  f.progress.start.resolve();
+  const prompt = ask(api, sessionId, 'progress-proof');
+  const calls = () => api.updates.filter(u => u.sessionUpdate.startsWith('tool_call'));
+  await t.waitFor(() => assert.equal(calls().length, 1), { timeout: 10000 });
+  const [pending] = calls();
+  assert.equal(pending.sessionUpdate, 'tool_call');
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.kind, 'read');
+  assert.equal(pending.rawInput, undefined);
+  assert.equal(reply(api), '');
+  assert.match(JSON.stringify(f.requests[0].messages[0]), /meaningful milestones/);
+  await api.cancel(sessionId);
+  assert.equal((await prompt).stopReason, 'cancelled');
+  assert.deepEqual(calls().map(u => [u.toolCallId, u.status]), [[pending.toolCallId, 'pending'], [pending.toolCallId, 'failed']]);
+  assert.equal(f.requests.length, 1);
+  assert.equal(api.approvals.length, 0);
+  api.updates.length = 0;
+  await api.call('session/load', { ...project, sessionId });
+  assert.deepEqual(calls(), [], 'a cancelled generation is not a historical tool execution');
 });
 
 test('ACP carries attachments, cancels pending approvals and resumes without replay', { timeout: 30000 }, async t => {
@@ -137,10 +292,11 @@ test('ACP isolates concurrent projects and reports the same resolved path for ap
   assert.equal(api.approvals[0].sessionId, b.sessionId);
   assert.equal(api.approvals[0].toolCall.locations[0].path, file);
   const checkPaths = () => {
-    const calls = api.updates.filter(u => u.sessionUpdate === 'tool_call');
-    assert.deepEqual(calls.map(u => [u.sessionId, u.locations[0].path]), [[b.sessionId, file]]);
-    const changes = api.updates.flatMap(u => u.sessionUpdate === 'tool_call_update' ? u.content : []);
-    assert.equal(changes.find(c => c.type === 'diff').path, file);
+    const calls = api.updates.filter(u => u.sessionUpdate.startsWith('tool_call'));
+    assert.equal(calls.filter(u => u.sessionUpdate === 'tool_call').length, 1);
+    assert.ok(calls.every(u => u.sessionId === b.sessionId && u.toolCallId === api.approvals[0].toolCall.toolCallId));
+    assert.equal(calls.find(u => u.status === 'in_progress').locations[0].path, file);
+    assert.equal(calls.at(-1).content.find(c => c.type === 'diff').path, file);
   };
   checkPaths();
   api.updates.length = 0;

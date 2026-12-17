@@ -198,6 +198,9 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             planning_id,
             planning,
         } => {
+            // An initial retry commits with Created, not GraphRevised. A Stop
+            // from the previous attempt must not suppress this turn's dispatch.
+            state.stop_requested = false;
             state.graph = graph.clone();
             state.config = Some(config.clone());
             state.planning_id = planning_id.clone();
@@ -281,6 +284,8 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             });
         }
         EventKind::Approved { base } => {
+            // Explicit approval of a stopped draft authorizes its review too.
+            state.stop_requested = false;
             state.approved = true;
             state.base = base.clone();
             if !base.is_empty() {

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-17
+
+### Added
+
+- [ACP v2 Preview](docs/t3-code.md) for Direct and Compile, with automatic v1 compatibility. V2 clients get message receipts, live session state, ordered prompt queuing, retry deduplication and history replay over the same stdio launcher.
+- **Settings → Storage** shows estimated file sizes for the data directory, private workspaces and engine cache, with a combined total and a refresh button.
+
+### Changed
+
+- Shortened Chinese activity summaries. Links in replies stay blue regardless of the app accent and show a thin underline only on hover. File-type icons are gray until hovered. GitHub links show the black GitHub mark.
+- [Piⁿ Direct in T3 Code](docs/t3-code.md) now shows tools while the model prepares their arguments and asks for brief progress updates on longer tasks. If the first 10 seconds pass without visible output, ACP clients that support notices receive one status update.
+
+### Fixed
+
+- Collapsed card summaries and message controls no longer flash as they scroll past the pointer. The conversation also reserves the correct height for summaries to avoid repeated scroll corrections.
+- Restored the gap above Working… when reply text follows an expanded activity card.
+- Retrying a stopped first Compile turn now starts approved work. Stop cancels pending approvals, and explicitly approving the draft later allows post-task review.
+- If saved settings cannot be read, Compile now waits for manual approval instead of using an older Auto Approve choice.
+- After switching back from Compile, ACP v2 clients can fork the replayed Direct conversation without copying Planner history.
+
 ## [2.7.3] - 2026-12-17
 
 ### Added
@@ -2356,7 +2376,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.7.3...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.8.0...HEAD
+[2.8.0]: https://github.com/zhexusun10/pi-n/compare/v2.7.3...v2.8.0
 [2.7.3]: https://github.com/zhexusun10/pi-n/compare/v2.7.2...v2.7.3
 [2.7.2]: https://github.com/zhexusun10/pi-n/compare/v2.7.1...v2.7.2
 [2.7.1]: https://github.com/zhexusun10/pi-n/compare/v2.7.0...v2.7.1

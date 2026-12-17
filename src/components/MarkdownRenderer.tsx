@@ -75,6 +75,13 @@ const TABLE_MEASURE = /^[~≈<>≤≥±+−$€¥£-]?\s*\d[\d.,]*(?:e[+-]?\d+)?
 
 function prepareReadingLayout(fragment: DocumentFragment): void {
   decorateStatusIcons(fragment);
+  for (const link of fragment.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+    // Match the parsed host, never a label, username or path containing github.com.
+    if ((link.protocol === "https:" || link.protocol === "http:") &&
+        /(?:^|\.)github\.com\.?$/.test(link.hostname) && link.textContent.trim()) {
+      link.toggleAttribute("data-github", true);
+    }
+  }
   // Inspect only new cells, including values wrapped in code or emphasis.
   for (const cell of fragment.querySelectorAll("td")) {
     const value = cell.textContent.trim();
@@ -171,8 +178,10 @@ function patchMarkdownNode(current: Node, next: Node, streaming: boolean): boole
     // node, using only the already sanitized destination from the new block.
     const href = current.getAttribute("href");
     const updated = next.getAttribute("href");
-    if (!href || !updated?.startsWith(href) || !next.textContent.startsWith(current.textContent) ||
-        current.attributes.length !== next.attributes.length || Array.from(next.attributes).some(attr =>
+    if (!href || !updated?.startsWith(href) || !next.textContent.startsWith(current.textContent)) return false;
+    // A growing hostname can gain or lose its GitHub icon without replacing the link.
+    current.toggleAttribute("data-github", next.hasAttribute("data-github"));
+    if (current.attributes.length !== next.attributes.length || Array.from(next.attributes).some(attr =>
           attr.name !== "href" && current.getAttribute(attr.name) !== attr.value)) return false;
     if (updated !== href) current.setAttribute("href", updated);
   } else if (flowTags.test(current.tagName)) {

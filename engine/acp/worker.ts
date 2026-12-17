@@ -28,7 +28,8 @@ export async function runAcpWorker(args: string[]) {
   // never put a T3 MCP session bearer in argv, settings.json or mcp.json.
   const line = await controlLine();
   if (line === null) return;
-  const servers = (JSON.parse(line) as McpServer[]).map(clientServer);
+  const { mcpServers, v2 } = JSON.parse(line) as { mcpServers: McpServer[]; v2: boolean };
+  const servers = mcpServers.map(clientServer);
   const policy: InlineExtension = {
     name: 'pi-n-acp',
     factory(pi) {
@@ -37,6 +38,18 @@ export async function runAcpWorker(args: string[]) {
         ctx.ui.setStatus('pi-n:acp:rss', String(process.memoryUsage.rss()));
       });
       pi.on('agent_settled', (_event, ctx) => ctx.ui.setStatus('pi-n:acp:rss', String(process.memoryUsage.rss())));
+      // Keep live and replay IDs identical without changing upstream Pi or
+      // making a second, non-atomic write for a prompt's retry identity.
+      if (v2) pi.on('message_end', async ({ message }, ctx) => {
+        if (message.role !== 'user' && message.role !== 'assistant') return;
+        const piNAcpMessageId = await ctx.ui.input('pi-n:acp:message-id', message.role);
+        if (piNAcpMessageId) return { message: { ...message, piNAcpMessageId } };
+      });
+      pi.on('before_agent_start', ({ systemPromptOptions }) => {
+        systemPromptOptions.promptGuidelines.push(
+          'For longer tasks, briefly tell the user what you will check before the first tool call, then report meaningful milestones in their language. Skip routine narration and respect requests for final output only.',
+        );
+      });
       pi.on('tool_call', async ({ toolName, toolCallId, input }, ctx) => {
         if (toolName === 'read') return;
         const request = JSON.stringify({ toolCallId, toolName, input });
@@ -45,7 +58,7 @@ export async function runAcpWorker(args: string[]) {
       });
     },
   };
-  // A background wake after session/prompt has replied has no owner in ACP v1.
+  // Neither adapter owns background work after the foreground turn ends.
   // Use the existing foreground-only timeout policy without changing user settings.
   const resources = await executionResources(args, resolveAgentDir(), 'node', {
     role: 'direct', bridge: createBashTimeoutBridge('node'), search: undefined, timeout: undefined,

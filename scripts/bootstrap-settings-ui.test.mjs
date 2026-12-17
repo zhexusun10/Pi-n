@@ -67,6 +67,7 @@ async function app(handler, projects = [{ id: repository, path: repository, name
         summary: { files: [], totalFiles: 0, addedCount: 0, modifiedCount: 0, deletedCount: 0, renamedCount: 0,
           totalAdditions: 0, totalDeletions: 0, isRunning: false } },
       repository_status: { repository, valid: true, error: null }, list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] },
+      storage_usage: { dataBytes: 1024, workspaceBytes: 0, engineBytes: 0, partial: false },
       provider_auth: catalog, extension_command: { instance: "standalone", commands: [] }, pi_extensions: { globalDirectory: "mock", extensions: [] }, environment_capabilities: { platform: "windows", arch: "x86_64", nativeWorkspace: true } };
     if (!Object.hasOwn(defaults, command)) errors.push(`Unexpected API: ${command}`);
     await route.fulfill({ headers: connectedEvents ? { "x-pi-n-events": "1" } : {}, json: { result: defaults[command] ?? null } });
@@ -147,6 +148,47 @@ test("Settings sidebar keeps the selected section until manual scrolling resumes
     await page.mouse.wheel(0, -10000);
     await until(async () => await active.innerText() === 'Provider');
   } finally { await context.close(); }
+});
+
+test("Storage measures usage on demand and refreshes without changing settings", async () => {
+  const first = Promise.withResolvers();
+  let scans = 0;
+  const { context, page, errors, calls } = await app(async (route, command) => {
+    if (command !== "storage_usage") return false;
+    scans++;
+    if (scans === 1) await first.promise;
+    if (scans === 2) {
+      await route.fulfill({ status: 500, json: { error: "Unavailable" } });
+    } else {
+      const result = scans === 1
+        ? { dataBytes: 256 * 2 ** 20, workspaceBytes: 2 ** 30, engineBytes: 256 * 2 ** 20, partial: false }
+        : { dataBytes: 1536, workspaceBytes: 0, engineBytes: 0, partial: true };
+      await route.fulfill({ json: { result } });
+    }
+    return true;
+  });
+  try {
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { window.copied = text; } } }));
+    await openSettings(page);
+    assert.equal(scans, 0);
+    await page.getByRole("navigation").getByRole("button", { name: "Storage", exact: true }).click();
+    const card = page.getByRole("region", { name: "Storage" });
+    const refresh = card.getByRole("button", { name: "Refresh storage usage" });
+    await until(() => scans === 1);
+    assert.equal(await refresh.isDisabled(), true);
+    await card.getByRole("button", { name: "Copy path" }).click();
+    await until(async () => await page.evaluate(() => window.copied) === "/mock");
+    first.resolve();
+    await card.getByText("About 1.5 GB used").waitFor();
+    assert.match(await card.innerText(), /Data 256.0 MB · Private workspaces 1.0 GB · Engine cache 256.0 MB/);
+    await refresh.click();
+    await card.getByText("Storage usage unavailable").waitFor();
+    await refresh.click();
+    await card.getByText("1.5 KB counted · Some files excluded").waitFor();
+    assert.equal(scans, 3);
+    assert.equal(calls.some(({ command }) => command === "save_config"), false);
+    assert.deepEqual(errors, []);
+  } finally { first.resolve(); await context.close(); }
 });
 
 test("Integrations enables optional ACP without installing T3, copies the command and persists resource limits", async () => {

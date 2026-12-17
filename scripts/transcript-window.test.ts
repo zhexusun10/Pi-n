@@ -358,10 +358,10 @@ test("collapsed activity summaries distinguish writes from edits", () => {
 
   const single = summarizeActivityGroup([write], zh);
   assert.equal(single.icon, "write");
-  assert.equal(single.text, "已写入 src/new.ts");
-  assert.equal(summarizeActivityGroup([edit], zh).text, "已编辑 src/new.ts");
+  assert.equal(single.text, "写入 src/new.ts");
+  assert.equal(summarizeActivityGroup([edit], zh).text, "编辑 src/new.ts");
   assert.equal(summarizeActivityGroup([write], en, { isOpen: true }).text, "Wrote 1 file");
-  assert.equal(summarizeActivityGroup([{ ...write, args: {} }], zh).text, "已写入 1 个文件");
+  assert.equal(summarizeActivityGroup([{ ...write, args: {} }], zh).text, "写入 1 个文件");
 
   const running: TranscriptItem = { ...write, status: "running", toolPhase: "executing" };
   assert.equal(summarizeActivityGroup([running], en).text, "Writing 1 file");
@@ -397,7 +397,7 @@ test("collapsed activity summaries show confirmed creations from tool results", 
     pendingUserStart: false, assistantStartIndex: 0, userMessageStarts: new Set(), compacting: false,
   };
   const { currentItems } = parseTranscriptChunkLines(lines, [], new Map(), state, { showUserTurns: false });
-  assert.equal(summarizeActivityGroup(currentItems.slice(0, 1), zh).text, "已新建 a.txt");
+  assert.equal(summarizeActivityGroup(currentItems.slice(0, 1), zh).text, "新建 a.txt");
   assert.equal(summarizeActivityGroup(currentItems.slice(0, 4), en).text, "Created 2 files · Wrote 1 file · Edited 1 file");
   assert.equal(currentItems[4].createdFile, undefined);
   assert.equal(currentItems.find(item => item.toolCallId === "f")?.createdFile, undefined);
@@ -436,7 +436,7 @@ test("summarizeActivityGroup picks the largest activity count without reordering
   }));
   const summary = summarizeActivityGroup([read, ...edits, { id: "b1", type: "tool_call", toolName: "bash" }], zh);
   assert.equal(summary.icon, "edit");
-  assert.equal(summary.text, "已浏览 1 个文件 · 已修改 4 个文件 · 已运行 1 条命令");
+  assert.equal(summary.text, "浏览 1 个文件 · 修改 4 个文件 · 运行 1 条命令");
 
   const tied = summarizeActivityGroup([read, edits[0], { ...edits[0], id: "repeat" }], zh);
   assert.equal(tied.icon, "read", "repeated edits to one file tie with one viewed file");
@@ -451,7 +451,7 @@ test("summarizeActivityGroup formats Codex-style summaries in Chinese and Englis
     { id: "b1", type: "tool_call", toolName: "bash", args: { command: "cat docs/index.md && cat package.json" }, status: "success" },
   ], zh);
   assert.equal(singleBash.icon, "terminal");
-  assert.equal(singleBash.text, "已运行 cat docs/index.md && cat package.json");
+  assert.equal(singleBash.text, "运行 cat docs/index.md && cat package.json");
   assert.equal(
     summarizeActivityGroup([
       { id: "b1", type: "tool_call", toolName: "bash", args: { command: "cat docs/index.md" }, status: "success" },
@@ -467,7 +467,7 @@ test("summarizeActivityGroup formats Codex-style summaries in Chinese and Englis
     { id: "c1", type: "tool_call", toolName: "mcp_query", args: {}, status: "success" },
   ], zh);
   assert.equal(multiActions.icon, "terminal");
-  assert.equal(multiActions.text, "已浏览 1 个文件 · 已运行 2 条命令 · 调用了 1 个工具");
+  assert.equal(multiActions.text, "浏览 1 个文件 · 运行 2 条命令 · 调用 1 个工具");
   assert.equal(
     summarizeActivityGroup([
       { id: "r1", type: "tool_call", toolName: "read", args: { path: "src/App.tsx" }, status: "success" },
@@ -487,13 +487,13 @@ test("summarizeActivityGroup formats Codex-style summaries in Chinese and Englis
     { id: "c3", type: "tool_call", toolName: "custom_c", args: {}, status: "success" },
   ], zh);
   assert.equal(listAndBash.icon, "tool");
-  assert.equal(listAndBash.text, "已列出文件 · 已运行 2 条命令 · 调用了 3 个工具");
+  assert.equal(listAndBash.text, "列出文件 · 运行 2 条命令 · 调用 3 个工具");
 
   const thinkingOnly = summarizeActivityGroup([
     { id: "t1", type: "thinking", content: "reasoning", status: "success" },
   ], zh);
   assert.equal(thinkingOnly.icon, "thinking");
-  assert.equal(thinkingOnly.text, "已思考");
+  assert.equal(thinkingOnly.text, "思考");
 
   const runningThinking = summarizeActivityGroup([
     { id: "t1", type: "thinking", content: "reasoning", status: "running" },
@@ -529,32 +529,37 @@ test("summarizeActivityGroup formats Codex-style summaries in Chinese and Englis
     { id: "r1", type: "tool_call", toolName: "read", args: { path: "src/a.ts" }, status: "success" },
     { id: "r2", type: "tool_call", toolName: "read", args: { path: "./src/b.ts" }, status: "success" },
   ];
-  assert.equal(summarizeActivityGroup(twoFiles, zh).text, "已浏览 2 个文件");
+  assert.equal(summarizeActivityGroup(twoFiles, zh).text, "浏览 2 个文件");
+  assert.equal(summarizeActivityGroup([
+    ...twoFiles,
+    { id: "s1", type: "tool_call", toolName: "rg" },
+    { id: "b1", type: "tool_call", toolName: "bash" },
+  ], zh).text, "搜索代码 · 浏览 2 个文件 · 运行 1 条命令");
   const generatingEmpty = summarizeActivityGroup([
     ...twoFiles,
     { id: "r3", type: "tool_call", toolName: "read", toolPhase: "generating", args: {}, status: "running" },
   ], zh);
-  assert.equal(generatingEmpty.text, "已浏览 2 个文件");
+  assert.equal(generatingEmpty.text, "浏览 2 个文件");
   assert.equal(generatingEmpty.isRunning, true);
   const generatingPartial = summarizeActivityGroup([
     ...twoFiles,
     { id: "r3", type: "tool_call", toolName: "read", toolPhase: "generating", args: { path: "src/a" }, status: "running" },
   ], zh);
-  assert.equal(generatingPartial.text, "已浏览 2 个文件");
+  assert.equal(generatingPartial.text, "浏览 2 个文件");
   const finalizedRepeat = summarizeActivityGroup([
     ...twoFiles,
     { id: "r3", type: "tool_call", toolName: "read", toolPhase: "executing", args: { path: "./src/a.ts" }, status: "running" },
   ], zh);
-  assert.equal(finalizedRepeat.text, "已浏览 2 个文件");
+  assert.equal(finalizedRepeat.text, "浏览 2 个文件");
   const finalizedNew = summarizeActivityGroup([
     ...twoFiles,
     { id: "r3", type: "tool_call", toolName: "read", toolPhase: "executing", args: { path: "src/c.ts" }, status: "running" },
   ], zh);
-  assert.equal(finalizedNew.text, "已浏览 3 个文件");
+  assert.equal(finalizedNew.text, "浏览 3 个文件");
 
   // Streaming a toolcall_start before the real tool name arrives uses the
   // placeholder name "tool" (or a partial name) while toolPhase === "generating".
-  // It must not flash "调用了 1 个工具" before finalizing into the real category.
+  // It must not flash "调用 1 个工具" before finalizing into the real category.
   const generatingPlaceholderOnly = summarizeActivityGroup([
     { id: "t1", type: "thinking", content: "plan", status: "success" },
     { id: "c1", type: "tool_call", toolName: "tool", toolPhase: "generating", args: {}, status: "running" },
@@ -566,20 +571,20 @@ test("summarizeActivityGroup formats Codex-style summaries in Chinese and Englis
     ...twoFiles,
     { id: "c1", type: "tool_call", toolName: "tool", toolPhase: "generating", args: {}, status: "running" },
   ], zh, { isOpen: true });
-  assert.equal(generatingPlaceholderAfterReads.text, "已浏览 2 个文件");
+  assert.equal(generatingPlaceholderAfterReads.text, "浏览 2 个文件");
   assert.equal(generatingPlaceholderAfterReads.isRunning, true);
 
   const generatingPartialName = summarizeActivityGroup([
     ...twoFiles,
     { id: "c1", type: "tool_call", toolName: "ba", toolPhase: "generating", args: {}, status: "running" },
   ], zh, { isOpen: true });
-  assert.equal(generatingPartialName.text, "已浏览 2 个文件");
+  assert.equal(generatingPartialName.text, "浏览 2 个文件");
 
   const finalizedUnknownTool = summarizeActivityGroup([
     ...twoFiles,
     { id: "c1", type: "tool_call", toolName: "mcp_query", toolPhase: "executing", args: {}, status: "running" },
   ], zh, { isOpen: true });
-  assert.equal(finalizedUnknownTool.text, "已浏览 2 个文件 · 调用了 1 个工具");
+  assert.equal(finalizedUnknownTool.text, "浏览 2 个文件 · 调用 1 个工具");
 
   // While a live group is still open or running, keep single-tool summaries in
   // the compact aggregate form so the bar never stretches horizontally with a
@@ -594,12 +599,12 @@ test("summarizeActivityGroup formats Codex-style summaries in Chinese and Englis
   const liveSingleBashGap = summarizeActivityGroup([
     { id: "b1", type: "tool_call", toolName: "bash", toolPhase: "executing", args: { command: longBashCmd }, status: "success" },
   ], zh, { isOpen: true });
-  assert.equal(liveSingleBashGap.text, "已运行 1 条命令");
+  assert.equal(liveSingleBashGap.text, "运行 1 条命令");
 
   const liveSingleRead = summarizeActivityGroup([
     { id: "r1", type: "tool_call", toolName: "read", toolPhase: "executing", args: { path: "src/components/views/GraphWorkbench.tsx" }, status: "running" },
   ], zh, { isOpen: true });
-  assert.equal(liveSingleRead.text, "已浏览 1 个文件");
+  assert.equal(liveSingleRead.text, "浏览 1 个文件");
 
   // Live transcript projection marks only the trailing open group as summaryOpen.
   const liveProjected = visibleTranscriptRows([
@@ -612,11 +617,11 @@ test("summarizeActivityGroup formats Codex-style summaries in Chinese and Englis
   assert.equal(liveProjected.rows[2].summaryOpen, true);
   assert.equal(
     summarizeActivityGroup(liveProjected.rows[0].summaryItems!, zh, { isOpen: liveProjected.rows[0].summaryOpen }).text,
-    "已运行 pwd",
+    "运行 pwd",
   );
   assert.equal(
     summarizeActivityGroup(liveProjected.rows[2].summaryItems!, zh, { isOpen: liveProjected.rows[2].summaryOpen }).text,
-    "已运行 1 条命令",
+    "运行 1 条命令",
   );
 });
 

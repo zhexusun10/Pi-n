@@ -636,12 +636,12 @@ test("collapsed-cards mode folds compaction cards into ActivitySummaryRow and re
   const zh = (key: string, ...values: unknown[]) => key.replace(/\{(\d+)\}/g, (_, i) => String(values[Number(i)] ?? ""));
   const en = (key: string, ...values: unknown[]) => translate("en", key, ...values);
   const mixedSummary = summarizeActivityGroup(collapsed.rows[0].summaryItems ?? [], zh);
-  assert.equal(mixedSummary.text, "已浏览 2 个文件 · 已压缩上下文");
+  assert.equal(mixedSummary.text, "浏览 2 个文件 · 压缩上下文");
   assert.equal(summarizeActivityGroup(collapsed.rows[0].summaryItems ?? [], en).text, "Viewed 2 files · Compacted context");
 
   const soloSummary = summarizeActivityGroup([compactionItem], zh);
   assert.equal(soloSummary.icon, "compaction");
-  assert.equal(soloSummary.text, "已压缩上下文");
+  assert.equal(soloSummary.text, "压缩上下文");
   assert.equal(summarizeActivityGroup([compactionItem], en).text, "Compacted context");
 
   const expandedHiddenCost = renderToStaticMarkup(createElement(ActivitySummaryRow, {

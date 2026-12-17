@@ -20,14 +20,14 @@ function executable() {
 
 // This JSONL is a display projection only. Runtime owns Planner context, graph
 // history, and all worker sessions in its own per-conversation store.
-function transcript(session, { message, images }) {
+function transcript(session, { message, images }, piNAcpMessageId) {
   const { plannerDirectory, plannerFile, cwd, id } = session.options;
   mkdirSync(plannerDirectory, { recursive: true, mode: 0o700 });
   const history = plannerFile ? SessionManager.open(plannerFile, plannerDirectory)
     : SessionManager.create(cwd, plannerDirectory, { id });
   history.appendModelChange(session.model.provider, session.model.id);
   history.appendThinkingLevelChange(session.thinking);
-  history.appendMessage({ role: 'user', content: [{ type: 'text', text: message }, ...images], timestamp: Date.now() });
+  history.appendMessage({ role: 'user', content: [{ type: 'text', text: message }, ...images], timestamp: Date.now(), piNAcpMessageId });
   session.options.plannerFile = history.getSessionFile();
   return history;
 }
@@ -65,13 +65,14 @@ export async function runCompile(session, input, turn, trustProject) {
       if (signal.aborted) continue;
       const event = JSON.parse(line);
       if (event.type === 'error') throw new Error(event.error);
-      if (event.type === 'started') history = transcript(session, input);
+      if (event.type === 'started') history = transcript(session, input, turn.userMessageId);
       if (event.type === 'complete') complete = true;
       if (!history || !['message_start', 'message_update', 'message_end'].includes(event.type)) continue;
       if (event.type === 'message_end') {
         // Redacted tool slots only exist to preserve live delta indices.
         const content = event.message.content.filter(Boolean);
-        if (content.length) history.appendMessage({ ...event.message, content });
+        if (content.length) history.appendMessage({ ...event.message, content,
+          piNAcpMessageId: session.options.v2 ? turn.messageId : undefined });
       }
       for (const update of turn.updates(cwd, event)) await session.update(update);
     }

@@ -10,7 +10,6 @@ import {
   Radio,
   Check,
   X,
-  Copy,
   GitBranch,
   SlidersHorizontal,
   RefreshCw,
@@ -39,7 +38,7 @@ import { AcpIntegrationSettings } from "../AcpSettings";
 import { ExtensionSettings } from "../ExtensionSettings";
 import { AutostartSettings } from "../AutostartSettings";
 import { UpdateSettings } from "../UpdateSettings";
-import { normalizeWorkspacePath } from "../../services/workspaceConversations";
+import { StorageSettings } from "../StorageSettings";
 import {
   autoExpandCotEnabled, setAutoExpandCot, useCompileModeHidden, executionOverviewPreference, setExecutionOverview,
   currentComposerButtons, setComposerButtons, currentStreamingBehavior, setStreamingBehavior,
@@ -69,7 +68,6 @@ import {
   type NotificationPermissionState,
 } from "../../services/completionNotifications";
 import { isTauriDesktop } from "../../services/apiBase";
-import { copyTextToClipboard } from "../../services/externalLink";
 import { LazyConfirmModal } from "./lazyDialogs";
 import { dialogVeilMotion, largeDialogMotion } from "./dialogMotion";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
@@ -275,8 +273,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   const [catalogBusy, setCatalogBusy] = useState(() => !providerAuth.getCachedCatalog());
   const [pendingLanguage, setPendingLanguage] = useState<LanguagePreference | null>(null);
   const [languageError, setLanguageError] = useState("");
-  const [copiedPath, setCopiedPath] = useState(false);
-  const copiedPathTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sectionsRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLElement>(null);
   const navIndicatorRef = useRef<HTMLSpanElement>(null);
@@ -295,10 +291,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   useEffect(() => {
     if (focusUpdate) setActiveSection("update-settings-title");
   }, [focusUpdate]);
-
-  useEffect(() => () => {
-    if (copiedPathTimerRef.current) clearTimeout(copiedPathTimerRef.current);
-  }, []);
 
   const releaseNavSelection = useCallback(() => {
     navSelectionPinnedRef.current = false;
@@ -466,7 +458,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       setSaveError("");
       setLanguageError("");
       setPendingLanguage(null);
-      setCopiedPath(false);
       navIndicatorReadyRef.current = false;
       releaseNavSelection();
       setActiveSection(focusUpdate ? "update-settings-title" : "provider-settings-title");
@@ -1503,39 +1494,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
 
             <UpdateSettings disabled={saving} focusUpdate={focusUpdate} />
 
-            {/* 存储 */}
-            <section className="settings-card" aria-labelledby="storage-settings-title">
-              <div className="settings-card-title">
-                <RotateCcw size={16} />
-                <h4 id="storage-settings-title">{t("存储")}</h4>
-              </div>
-              <div className="settings-path-box">
-                <div className="settings-path-meta">
-                  <span className="settings-path-label">{t("数据路径")}</span>
-                  <div className="settings-data-path-row">
-                    <code>{normalizeWorkspacePath(dataPath) || t("本地系统应用目录")}</code>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className={`settings-path-copy-btn${copiedPath ? " is-copied" : ""}`}
-                  disabled={!dataPath}
-                  onClick={() => {
-                    const cleanPath = normalizeWorkspacePath(dataPath);
-                    if (!cleanPath) return;
-                    void copyTextToClipboard(cleanPath).then((ok) => {
-                      if (!ok) return;
-                      setCopiedPath(true);
-                      if (copiedPathTimerRef.current) clearTimeout(copiedPathTimerRef.current);
-                      copiedPathTimerRef.current = setTimeout(() => setCopiedPath(false), 1600);
-                    });
-                  }}
-                  aria-label={t("复制路径")}
-                >
-                  {copiedPath ? <Check size={13} /> : <Copy size={13} />}
-                </button>
-              </div>
-            </section>
+            <StorageSettings key={dataPath} dataPath={dataPath} />
             </div>
           </div>
 

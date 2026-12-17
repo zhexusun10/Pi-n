@@ -23,7 +23,9 @@ export function promptContent(blocks, skills) {
   return { message, images };
 }
 
+// Shell searches stay execute calls: permissions must cover the entire command.
 const kinds = new Map([['read', 'read'], ['edit', 'edit'], ['write', 'edit'], ['bash', 'execute'],
+  ['powershell', 'execute'], ['grep', 'search'], ['find', 'search'],
   ['web_search', 'search'], ['tool_search', 'search'], ['web_fetch', 'fetch']]);
 
 export function toolCall(cwd, toolCallId, name, args) {
@@ -34,7 +36,7 @@ export function toolCall(cwd, toolCallId, name, args) {
   if (typeof args?.path === 'string') {
     try { file = resolveToCwd(args.path, cwd); } catch { /* Pi reports the path error. */ }
   }
-  const detail = args?.command ?? args?.path ?? args?.query;
+  const detail = args?.command ?? args?.pattern ?? args?.path ?? args?.query;
   const title = typeof detail === 'string' ? `${name}: ${detail.slice(0, 256)}` : name;
   return { toolCallId, name, title, kind, rawInput: args,
     ...(file ? { locations: [{ path: file }] } : {}) };
@@ -74,7 +76,8 @@ export function* replay(cwd, { entries, leafId }) {
     leafId = entry.parentId;
   }
   const calls = new Map();
-  for (const { id, message } of messages.reverse()) {
+  for (const { id: entryId, message } of messages.reverse()) {
+    const id = message.piNAcpMessageId ?? entryId;
     if (message.role === 'toolResult') {
       yield toolResult(message.toolCallId, message, message.isError ? 'failed' : 'completed', calls.get(message.toolCallId));
       calls.delete(message.toolCallId);
@@ -87,7 +90,7 @@ export function* replay(cwd, { entries, leafId }) {
       if (block.type === 'text') yield messageChunk(role, id, text(block.text));
       if (block.type === 'image') yield messageChunk(role, id, image(block));
       if (block.type === 'thinking' && block.thinking) yield messageChunk('agent_thought', id, text(block.thinking));
-      if (block.type === 'toolCall') {
+      if (block.type === 'toolCall' && !['error', 'aborted'].includes(message.stopReason)) {
         const call = toolCall(cwd, block.id, block.name, block.arguments);
         calls.set(block.id, call);
         yield { sessionUpdate: 'tool_call', status: 'in_progress', ...call };
@@ -107,6 +110,13 @@ export class Turn {
     if (type === 'message_start' && message.role === 'assistant') {
       this.messageId = randomUUID();
       this.streamed.clear();
+    } else if (type === 'message_update' && delta.type === 'toolcall_start') {
+      // Pi names a call before streaming its arguments. Announce it once,
+      // but never display partial JSON or use it for a permission decision.
+      if (!delta.id || !delta.toolName || this.calls.has(delta.id)) return;
+      const call = toolCall(cwd, delta.id, delta.toolName);
+      this.calls.set(delta.id, call);
+      yield { sessionUpdate: 'tool_call', status: 'pending', ...call };
     } else if (type === 'message_update' && ['text_delta', 'thinking_delta'].includes(delta.type)) {
       if (!delta.delta) return;
       this.streamed.add(delta.contentIndex);
@@ -121,9 +131,11 @@ export class Turn {
         if (block.type === 'image') yield messageChunk('agent_message', this.messageId, image(block));
       }
     } else if (type === 'tool_execution_start') {
+      // Nested tools and providers without streamed IDs can start here.
+      const sessionUpdate = this.calls.has(toolCallId) ? 'tool_call_update' : 'tool_call';
       const call = toolCall(cwd, toolCallId, event.toolName, event.args);
       this.calls.set(toolCallId, call);
-      yield { sessionUpdate: 'tool_call', status: 'in_progress', ...call };
+      yield { sessionUpdate, status: 'in_progress', ...call };
     } else if (type === 'tool_execution_update') {
       yield toolResult(toolCallId, event.partialResult, 'in_progress');
     } else if (type === 'tool_execution_end') {
@@ -131,8 +143,11 @@ export class Turn {
       this.calls.delete(toolCallId);
     } else if (type === 'extension_ui_request' && event.method === 'notify') {
       yield messageChunk('agent_message', randomUUID(), text(event.message));
-    } else if (type === 'agent_settled') {
-      this.settled.resolve(event.aborted);
+    } else if (type === 'turn_end' || type === 'agent_settled') {
+      // Aborted or retried streams need not reach tool_execution_start/end.
+      for (const id of this.calls.keys()) yield toolResult(id, undefined, 'failed');
+      this.calls.clear();
+      if (type === 'agent_settled') this.settled.resolve(event.aborted);
     }
   }
 }

@@ -139,10 +139,29 @@ function trackGestures(scroller: HTMLElement) {
     ownsTouch = !isNestedScrollGesture(event, scroller, delta);
     if (ownsTouch) emit(event, delta, entered);
   };
+  // Rows passing under a stationary pointer get :hover even during inertia.
+  // Gate only the visual feedback, once per shared viewport, not per row.
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+  const restoreHover = () => {
+    if (hoverTimer === undefined) return;
+    clearTimeout(hoverTimer);
+    hoverTimer = undefined;
+    delete scroller.dataset.transcriptScrolling;
+  };
+  const scroll = () => {
+    // Automatic bottom pins can run continuously while a reply streams.
+    if (isTranscriptPinned(scroller)) return;
+    if (hoverTimer === undefined) scroller.dataset.transcriptScrolling = "true";
+    else clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(restoreHover, 120);
+  };
+  scroller.addEventListener("scroll", scroll, { passive: true });
   scroller.addEventListener("wheel", wheel, { passive: true });
   scroller.addEventListener("touchstart", touch, { passive: true });
   scroller.addEventListener("touchmove", touch, { passive: true });
   return { listeners, dispose() {
+    restoreHover();
+    scroller.removeEventListener("scroll", scroll);
     scroller.removeEventListener("wheel", wheel);
     scroller.removeEventListener("touchstart", touch);
     scroller.removeEventListener("touchmove", touch);

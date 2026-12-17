@@ -5,6 +5,62 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { ask, connect, fixture, reply } from './fixtures/acp.mjs';
 
+test('ACP v2 Compile gates the entire turn and resumes the same Planner messages without rerunning them', { timeout: 45000 }, async t => {
+  const f = await fixture();
+  const api = await connect(f, 2);
+  t.after(async () => { try { await api.close(); } finally { f.close(); } });
+  const project = { cwd: f.project };
+  const { sessionId, availableCommands } = await api.call('session/new', { ...project,
+    configOptions: [{ configId: 'mode', type: 'id', value: 'compile' }] });
+  assert.deepEqual(availableCommands, []);
+  await ask(api, sessionId, 'declined');
+  await t.waitFor(() => assert.equal(api.updates.at(-1)?.stopReason, 'cancelled'));
+  assert.equal(api.approvals[0].subject.toolCall.kind, 'execute');
+  assert.equal(f.requests.length, 0);
+  f.allow = true;
+  const prompt = { sessionId, prompt: [{ type: 'text', text: 'clarify' }], idempotencyKey: 'turn' };
+  const receipt = await api.call('session/prompt', prompt);
+  await t.waitFor(() => assert.equal(api.updates.at(-1)?.stopReason, 'end_turn'), { timeout: 20000 });
+  assert.equal(reply(api), 'Planner:continued');
+  const answer = api.updates.find(u => u.sessionUpdate === 'agent_message_chunk').messageId;
+  assert.ok(!api.updates.some(u => u.sessionUpdate === 'cursor_update'));
+  await api.call('session/close', { sessionId });
+  api.updates.length = 0;
+  const restored = await api.call('session/resume', { ...project, sessionId, replayFrom: { type: 'start' } });
+  assert.equal(restored.configOptions.find(o => o.configId === 'mode').currentValue, 'compile');
+  assert.deepEqual(api.updates.map(u => u.sessionUpdate), ['user_message', 'agent_message', 'replay_complete', 'state_update']);
+  assert.equal(api.updates[0].messageId, receipt.messageId);
+  assert.equal(api.updates[1].messageId, answer);
+  assert.deepEqual(await api.call('session/prompt', prompt), receipt);
+  assert.equal(api.approvals.length, 2);
+  assert.equal(f.requests.length, 1);
+});
+
+test('ACP v2 forks the replayed Direct transcript even when Compile wrote last', { timeout: 45000 }, async t => {
+  const f = await fixture();
+  const api = await connect(f, 2);
+  t.after(async () => { try { await api.close(); } finally { f.close(); } });
+  f.allow = true;
+  const { sessionId } = await api.call('session/new', { cwd: f.project });
+  const session = { cwd: f.project, sessionId };
+  const mode = value => ({ configId: 'mode', type: 'id', value });
+  for (const value of ['direct', 'compile']) {
+    await api.call('session/set_config_option', { sessionId, ...mode(value) });
+    api.updates.length = 0;
+    await ask(api, sessionId, `from ${value}`);
+    await t.waitFor(() => assert.equal(api.updates.at(-1)?.stopReason, 'end_turn'), { timeout: 20000 });
+  }
+  await assert.rejects(api.call('session/fork', session), { code: -32602 });
+  const replayFrom = { type: 'start' };
+  api.updates.length = 0;
+  await api.call('session/resume', { ...session, configOptions: [mode('direct')], replayFrom });
+  const { cursorId } = api.updates.find(u => u.sessionUpdate === 'cursor_update' && u.capabilities?.fork);
+  const fork = await api.call('session/fork', { ...session, cursorId });
+  api.updates.length = 0;
+  await api.call('session/resume', { ...session, sessionId: fork.sessionId, replayFrom });
+  assert.deepEqual(api.updates.filter(u => u.sessionUpdate === 'user_message').map(u => u.content[0].text), ['from direct']);
+});
+
 test('ACP Compile auto-approves real graphs and only streams Planner, including review across reload', { timeout: 120000 }, async t => {
   const f = await fixture();
   let api;

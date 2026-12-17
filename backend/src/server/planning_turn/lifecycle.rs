@@ -245,7 +245,7 @@ pub(in crate::server) struct PendingDraft {
     run_id: String,
     repository: PathBuf,
     planning_id: Option<String>,
-    graph_sequence: Option<i64>,
+    approval_sequence: Option<i64>,
 }
 
 enum Approval {
@@ -262,12 +262,15 @@ impl PendingDraft {
             run_id: state.run_id.clone(),
             repository: PathBuf::from(&state.config.as_ref()?.repository),
             planning_id: state.planning_id.clone(),
-            // Manual edits preserve the Planner attempt ID.
-            graph_sequence: state
+            // Neither manual edits nor a Stop while waiting for the source
+            // lock may be overridden by an earlier approval request.
+            approval_sequence: state
                 .events
                 .iter()
                 .rev()
-                .find(|event| admission::changes_graph(event))
+                .find(|event| {
+                    admission::changes_graph(event) || matches!(event.kind, EventKind::StopRequested)
+                })
                 .map(|event| event.sequence),
         })
     }

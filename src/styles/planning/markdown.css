@@ -390,27 +390,18 @@
   .markdown-content ::highlight(pi-stream-soft) { color: color-mix(in srgb, currentColor 98%, transparent); }
 }
 
-/* Links are part of the answer, not chrome: keep them visibly distinct from
-   prose and give keyboard users the same focus treatment as other controls. */
-.markdown-content a {
-  color: var(--brand-default);
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 2px;
-  overflow-wrap: anywhere;
-}
-
-.markdown-content a:hover {
-  color: var(--brand-hover);
-  text-decoration-thickness: 2px;
-}
-
+/* Keep links distinct from prose even when the app accent is black. */
+.markdown-content a,
 .markdown-content .markdown-file-link,
-.markdown-content code.markdown-file-link:not(pre code),
-.markdown-content .markdown-file-link code:not(pre code) {
+.markdown-content code.markdown-file-link:not(pre code) {
   color: var(--blue-accent-color);
+  text-decoration: none;
   overflow-wrap: anywhere;
   cursor: pointer;
+}
+
+.markdown-content :is(a, .markdown-file-link) :is(strong, code:not(pre code)) {
+  color: inherit;
 }
 
 .markdown-content li > code.markdown-file-link:first-child,
@@ -421,20 +412,9 @@
   background: none;
 }
 
-.markdown-content li > code.markdown-file-link:first-child::before,
-.markdown-content span.markdown-file-link::before {
-  content: "";
-  display: inline-block;
-  width: 0.95em;
-  height: 0.95em;
-  vertical-align: -0.12em;
-  margin-inline-end: 0.22em;
-  background: currentColor;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M10 12l-2.5 2.5L10 17m4-5 2.5 2.5L14 17'/%3E%3C/svg%3E") center / contain no-repeat;
-}
-
-.markdown-content .markdown-file-link:hover {
-  text-decoration: underline;
+.markdown-content :is(a, .markdown-file-link):hover {
+  color: var(--blue-accent-hover);
+  text-decoration: underline 1px;
   text-underline-offset: 2px;
 }
 

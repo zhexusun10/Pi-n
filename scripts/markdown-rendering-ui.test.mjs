@@ -132,6 +132,22 @@ test("recognizing a streamed URL keeps the selection in the unchanged paragraph 
   } finally { await context.close(); }
 });
 
+test("a streamed hostname can gain and lose the GitHub icon without losing link focus", async () => {
+  const { context, page, errors } = await fixture("markdownCopy");
+  try {
+    const link = page.locator(".markdown-content a");
+    for (const host of ["github.co", "github.com", "github.com.example.org"]) {
+      const url = `https://${host}`;
+      await page.evaluate(url => window.audit.setMarkdown(url, true), url);
+      await page.getByRole("link", { name: url, exact: true }).waitFor();
+      if (host === "github.co") await link.focus();
+      assert.ok(await link.evaluate(el => el === document.activeElement));
+      assert.equal(await link.evaluate(el => getComputedStyle(el, "::before").backgroundImage !== "none"), host === "github.com");
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("a second streamed bold label at the wrap edge never flashes a line or shifts the first label", async () => {
   const { context, page, errors } = await fixture("markdownCopy", undefined, "no-preference");
   try {

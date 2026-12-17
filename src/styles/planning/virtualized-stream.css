@@ -103,9 +103,12 @@
 }
 
 .activity-summary-row .activity-summary-trigger:not(:disabled):hover {
-  color: var(--text-primary);
   background-color: transparent;
   filter: none;
+}
+
+.activity-summary-trigger:enabled:hover:not([data-transcript-scrolling] *) {
+  color: var(--text-primary);
 }
 
 .activity-summary-trigger:focus-visible {

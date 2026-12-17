@@ -306,7 +306,8 @@ export function visibleTranscriptRows(
 }
 
 export function estimateTranscriptRowHeight(id: string): number {
-  if (id.startsWith("summary_")) return 28;
+  // .activity-summary-trigger: one 20px line and 3px padding on each side.
+  if (id.startsWith("summary_")) return 26;
   if (id.startsWith("think_")) return 44;
   if (id.startsWith("compact_") || id.startsWith("planner_compact_")) return 38;
   if (id.startsWith("notice_") || id.startsWith("planner_notice_")) return 36;

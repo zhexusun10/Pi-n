@@ -17,12 +17,12 @@ const data = join(base, 'userdata');
 const options = { env: { ...f.env, T3CODE_HOME: base }, cwd: f.project, timeout: 45000, windowsHide: true };
 const run = async (file, ...args) => (await promisify(execFile)(file, args, options)).stdout.trim();
 async function thread(...args) {
-  // T3 publishes a provisional 'default' model before its asynchronous ACP probe
-  // completes. Retry only pre-launch validation, never a submitted turn.
+  // T3 publishes a provisional 'default' model, then discovers v2 per-model
+  // options asynchronously. Retry only pre-launch validation, never a turn.
   for (let i = 0; ; i++) {
     try { return JSON.parse(await run(t3, 'thread', ...args, '--json')); }
     catch (error) {
-      if (i >= 12 || !error.stderr?.includes('Advertised models: default.')) throw error;
+      if (i >= 12 || !/Advertised models: default\.|rejected options: Unknown option thinking; supported options: mode\./.test(error.stderr)) throw error;
       await delay(600);
     }
   }
@@ -87,6 +87,30 @@ async function browserCheck() {
     await page.getByText('Piⁿ:hello', { exact: true }).first().waitFor();
     assert.equal(f.requests.at(-1).model, 'small');
     console.log('PASS: T3 web switched models, streamed a partial reply, stopped it and sent the next turn');
+    // No assistant text until the end. Each gate holds the provider stream
+    // open so a replay or an end-of-turn flush cannot pass this check.
+    writeFileSync(join(f.project, 'activity.txt'), 'needle\n');
+    await send('progress-proof');
+    await page.getByText(/No text or tool calls from the model/).first().waitFor();
+    f.progress.start.resolve();
+    await page.getByText('Read file', { exact: true }).first().waitFor();
+    f.progress.args.resolve();
+    await page.getByText(/Read .*activity\.txt/).first().waitFor();
+    f.progress.read.resolve();
+    await page.getByText('Running grep', { exact: true }).first().waitFor();
+    f.progress.search.resolve();
+    await page.locator('button[aria-expanded=false]').filter({ hasText: 'Running printf' }).first().click();
+    await page.getByText(/Read .*activity\.txt/).first().waitFor();
+    await page.getByText('grep -n needle activity.txt', { exact: true }).first().waitFor();
+    await page.getByText('printf command-ready', { exact: true }).first().waitFor();
+    const answer = page.getByText('Piⁿ:finished', { exact: true });
+    assert.equal(await answer.count(), 0);
+    f.progress.command.resolve();
+    await answer.first().waitFor();
+    assert.equal(await page.getByText(/Unsupported ACP update/).count(), 0);
+    const results = f.requests.at(-1).messages.filter(message => message.role === 'tool').slice(-3);
+    assert.deepEqual(results.map(message => message.content.trim()), ['needle', '1:needle', 'command-ready']);
+    console.log('PASS: T3 showed the wait notice, pending read, file, search and command before the final reply');
     await model.click();
     await page.locator('[data-composer-permissions-trigger]').click();
     await page.getByRole('menuitemradio', { name: 'Supervised' }).click();
@@ -146,6 +170,8 @@ try {
   const transcripts = () => readdirSync(join(f.agent, 'acp-sessions')).filter(name => name.endsWith('.jsonl'));
   const original = transcripts();
   assert.equal(original.length, 1);
+  const entries = readFileSync(join(f.agent, 'acp-sessions', original[0]), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(entries.some(e => e.message?.role === 'user' && e.message.piNAcpMessageId), 'T3 must negotiate v2, not silently downgrade');
   await stop();
   await start();
   const next = await thread('send', first.threadId, 'remember-proof', '--wait');

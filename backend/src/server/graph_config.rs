@@ -98,7 +98,14 @@ pub(super) fn save_config(config: Config, service: &Arc<Service>) -> ApiResult<B
 /// saved yet. A Planner turn consults it when it commits its plan, so toggling
 /// Auto Approve while that turn runs still decides the plan it produces.
 pub(super) fn saved_auto_approve(runtime: &Runtime) -> Option<bool> {
-    runtime.app.settings.load().ok().flatten().map(|config| config.auto_approve)
+    match runtime.app.settings.load() {
+        Ok(saved) => saved.map(|config| config.auto_approve),
+        Err(error) => {
+            // Only a missing file permits the request's (possibly stale) opt-in.
+            eprintln!("Cannot read Auto Approve setting; requiring manual approval: {error}");
+            Some(false)
+        }
+    }
 }
 
 #[cfg(test)]

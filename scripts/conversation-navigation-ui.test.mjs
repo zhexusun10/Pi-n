@@ -136,10 +136,14 @@ for (const [mode, pinned] of [["serial", false], ["graph", false], ["serial", tr
         window.audit.frames = [];
         const sample = () => {
           const inner = document.querySelector(".working-indicator-inner");
-          if (inner) window.audit.frames.push({
-            top: inner.getBoundingClientRect().top,
-            bar: document.querySelector(".workspace-details-summary").getBoundingClientRect().top,
-          });
+          if (inner) {
+            // Track the label separately from the bouncing dots.
+            const label = inner.querySelector(".working-indicator-label").getBoundingClientRect();
+            window.audit.frames.push({
+              x: label.left, y: label.top, top: inner.getBoundingClientRect().top,
+              bar: document.querySelector(".workspace-details-summary").getBoundingClientRect().top,
+            });
+          }
           window.audit.sampleFrame = requestAnimationFrame(sample);
         };
         sample();
@@ -148,8 +152,10 @@ for (const [mode, pinned] of [["serial", false], ["graph", false], ["serial", tr
       await page.waitForFunction(() => window.audit.frames.length >= 3 &&
         getComputedStyle(document.querySelector(".working-indicator-inner")).opacity === "1");
       if (mode === "graph") assert.equal(await page.getByText("Earlier reply", { exact: true }).count(), 0);
-      const waiting = await page.evaluate(() => window.audit.frames.map(frame => frame.top));
-      assert.ok(Math.max(...waiting) - Math.min(...waiting) <= 1, `Working slid on entry: ${waiting}`);
+      const waiting = await page.evaluate(() => window.audit.frames);
+      const xs = waiting.map(frame => frame.x), ys = waiting.map(frame => frame.y);
+      assert.ok(xs.at(-1) > xs[0] && xs.every((x, i) => !i || x >= xs[i - 1]), `Working should slide in from the left without reversing: ${xs}`);
+      assert.ok(Math.max(...ys) - Math.min(...ys) < 0.5, `Working moved vertically on entry: ${ys}`);
 
       // The output endpoint can finish before the snapshot stops the execution.
       await page.evaluate(bytes => window.audit.startExecution(bytes), reply.length);

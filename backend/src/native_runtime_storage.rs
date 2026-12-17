@@ -23,6 +23,15 @@ fn runtime_name(name: &str) -> bool {
     })
 }
 
+/// Storage estimates only need the marker's presence, never a lease or file contents.
+pub(crate) fn is_runtime_cache_entry(entry: &fs::DirEntry) -> std::io::Result<bool> {
+    if !runtime_name(&entry.file_name().to_string_lossy()) || !entry.file_type()?.is_dir() {
+        return Ok(false);
+    }
+    let marker = fs::symlink_metadata(entry.path().join(MARKER))?;
+    Ok(marker.is_file() && !crate::workspace_symlinks::is_link(&marker))
+}
+
 pub(crate) struct NativeRuntime {
     pub directory: PathBuf,
     _lease: fs::File,

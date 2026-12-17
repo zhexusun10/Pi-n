@@ -1343,11 +1343,15 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
     [streamingTextId, revealInitialId, cardsTransition, animateNotices, effectiveShowNotices, getChildExpanded, handleExpandedChange, handleChildExpandedChange, onUserResize, editingUser, userDraft, startEdit, cancelEdit, onEditUser, steerRowAttachments]);
 
   const isEmptyTranscript = settled && items.length === 0 && !awaitingOutput;
+  // A virtual window or a partial history page can hide earlier cards.
+  const isStandaloneReply = startOffset === 0 && items.length === 1 &&
+    items[0].type === "text" && items[0].role === "assistant";
 
   return (
     <div
       className={`virtualized-transcript-container ${inline ? "transcript-inline" : ""} ${compact ? "transcript-compact" : ""} ${className}`}
       data-transcript-empty={isEmptyTranscript ? "true" : undefined}
+      data-standalone-reply={isStandaloneReply || undefined}
     >
       <div
         ref={containerRef}

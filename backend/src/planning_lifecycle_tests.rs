@@ -280,6 +280,69 @@ mod turn_lifecycle {
     }
 
     #[test]
+    fn stopped_initial_planner_retry_wakes_the_driver_after_auto_approval() {
+        let temp = tempfile::tempdir().unwrap();
+        let repository = crate::fixture::repository(temp.path()).unwrap();
+        let service = service(&temp.path().join("runtime"));
+        let script = temp.path().join("planner.mjs");
+        fs::write(&script, r#"
+import fs from 'node:fs';
+for await (const chunk of process.stdin) {}
+const path = process.env.PI_N_GRAPH_PATH;
+const graph = JSON.parse(fs.readFileSync(path, 'utf8'));
+graph.nodes.push({id:'work',task:'Do work'});
+fs.writeFileSync(path, JSON.stringify(graph));
+console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'Ready'}]}}));
+"#).unwrap();
+        let mut cfg = config(&repository);
+        cfg.pi_command = "node".into();
+        cfg.pi_args = vec![script.to_string_lossy().into()];
+        cfg.auto_approve = true;
+        let failed = plan_goal_internal_with_started(
+            "Goal".into(), cfg.clone(), Some("graph"), None, None, &service, false,
+            |id| { command(&service, id, "stop"); }, |_| {}, |_| {},
+        ).unwrap_err().1.unwrap();
+        let run = failed.run_id.unwrap();
+        assert!(service.runtime.lock().unwrap().state.stop_requested);
+        assert!(!service.driving.load(Ordering::SeqCst));
+
+        // Park the driver so its wakeup is observable without starting a worker.
+        service.driving.store(true, Ordering::SeqCst);
+        let retried = plan_goal_internal(
+            "Try again".into(), cfg, Some("graph"), None, Some(run.clone()), &service,
+            |_| {}, |_| {},
+        ).unwrap();
+        assert_eq!(retried.run_id, run);
+        assert!(retried.approved);
+        assert_eq!(*service.drive_signal.0.lock().unwrap(), 1);
+        assert!(!service.runtime.lock().unwrap().store.load(&run).unwrap().stop_requested);
+    }
+
+    #[test]
+    fn stopped_draft_requires_explicit_approval_and_then_allows_review() {
+        let (_temp, service, run) = draft();
+        let before = PendingDraft::capture(&service.runtime.lock().unwrap().state).unwrap();
+        let stopped = command(&service, &run, "stop");
+        let draft = PendingDraft::capture(&stopped).unwrap();
+        // An approval already waiting on the source lock is now stale.
+        assert!(before != draft);
+        let mut config = stopped.config.unwrap();
+        config.auto_approve = true;
+        service.runtime.lock().unwrap().save_default_config(&config).unwrap();
+        assert!(draft.approve_if_enabled(&service).unwrap().is_none());
+
+        service.driving.store(true, Ordering::SeqCst);
+        let approved = command(&service, &run, "approve");
+        assert!(approved.approved && !approved.stop_requested);
+        let mut runtime = service.runtime.lock().unwrap();
+        let job = runtime.jobs().unwrap().remove(0);
+        runtime.finish(&job.execution, Ok((String::new(), "done".into()))).unwrap();
+        assert!(runtime.jobs().unwrap().is_empty());
+        assert!(!runtime.store.load(&run).unwrap().stop_requested);
+        assert!(runtime.take_shared_workspace_review().unwrap().is_some());
+    }
+
+    #[test]
     fn user_pause_takes_precedence_over_the_revision_drain_pause() {
         let (_temp, service, run) = approved();
         let mut turn = Lifecycle::acquire(&service, true).unwrap();

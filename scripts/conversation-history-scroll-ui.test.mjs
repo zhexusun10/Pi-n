@@ -755,6 +755,73 @@ for (const layout of ["virtualized", "long"]) {
   });
 }
 
+async function openScrollbackHistory(context, page, cardsCollapsed, bytes) {
+  await context.addInitScript(value => localStorage.setItem("pi_n_collapse_cards_v1", value), cardsCollapsed ? "1" : "0");
+  await page.goto(`${ui.origin}/__workspace-footer?mode=serial`, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => !!window.audit?.setExecutions);
+  await page.evaluate(bytes => {
+    window.audit.startExecution();
+    window.audit.setExecutions([{ id: "current", node: "task", status: "completed", output: "", outputBytes: bytes,
+      revision: 1, attempt: 1, startedAt: 1, completedAt: 2, sessionId: "s", worktree: "/mock", before: "", after: "" }]);
+    window.audit.finish();
+  }, bytes);
+  const scroller = page.locator(".initial-query-scroll.conversation-ready");
+  await scroller.getByTestId(cardsCollapsed ? "activity-summary-trigger" : "tool-call-card").first().waitFor();
+  await page.waitForTimeout(200);
+  return scroller;
+}
+
+test("scrolling from short replies into collapsed history keeps summary labels steady under a stationary pointer", async () => {
+  // Only one summary in the initial window: the virtualizer has no sample average yet.
+  const output = Array.from({ length: 200 }, (_, i) => {
+    const tool = i < 120 || i === 199 ? startTool(`step-${i}`, `echo step ${i}`) + endTool(`step-${i}`, "ok") : "";
+    return tool + assistant(`Reply ${i}`);
+  }).join("");
+  const { context, page, errors } = await newPage(route => {
+    const result = route.request().url().endsWith("/get_execution_output")
+      ? fixtureExecutionPage(route.request().postDataJSON(), [{ runId: "footer-run", executions: [{ id: "current", status: "completed", output }] }])
+      : {};
+    return route.fulfill({ json: { result } });
+  });
+  try {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const scroller = await openScrollbackHistory(context, page, true, Buffer.byteLength(output));
+    const header = scroller.getByTestId("activity-summary-trigger").first();
+    const idle = await header.evaluate(button => getComputedStyle(button).color);
+    const pointerY = (await scroller.boundingBox()).y + 300;
+    await page.mouse.move((await header.boundingBox()).x + 30, pointerY);
+    const samples = await scroller.evaluate(async (el, idle) => {
+      const hits = new Set();
+      let flashes = 0;
+      const start = el.scrollTop;
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -160, bubbles: true }));
+      for (let i = 0; i < 40; i++) {
+        el.scrollTop -= 160;
+        await new Promise(requestAnimationFrame);
+        const button = el.querySelector(".activity-summary-trigger:hover");
+        if (!button) continue;
+        hits.add(button.textContent);
+        if (getComputedStyle(button).color !== idle) flashes++;
+      }
+      return { hits: hits.size, flashes, distance: start - el.scrollTop };
+    }, idle);
+    assert.ok(samples.hits >= 3, `expected several summaries to pass the pointer: ${JSON.stringify(samples)}`);
+    assert.equal(samples.flashes, 0, "passing labels should not light up mid-scroll");
+    assert.equal(samples.distance, 40 * 160, "fixed-height summaries should not need scroll corrections");
+
+    // Stop on a summary without moving the mouse. Hover must come back on its own.
+    await scroller.evaluate((el, y) => {
+      const button = [...el.querySelectorAll(".activity-summary-trigger")].find(row => row.getBoundingClientRect().top >= y);
+      el.scrollTop += button.getBoundingClientRect().top + button.offsetHeight / 2 - y;
+    }, pointerY);
+    await page.waitForFunction(idle => {
+      const button = document.querySelector(".activity-summary-trigger:hover");
+      return button && getComputedStyle(button).color !== idle;
+    }, idle);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 for (const cardsCollapsed of [false, true]) {
   test(`upward scrollback through mixed-height virtualized history (${cardsCollapsed ? "collapsed" : "expanded"}) stays free of jumps and blank frames`, { timeout: 45_000 }, async () => {
     const rows = Array.from({ length: 160 }, (_, index) => {
@@ -796,21 +863,7 @@ for (const cardsCollapsed of [false, true]) {
       } } });
     });
     try {
-      if (cardsCollapsed) {
-        await context.addInitScript(() => localStorage.setItem("pi_n_cards_collapsed_v1", "1"));
-      }
-      await page.goto(`${ui.origin}/__workspace-footer?mode=serial`, { waitUntil: "domcontentloaded" });
-      await page.waitForFunction(() => !!window.audit?.setExecutions);
-      await page.evaluate(bytes => {
-        window.audit.startExecution();
-        window.audit.setExecutions([{ id: "current", node: "task", status: "completed", output: "", outputBytes: bytes,
-          revision: 1, attempt: 1, startedAt: 1, completedAt: 2, sessionId: "s", worktree: "/mock", before: "", after: "" }]);
-        window.audit.finish();
-      }, fullBuf.length);
-      await page.locator(".initial-query-scroll.conversation-ready").waitFor();
-      await page.waitForTimeout(200);
-
-      const scroller = page.locator(".initial-query-scroll");
+      const scroller = await openScrollbackHistory(context, page, cardsCollapsed, fullBuf.length);
       const box = await scroller.boundingBox();
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
 
@@ -916,21 +969,7 @@ for (const cardsCollapsed of [false, true]) {
       } } });
     });
     try {
-      if (cardsCollapsed) {
-        await context.addInitScript(() => localStorage.setItem("pi_n_cards_collapsed_v1", "1"));
-      }
-      await page.goto(`${ui.origin}/__workspace-footer?mode=serial`, { waitUntil: "domcontentloaded" });
-      await page.waitForFunction(() => !!window.audit?.setExecutions);
-      await page.evaluate(bytes => {
-        window.audit.startExecution();
-        window.audit.setExecutions([{ id: "current", node: "task", status: "completed", output: "", outputBytes: bytes,
-          revision: 1, attempt: 1, startedAt: 1, completedAt: 2, sessionId: "s", worktree: "/mock", before: "", after: "" }]);
-        window.audit.finish();
-      }, fullBuf.length);
-      await page.locator(".initial-query-scroll.conversation-ready").waitFor();
-      await page.waitForTimeout(200);
-
-      const scroller = page.locator(".initial-query-scroll");
+      const scroller = await openScrollbackHistory(context, page, cardsCollapsed, fullBuf.length);
       const box = await scroller.boundingBox();
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       // Start with one upward wheel gesture so history reading begins, then

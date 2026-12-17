@@ -29,13 +29,15 @@ test("attachment preparation fences late receipts and quotes external mentions",
   assert.deepEqual(receipts, ["draft"]);
 });
 
-test("formatFileSize formats bytes, KB, MB correctly", () => {
+test("formatFileSize formats attachment and storage sizes", () => {
   assert.equal(formatFileSize(0), "0 B");
   assert.equal(formatFileSize(512), "512 B");
   assert.equal(formatFileSize(1024), "1.0 KB");
   assert.equal(formatFileSize(1536), "1.5 KB");
   assert.equal(formatFileSize(1024 * 1024), "1.0 MB");
   assert.equal(formatFileSize(2.5 * 1024 * 1024), "2.5 MB");
+  assert.equal(formatFileSize(1.5 * 2 ** 30), "1.5 GB");
+  assert.equal(formatFileSize(2 ** 40), "1.0 TB");
 });
 
 test("parseMessageAttachmentsAndText extracts XML <file> tags and strips raw content from cleanText", () => {

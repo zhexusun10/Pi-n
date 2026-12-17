@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 mod handlers;
+mod storage_usage;
 use handlers::*;
 
 const WRITE: RequestPolicy = RequestPolicy {
@@ -489,6 +490,10 @@ static COMMANDS: &[Command] = &[
     }),
     json("environment_capabilities", Primary, READ, |_| {
         value(crate::environment::capabilities())
+    }),
+    json("storage_usage", Primary, READ, |r| {
+        let root = service_data_root(r.service).map_err(ApiError::internal)?;
+        value(storage_usage::measure(&root))
     }),
     json("host_preflight", Primary, READ, |_| {
         value(crate::native::host_preflight())

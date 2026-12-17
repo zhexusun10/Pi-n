@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { Readable, Writable } from 'node:stream';
 import { client, ndJsonStream } from '@agentclientprotocol/sdk/unstable';
+import { client as clientV2 } from '@agentclientprotocol/sdk/experimental/v2/unstable';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 export const launcher = fileURLToPath(new URL('../../engine/entrypoint.mjs', import.meta.url));
 
-export async function connect(f, version = 2) {
+export async function connect(f, version = 1) {
   const path = join(f.agent, 'acp.json');
   if (!existsSync(path)) writeFileSync(path, JSON.stringify({ enabled: true }));
   const child = spawn(process.execPath, [launcher, 'acp'], { env: f.env, cwd: f.home });
@@ -19,7 +20,7 @@ export async function connect(f, version = 2) {
   let diagnostics = '';
   child.stderr.on('data', bytes => { diagnostics += bytes; });
   const updates = [], approvals = [];
-  const connection = client().onNotification('session/update', ({ params }) => {
+  const connection = (version === 2 ? clientV2() : client()).onNotification('session/update', ({ params }) => {
     updates.push({ sessionId: params.sessionId, ...params.update });
   })
     .onRequest('session/request_permission', async ({ params }) => {
@@ -32,11 +33,13 @@ export async function connect(f, version = 2) {
       return { outcome: { outcome: 'selected', optionId: choice.optionId } };
     }).connect(ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
   const call = (method, params) => connection.agent.request(method, params);
-  const hello = await call('initialize', { protocolVersion: version, clientCapabilities: {} });
-  assert.equal(hello.protocolVersion, 1);
-  assert.equal(hello.agentInfo.name, 'pi-n');
-  assert.ok(hello.agentCapabilities.loadSession);
-  return { call, updates, approvals, diagnostics: () => diagnostics,
+  const hello = await call('initialize', version === 2
+    ? { protocolVersion: 2, info: { name: 't3-code', version: 'test' }, capabilities: { auth: { terminal: {} } } }
+    : { protocolVersion: 1, clientCapabilities: {} });
+  assert.equal(hello.protocolVersion, version);
+  assert.equal((hello.info ?? hello.agentInfo).name, 'pi-n');
+  assert.ok(version === 2 ? hello.capabilities.session : hello.agentCapabilities.loadSession);
+  return { call, updates, approvals, hello, diagnostics: () => diagnostics,
     cancel: sessionId => connection.agent.notify('session/cancel', { sessionId }),
     async close() {
       child.stdin.end();
@@ -65,6 +68,8 @@ export async function fixture() {
   }
   const requests = [];
   const waiting = Promise.withResolvers();
+  // The client releases each stage only after observing the previous one live.
+  const progress = Object.fromEntries(['start', 'args', 'read', 'search', 'command'].map(key => [key, Promise.withResolvers()]));
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const bytes of req) chunks.push(bytes);
@@ -82,6 +87,25 @@ export async function fixture() {
     if (user.includes('hold-open')) {
       emit({ content: 'started' });
       waiting.resolve();
+      return;
+    }
+    if (user.includes('progress-proof')) {
+      const step = messages.slice(messages.findLastIndex(m => m.role === 'user')).filter(m => m.role === 'tool').length;
+      const [gate, name, args] = [
+        ['start', 'read', { path: 'activity.txt' }],
+        ['read', 'bash', { command: 'grep -n needle activity.txt' }],
+        ['search', 'bash', { command: 'printf command-ready' }],
+        ['command'],
+      ][step];
+      await progress[gate].promise;
+      if (name) {
+        const id = `call_${'x'.repeat(36)}|fc_${'y'.repeat(45)}${step}`;
+        emit({ tool_calls: [{ id, index: 0, type: 'function', function: { name, arguments: '' } }] });
+        if (!step) await progress.args.promise;
+        emit({ tool_calls: [{ index: 0, function: { arguments: JSON.stringify(args) } }] });
+        emit({}, 'tool_calls');
+      } else emit({ content: 'Piⁿ:finished' }, 'stop');
+      res.end('data: [DONE]\n\n');
       return;
     }
     const planner = body.tools?.some(tool => tool.function.name === 'edit_graph');
@@ -134,7 +158,8 @@ export async function fixture() {
     ],
   } } }));
   writeFileSync(join(agent, 'model-visibility.json'), JSON.stringify({ hiddenModels: ['fixture/hidden'] }));
-  return { home, env, project, agent, requests, waiting: waiting.promise, close() {
+  return { home, env, project, agent, requests, progress, waiting: waiting.promise, close() {
+    for (const gate of Object.values(progress)) gate.resolve();
     server.closeAllConnections();
     server.close();
     rmSync(home, { recursive: true, force: true, maxRetries: 3 });

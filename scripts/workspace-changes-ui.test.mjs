@@ -52,6 +52,56 @@ for (const mode of ["serial", "node"]) {
   });
 }
 
+test("Markdown links use destination icons and hover underlines even with a black accent", async () => {
+  const { page, context, errors } = await fixture("planner&cards=1");
+  try {
+    await page.evaluate(() => {
+      document.documentElement.dataset.accentColor = "black";
+      window.changesAudit.setPlannerItems([{ id: "links", type: "text", role: "assistant", status: "success",
+        content: "[Source](src/main.RS#L42) lib.rs `docs/guide.md:7` Button.tsx [Other](logo.unknown)\n\n" +
+          "[**Repository**](https://GitHub.com/example/project) [Gist](https://gist.github.com/example) " +
+          "[GitHub](https://github.com.example.org/) [Docs](https://example.org/github.com)",
+      }]);
+    });
+    const links = page.locator(".markdown-content [role=link], .markdown-content a");
+    await expect(links).toHaveCount(9);
+    const fileIcons = () => page.locator(".markdown-file-link").evaluateAll(links => links.map(link => {
+      const style = getComputedStyle(link, "::before");
+      return { mask: style.maskImage, image: style.backgroundImage, color: style.backgroundColor };
+    }));
+    const icons = await fileIcons();
+    assert.equal(icons[0].mask, icons[1].mask, "Rust icon comes from the target, ignoring case and line number");
+    assert.equal(new Set(icons.map(icon => icon.mask)).size, 4, "Rust, Markdown, TSX and fallback have distinct icons");
+    assert.ok(icons.every(icon => icon.mask.startsWith("url(") && icon.image === "none" && icon.color === "rgb(114, 114, 114)"));
+    const webIcons = await page.locator(".markdown-content a").evaluateAll(links => links.map(link => getComputedStyle(link, "::before").backgroundImage));
+    assert.ok(webIcons[0].startsWith("url("));
+    assert.equal(webIcons[0], webIcons[1], "GitHub subdomains share the GitHub mark");
+    assert.deepEqual(webIcons.slice(2), ["none", "none"]);
+    const repo = page.getByRole("link", { name: "Repository" });
+    await expect(repo.locator("strong")).toHaveCSS("color", "rgb(43, 102, 229)");
+    await links.first().focus();
+    await expect(links.first()).toHaveCSS("outline-style", "solid");
+    const first = links.first();
+    for (const link of [first, repo, links.last()]) {
+      await expect(link).toHaveCSS("color", "rgb(43, 102, 229)");
+      await expect(link).toHaveCSS("text-decoration-line", "none");
+      await link.hover();
+      await expect(link).toHaveCSS("text-decoration-line", "underline");
+      await expect(link).toHaveCSS("text-decoration-thickness", "1px");
+      await expect(link).not.toHaveCSS("color", "rgb(43, 102, 229)");
+      const hovered = await fileIcons();
+      if (link === first) {
+        assert.equal(hovered[0].mask, "none");
+        assert.equal(hovered[0].image, icons[0].mask, "hover reveals the same SVG in its original colors");
+        assert.deepEqual(hovered.slice(1), icons.slice(1));
+      } else {
+        assert.deepEqual(hovered, icons);
+      }
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("Planner file preview retries in place and closes back to the conversation on narrow screens", async () => {
   const { page, context, errors } = await fixture("planner&cards=1", { width: 660, height: 760 });
   try {

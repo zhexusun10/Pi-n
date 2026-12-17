@@ -54,9 +54,10 @@
   --pi-ink: #262B34;
   --blue-accent-rgb: 43 102 229; /* #2B66E5 */
   --blue-accent-color: rgb(var(--blue-accent-rgb));
+  --blue-accent-hover: color-mix(in srgb, var(--blue-accent-color) 85%, black);
   --blue-accent-pulse-glow: rgb(var(--blue-accent-rgb) / 0.4);
   --brand-default: var(--blue-accent-color);
-  --brand-hover: color-mix(in srgb, var(--blue-accent-color) 85%, black);
+  --brand-hover: var(--blue-accent-hover);
   --brand-active: color-mix(in srgb, var(--blue-accent-color) 72%, black);
   --brand-subtle: #F2F8FF;
   --brand-border: #CDE3FF;

@@ -11,6 +11,7 @@ export type ControlRequest = { action: ControlAction, streamingBehavior?: Stream
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
 export type ErrorCode = "RUN_NOT_FOUND" | "RUN_LOOKUP_BUSY" | "PLANNER_INACTIVE" | "NOT_FOUND" | "CONFLICT" | "INVALID_REQUEST" | "INTERNAL_ERROR" | "UNKNOWN_COMMAND" | "OPERATION_IN_PROGRESS" | "OPERATION_OUTCOME_UNKNOWN" | "IDEMPOTENCY_CONFLICT" | "CAPACITY_EXCEEDED";
 export type ApiErrorInfo = { code: ErrorCode, status?: number, message: string, retryable: boolean, requestId: string, };
+export type StorageUsage = { dataBytes: number, workspaceBytes: number, engineBytes: number, partial: boolean, };
 export type SnapshotPollRequest = { version: string | null, runId?: string, delta: boolean, executionUpdates?: boolean, };
 export type ExecutionUpdate = { merger: boolean, index: number, id: string, outputBytes: number, pid: number | null, metrics?: ExecutionMetrics | null, };
 export type SnapshotDelta = { baseVersion: string, version: string, set: { [key in string]?: JsonValue }, removed: Array<string>, afterSequence: number, events: GraphEvent[], executionUpdates?: Array<ExecutionUpdate>, };
@@ -85,6 +86,7 @@ export const COMMAND_POLICIES = {
   "search_conversations": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},
   "snapshot": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},
   "snapshot_if_changed": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},
+  "storage_usage": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},
   "sync_workspace_branch": {"":{"read":false,"bounded":false,"mutatesSnapshot":false}},
   "terminal_create": {"":{"read":false,"bounded":false,"mutatesSnapshot":false}},
   "terminal_kill": {"":{"read":false,"bounded":false,"mutatesSnapshot":false}},
