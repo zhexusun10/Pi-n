@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn stop_during_batch_publication_holds_downstream_until_resume() {
+    let mut graph = single();
+    for name in ["left", "right"] {
+        graph.nodes.push(Node { id: name.into(), task: name.into() });
+        graph.edges.push(Edge { from: "task".into(), to: name.into(), feedback: false });
+    }
+    let (_temp, _source, mut runtime) = setup(false, graph);
+    runtime.approve().unwrap();
+    runtime.emit(EventKind::PrivateBatchSelected { nodes: vec!["task".into()] }).unwrap();
+    let producer = runtime.jobs().unwrap().remove(0);
+    let head = "1".repeat(40);
+    runtime.finish(&producer.execution, Ok((head.clone(), "done".into()))).unwrap();
+    assert!(runtime.jobs().unwrap().is_empty());
+    assert_eq!(runtime.state.phase, "publishing");
+    // A durable publication may finish after Stop; it cannot authorize more work.
+    runtime.emit(EventKind::StopRequested).unwrap();
+    runtime.emit(EventKind::PublicationCompleted { head: head.clone() }).unwrap();
+    assert!(runtime.jobs().unwrap().is_empty());
+    let replay = runtime.store.load(&runtime.state.run_id).unwrap();
+    assert!(replay.paused && replay.stop_requested);
+    assert_eq!(replay.phase, "paused");
+    assert_eq!(replay.published_heads, vec![head]);
+    assert_eq!(replay.executions.len(), 1);
+    runtime.pause(false).unwrap();
+    let next = runtime.jobs().unwrap();
+    assert_eq!(next.len(), 2);
+    assert!(next.iter().all(|job| job.execution.node != "task"));
+}
+
+#[test]
 fn resume_after_stopped_post_task_review_settles_instead_of_republishing() {
     let (_temp, source, mut runtime, task_head) = publish_single_node();
     // Delivered heads can settle after the host-only snapshot has been reclaimed.

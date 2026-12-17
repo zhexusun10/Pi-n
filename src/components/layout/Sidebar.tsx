@@ -919,7 +919,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           if (oldTop === undefined || newTop === undefined) continue;
           const oldVisualY = oldTop - scrollTop;
           const newVisualY = newTop - scrollTop;
-          const cardHeight = windowTops ? 36 : card.offsetHeight || 36;
+          const cardHeight = windowTops ? 35 : card.offsetHeight || 35;
           if (listHeight > 0 && (oldVisualY + cardHeight < 0 || oldVisualY > listHeight) &&
             (newVisualY + cardHeight < 0 || newVisualY > listHeight)) {
             continue;

@@ -10,6 +10,8 @@ export const bundledExtensions = [
   { name: 'pi-better-web-search', entry: 'extensions/index.ts' },
 ];
 export const bundledExtensionNames = bundledExtensions.map(extension => extension.name);
+// Only the public ACP launcher needs these, not private Graph workspace copies.
+export const acpPackages = ['@agentclientprotocol/sdk', 'zod'];
 
 export function missingBundledExtensions(root) {
   const project = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));

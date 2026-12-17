@@ -269,6 +269,9 @@ impl Transport {
                 body["operation"].as_str(),
                 Some(
                     "catalog"
+                        | "acp_settings"
+                        | "configure_acp"
+                        | "add_to_t3"
                         | "model_visibility"
                         | "set_model_visibility"
                         | "login"
@@ -445,6 +448,63 @@ mod tests {
         );
         let val = result.unwrap();
         assert!(val.get("providers").is_some());
+        transport.shutdown();
+    }
+
+    #[test]
+    fn acp_settings_are_opt_in_and_shared_with_the_standalone_launcher() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = crate::native::installation_root();
+        let transport = Transport::new();
+        let request = || serde_json::json!({"version": 1, "operation": "acp_settings"});
+        let view = transport
+            .request_with(request(), || {
+                let mut command = Command::new("node");
+                command
+                    .arg("--import")
+                    .arg("./pi/packages/coding-agent/src/experimental/source-resolver.ts")
+                    .arg("engine/provider-host.ts")
+                    .current_dir(&root)
+                    .env("PI_CODING_AGENT_DIR", directory.path())
+                    .env("T3CODE_HOME", directory.path().join("t3"))
+                    .env("PI_OFFLINE", "1")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                Bridge::spawn(&mut command)
+            })
+            .unwrap();
+        assert_eq!(view["settings"]["enabled"], false);
+        assert_eq!(view["stats"]["connections"], 0);
+        let add = || {
+            transport
+                .request(serde_json::json!({"version": 1, "operation": "add_to_t3"}))
+                .unwrap()
+        };
+        assert_eq!(add()["status"], "acp_off");
+        let config = &view["config"]["providerInstances"]["pi-n"]["config"];
+        assert_eq!(config["commandArgs"][1], "acp");
+        assert!(Path::new(config["commandArgs"][0].as_str().unwrap()).is_file());
+        let change = |patch: Value| {
+            transport.request(serde_json::json!({
+                "version": 1, "operation": "configure_acp", "change": patch
+            }))
+        };
+        change(serde_json::json!({"enabled": true, "idleMinutes": 0})).unwrap();
+        assert!(change(serde_json::json!({"maxWorkers": 0})).is_err());
+        let persisted = transport.request(request()).unwrap();
+        assert_eq!(persisted["settings"]["enabled"], true);
+        assert_eq!(persisted["settings"]["maxWorkers"], 3);
+        assert_eq!(add()["status"], "missing");
+        let data = directory.path().join("t3/userdata");
+        std::fs::create_dir_all(&data).unwrap();
+        assert_eq!(add()["status"], "added");
+        let installed: Value =
+            serde_json::from_slice(&std::fs::read(data.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(installed, view["config"]);
+        assert_eq!(add()["status"], "exists");
+        assert_eq!(persisted["settings"]["idleMinutes"], 0);
+        assert!(!directory.path().join("acp-runtime").exists());
         transport.shutdown();
     }
 

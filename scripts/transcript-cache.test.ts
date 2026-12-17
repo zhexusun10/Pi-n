@@ -6,7 +6,7 @@ import { runtimeService } from "../src/services/runtime.ts";
 import { ExecutionTranscript, executionTranscriptCache } from "../src/components/ExecutionTranscript.tsx";
 import { VirtualizedTranscript } from "../src/components/VirtualizedTranscript.tsx";
 import { PlannerTranscript } from "../src/components/PlannerTranscript.tsx";
-import { ConversationBranches } from "../src/components/ReplyActions.tsx";
+import { ConversationBranches } from "../src/components/ConversationBranches.ts";
 import { parseTranscriptChunkLines, type ParseTranscriptChunkState } from "../src/services/transcriptParser.ts";
 import { planningTranscriptCache } from "../src/components/PlanningActivity.tsx";
 import { BoundedLruCache, utf8Bytes } from "../src/lib/BoundedLruCache.ts";

@@ -4,25 +4,25 @@ import { registerFrontendAudit } from "./fixtures/frontend-audit-ui.mjs";
 
 const { fixture } = registerFrontendAudit(import.meta.url);
 
-test("upward scrollback through short replies never cascades multiple spacer corrections in one frame", async () => {
-  const { context, page, errors } = await fixture("latestScroll&layout=virtualized", undefined, "no-preference");
+for (const [layout, step] of [["virtualized", 175], ["mixed-ends", 390]]) test(`upward scrollback through short replies avoids repeated corrections (${layout})`, async () => {
+  const { context, page, errors } = await fixture(`latestScroll&layout=${layout}`, undefined, "no-preference");
   try {
     const scroller = page.locator(".initial-query-scroll.conversation-ready");
     await scroller.getByText("Virtualized message 499", { exact: true }).waitFor();
-    const result = await scroller.evaluate(async el => {
+    const result = await scroller.evaluate(async (el, step) => {
       const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
       await frame(); await frame();
-      const step = 175;
       const view = el.getBoundingClientRect();
-      let corrections = 0, peak = 0, total = 0, drift = 0;
+      let corrections = 0, peak = 0, total = 0, drift = 0, refills = 0, largestBatch = 0;
       const count = () => { corrections++; };
       el.addEventListener("pi-n:transcript-scroll-adjusted", count);
       try {
         el.dispatchEvent(new WheelEvent("wheel", { deltaY: -step, bubbles: true }));
         for (let i = 0; i < 36; i++) {
-          const row = [...el.querySelectorAll("[data-transcript-id]")].find(item => {
-            const top = item.getBoundingClientRect().top;
-            return top >= view.top && top < view.top + 100;
+          const mounted = [...el.querySelectorAll("[data-transcript-id]")];
+          const row = mounted.find(item => {
+            const rect = item.getBoundingClientRect();
+            return rect.bottom > view.top && rect.top < view.top + 20;
           });
           if (!row) throw new Error(`exposed an empty spacer at frame ${i}`);
           const before = row.getBoundingClientRect().top;
@@ -30,15 +30,120 @@ test("upward scrollback through short replies never cascades multiple spacer cor
           el.scrollTop -= step;
           await frame();
           if (!row.isConnected) throw new Error(`unmounted a visible reply at frame ${i}`);
+          const added = [...el.querySelectorAll("[data-transcript-id]")].indexOf(mounted[0]);
+          if (added > 0) refills++;
+          largestBatch = Math.max(largestBatch, added);
           drift = Math.max(drift, Math.abs(row.getBoundingClientRect().top - before - step));
           peak = Math.max(peak, corrections);
           total += corrections;
         }
-        return { drift, peak, total };
+        return { drift, peak, total, refills, largestBatch };
       } finally { el.removeEventListener("pi-n:transcript-scroll-adjusted", count); }
+    }, step);
+    assert.ok(result.refills > 1, "exercise multiple windows of unmeasured history");
+    if (layout === "virtualized") {
+      assert.ok(result.largestBatch <= 8, `mounted a screen of replies at once: ${JSON.stringify(result)}`);
+      assert.equal(result.total, 0, "uniform short replies should not interrupt native scrolling");
+    } else {
+      assert.ok(result.total > 1, "exercise multiple windows of shorter-than-estimated history");
+    }
+    assert.ok(result.drift <= 1 && result.peak <= 1, JSON.stringify(result));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("scrolling up to previously unmounted tools from a live batch does not replay their entrances", async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=live-tool", undefined, "no-preference");
+  try {
+    const scroller = page.locator(".initial-query-scroll.conversation-ready");
+    await scroller.getByText("Virtualized message 79", { exact: true }).waitFor();
+    await page.evaluate(() => window.audit.appendToolEvents(Array.from({ length: 100 }, (_, i) => [
+      { type: "tool_execution_start", toolCallId: `batch-${i}`, toolName: "bash", args: { command: `echo ${i}` } },
+      { type: "tool_execution_end", toolCallId: `batch-${i}`, toolName: "bash", result: { content: "ok" } },
+    ]).flat()));
+    await page.waitForFunction(() => document.querySelector(".tool-call-card.success") && !document.querySelector(".card-reveal.entering"));
+    const result = await scroller.evaluate(async el => {
+      const tools = () => [...el.querySelectorAll(".tool-call-card")];
+      const initial = new Set(tools());
+      let replayed = 0, revealed = 0;
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -140, bubbles: true }));
+      for (let i = 0; i < 24; i++) {
+        el.scrollTop -= 140;
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const older = tools().filter(card => !initial.has(card));
+        revealed = Math.max(revealed, older.length);
+        replayed += older.filter(card => card.closest(".card-reveal.entering")).length;
+      }
+      return { revealed, replayed };
     });
-    assert.ok(result.total > 1, "exercise multiple windows of unmeasured history");
-    assert.ok(result.drift <= 1 && result.peak === 1, JSON.stringify(result));
+    assert.ok(result.revealed > 0 && result.replayed === 0, JSON.stringify(result));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("a fast upward fling across unmounted short replies never paints a spacer", async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=mixed-ends", undefined, "no-preference");
+  try {
+    const scroller = page.locator(".initial-query-scroll.conversation-ready");
+    await scroller.getByText("Virtualized message 499", { exact: true }).waitFor();
+    const frames = await scroller.evaluate(async el => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      await frame(); await frame();
+      const view = el.getBoundingClientRect();
+      const rows = () => [...el.querySelectorAll("[data-transcript-id]")];
+      const initial = new Set(rows());
+      // Jump past both overscan buffers. No mounted row can provide a DOM anchor.
+      const step = 9200;
+      const destination = el.scrollTop - step;
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -step, bubbles: true }));
+      el.scrollTop = destination;
+      const samples = [];
+      for (let i = 0; i < 4; i++) {
+        await frame();
+        const mounted = rows();
+        const first = mounted.find(row => row.getBoundingClientRect().bottom > view.top);
+        samples.push({ overlap: mounted.some(row => initial.has(row)), drift: el.scrollTop - destination,
+          top: mounted[0].getBoundingClientRect().top - view.top,
+          bottom: mounted.at(-1).getBoundingClientRect().bottom - view.bottom,
+          id: first?.dataset.transcriptId, y: first?.getBoundingClientRect().top });
+      }
+      return samples;
+    });
+    assert.equal(frames[0].overlap, false, "exercise a disjoint virtual window");
+    assert.ok(frames.every(f => f.top <= 0 && f.bottom >= 0), `exposed spacer: ${JSON.stringify(frames)}`);
+    assert.ok(frames.every(f => Math.abs(f.drift) <= 1 && f.id === frames[0].id && Math.abs(f.y - frames[0].y) <= 1),
+      `reply moved after the fling: ${JSON.stringify(frames)}`);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("appending a one-line reply moves pinned history only once, with its first phrase", async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node", undefined, "no-preference");
+  try {
+    const scroller = page.locator(".initial-query-scroll.conversation-ready");
+    const previous = scroller.getByText("Virtualized message 79", { exact: true });
+    await previous.waitFor();
+    const frames = await previous.evaluate(async row => {
+      const list = row.closest("[data-transcript-id]").parentElement;
+      const samples = [];
+      const sample = () => {
+        const text = list.lastElementChild.querySelector(".markdown-content").textContent.trim();
+        const top = row.getBoundingClientRect().top;
+        if (samples.at(-1)?.top !== top || samples.at(-1)?.text !== text) samples.push({ top, text });
+        return text;
+      };
+      sample();
+      window.audit.appendLatest();
+      for (let i = 0; i < 180; i++) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (sample() === "APPEND_WHILE_SMOOTH_SCROLLING") break;
+      }
+      return samples;
+    });
+    assert.equal(frames.at(-1).text, "APPEND_WHILE_SMOOTH_SCROLLING");
+    assert.ok(frames[0].top > frames.at(-1).top, "a pinned reply must make room for the next line");
+    assert.ok(frames.slice(1).every(f => f.text && Math.abs(f.top - frames.at(-1).top) <= 1),
+      `empty or partially sized reply frame: ${JSON.stringify(frames)}`);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

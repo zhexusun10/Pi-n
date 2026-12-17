@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { root } from './pi-baseline.mjs';
+import { acpPackages } from './bundled-extensions.mjs';
 
 const host = { darwin: 'macos', linux: 'linux', win32: 'windows' }[process.platform];
 const docsUrl = 'https://github.com/zhexusun10/pi-n/tree/main/docs';
@@ -199,9 +200,18 @@ export function packageRelease(platform, arch, artifact, options = {}) {
       maxBuffer: 8 * 1024 * 1024,
     }).trim();
     renameSync(runtime, destination);
+    for (const name of acpPackages) {
+      cpSync(join(root, 'node_modules', name), join(destination, 'node_modules', name), {
+        recursive: true, dereference: true, filter: () => true,
+      });
+    }
     const executable = platform === 'windows' ? 'pi-n.exe' : 'pi-n';
     const executablePath = join(destination, executable);
-    cpSync(releaseExecutable(platform, process.env, rustTarget), executablePath);
+    const backend = releaseExecutable(platform, process.env, rustTarget);
+    cpSync(backend, executablePath);
+    const acp = platform === 'windows' ? 'pi-n-acp.exe' : 'pi-n-acp';
+    cpSync(join(dirname(backend), acp), join(destination, acp));
+    if (platform !== 'windows') chmodSync(join(destination, acp), 0o755);
     if (macosCrossArch && arch !== process.arch) {
       const lipo = execFileSync('lipo', ['-info', executablePath], { encoding: 'utf8' }).trim();
       const expectedArch = arch === 'arm64' ? 'arm64' : 'x86_64';

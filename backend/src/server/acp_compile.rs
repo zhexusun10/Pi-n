@@ -1,0 +1,251 @@
+//! One stdio request owns one complete Compile turn. The adapter gives each
+//! ACP conversation its own data lease, never the workbench's selected Run.
+use super::*;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Request {
+    goal: String,
+    config: Config,
+    images: Option<Vec<ImageAttachment>>,
+    trust_project: bool,
+}
+
+fn send(frame: Value) {
+    // The stdin watcher handles client loss, including a broken stdout pipe.
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{frame}").and_then(|_| out.flush());
+}
+
+fn planner_output(chunk: &str) {
+    // Pi can coalesce several JSONL lines. Never send graph mutations, tool
+    // results, the synthetic review prompt, or another role's output to ACP.
+    for line in chunk.lines() {
+        let Ok(mut event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match event["type"].as_str() {
+            Some("message_start" | "message_end") if event["message"]["role"] == "assistant" => {
+                if let Some(parts) = event["message"]["content"].as_array_mut() {
+                    // Delta contentIndex refers to the unfiltered array. Keep
+                    // its slots until the adapter has reconciled message_end.
+                    for part in parts {
+                        if !matches!(part["type"].as_str(), Some("text" | "thinking" | "image")) {
+                            *part = Value::Null;
+                        }
+                    }
+                }
+            }
+            Some("message_update")
+                if matches!(
+                    event["assistantMessageEvent"]["type"].as_str(),
+                    Some("text_delta" | "thinking_delta")
+                ) => {}
+            _ => continue,
+        }
+        send(event);
+    }
+}
+
+fn open_service(trust_project: bool) -> Result<Arc<Service>, String> {
+    // Never use a workbench data directory, load project .env, open an HTTP
+    // listener or prepare speculative agents in this one-shot process.
+    let root =
+        PathBuf::from(std::env::var_os("PI_N_DATA_DIR").ok_or("Missing ACP data directory")?);
+    let agent = PathBuf::from(std::env::var_os("PI_CODING_AGENT_DIR").ok_or("Missing agent dir")?);
+    if !root.is_absolute() || root.parent() != Some(&agent.join("acp-compile")) {
+        return Err("Expected a private ACP Compile directory".into());
+    }
+    crate::engine::set_compile_prewarm_enabled(false);
+    crate::engine::TRUST_NODE_PROJECT.store(trust_project, Ordering::Relaxed);
+    let mut runtime = Runtime::open(&root)?;
+    crate::native::check_retired_leases(&root)?;
+    runtime.review_output = Some(planner_output);
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: root.join("pi-n-planner.ts"),
+    });
+    register_primary(&service)?;
+    recover_plannings(&service)?;
+    enqueue_recovered_cleanup_tasks(&service)?;
+    Ok(service)
+}
+
+fn watch_cancellation(service: &Arc<Service>) -> Arc<AtomicBool> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let stop = cancelled.clone();
+    let target = Arc::downgrade(service);
+    // EOF is cancellation too: a disconnected client cannot orphan a driver.
+    // The second line is never another prompt, even if sent before admission.
+    thread::spawn(move || {
+        let _ = std::io::stdin().read_line(&mut String::new());
+        stop.store(true, Ordering::SeqCst);
+        let Some(target) = target.upgrade() else {
+            return;
+        };
+        let Ok(runtime) = target.runtime.lock() else {
+            return;
+        };
+        let owner = runtime.state.run_id.clone();
+        if owner.is_empty() {
+            return;
+        }
+        // Stopping a question about an already completed graph must not
+        // pause that graph. Once dispatch starts, stop the entire Run.
+        if !target.driving.load(Ordering::Acquire) && runtime.state.phase != "running" {
+            let _ = cancel_planning(&target, &owner, StopScope::Run);
+            return;
+        }
+        drop(runtime);
+        let _ = control_with_request_id(
+            "stop".into(),
+            None,
+            None,
+            Some(owner),
+            None,
+            None,
+            None,
+            &target,
+        );
+    });
+    cancelled
+}
+
+fn execute() -> Result<(), String> {
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    let Request {
+        goal,
+        mut config,
+        images,
+        trust_project,
+    } = serde_json::from_str(&line).map_err(|e| format!("Invalid ACP Compile request: {e}"))?;
+    drop(line);
+    let service = open_service(trust_project)?;
+    // Only the normal commit path may approve a validated, nonempty graph.
+    config.auto_approve = true;
+    config.post_task_review = true;
+    let (revision, stopped_graph) = {
+        let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+        let selected = runtime.store.selected_run()?;
+        if let Some(id) = &selected {
+            if *id != runtime.state.run_id
+                || runtime.state.config.as_ref().map(|c| &c.repository) != Some(&config.repository)
+            {
+                return Err("ACP Compile conversation does not match this project".into());
+            }
+            runtime.update_node_models(&config)?;
+        }
+        // A no-op Planner reply clears stop_requested, but it does not end
+        // the pause. Don't mistake a disk or failure pause for a user Stop.
+        let stopped = (runtime.state.paused
+            && runtime
+                .state
+                .events
+                .iter()
+                .rev()
+                .find_map(|e| match e.kind {
+                    EventKind::StopRequested => Some(true),
+                    EventKind::Paused { .. } | EventKind::WorkspaceDiskPaused { .. } => Some(false),
+                    _ => None,
+                })
+                == Some(true))
+        .then(|| runtime.state.graph.clone());
+        (selected, stopped)
+    };
+    let cancelled = watch_cancellation(&service);
+    let state = plan_goal_internal_with_preview(
+        goal,
+        true,
+        config,
+        Some("graph"),
+        images,
+        revision,
+        &service,
+        false,
+        None,
+        None,
+        |id| {
+            if cancelled.load(Ordering::SeqCst) {
+                let _ = cancel_planning(&service, id, StopScope::Run);
+            } else {
+                send(json!({"type":"started"}));
+            }
+        },
+        |_| {},
+        planner_output,
+    )
+    .map_err(|(error, _)| error.to_string())?;
+    // A stopped Run has no separate Resume button in ACP. A newly authorized,
+    // validated change can schedule work again; a question alone cannot.
+    if let Some(previous) = stopped_graph.filter(|_| state.paused) {
+        if previous == state.graph {
+            return Ok(());
+        }
+        let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+        if !cancelled.load(Ordering::SeqCst) {
+            runtime.resume_after_intervention()?;
+            drive_locked(&service, runtime);
+        }
+    }
+    let owner = state.run_id.clone();
+    drop(state);
+    wait_for_run(&service, &owner, &cancelled)?;
+    if let Err(error) = retry_cleanup_tasks_with_gc(&service, false) {
+        eprintln!("ACP Compile cleanup deferred: {error}");
+    }
+    Ok(())
+}
+
+// 'Planner finished' is not 'Run finished'. The driver owns execution,
+// publication, and any number of subsequent review / rework cycles.
+fn wait_for_run(service: &Service, owner: &str, cancelled: &AtomicBool) -> Result<(), String> {
+    loop {
+        let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+        if !service.driving.load(Ordering::Acquire) && !service.planning.load(Ordering::Acquire) {
+            let final_state = &runtime.state;
+            if final_state.run_id != owner || cancelled.load(Ordering::SeqCst) {
+                return Err("ACP Compile stopped".into());
+            }
+            if let Some(plan) = &final_state.planning {
+                if plan.status.as_deref() == Some("failed") {
+                    return Err(plan
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "Piⁿ Planner review failed".into()));
+                }
+            }
+            if !final_state.graph.nodes.is_empty() && final_state.phase != "completed" {
+                return Err(format!(
+                    "Piⁿ Compile stopped in phase: {}",
+                    final_state.phase
+                ));
+            }
+            return Ok(());
+        }
+        drop(runtime);
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub fn run_acp_compile() {
+    let result = execute();
+    crate::provider_auth::begin_shutdown();
+    crate::native::begin_shutdown();
+    crate::engine::stop_prewarm();
+    crate::engine::stop_lingering();
+    crate::engine::terminate_all();
+    crate::native::shutdown_runtime();
+    crate::provider_auth::shutdown();
+    send(match result {
+        Ok(()) => json!({"type":"complete"}),
+        Err(error) => json!({"type":"error", "error":error}),
+    });
+}

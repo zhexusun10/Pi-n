@@ -99,11 +99,12 @@ export function useSelectedNodeState(options: UseSelectedNodeStateParams) {
     (message, executions) => ({ id: message.id, isInitial: false, userMessage: message, executions }), isMerger,
   ) : [], [selectedNode?.id, isMerger, attempts, nodeMessages]);
   // A Merger has its own process, independent of the node's preparation cycle.
-  const dependenciesReady = !selectedNode || nodeDependenciesCompleted(state.graph, state.nodes, selectedNode.id);
+  const readyForDispatch = state.approved && !!selectedNode &&
+    nodeDependenciesCompleted(state.graph, state.nodes, selectedNode.id);
   const isSelectedNodeWorking = selectedMerger
     ? selectedMergerRunning || (pendingRequest && !completedMergerReadOnly && !selectedMergerContinuable)
     : isNodeWorking(selectedState?.status, execution, pendingRequest, nodeMessages.at(-1),
-      state.paused, dependenciesReady, (selectedState?.pendingMessages?.length ?? 0) > 0);
+      state.paused, readyForDispatch, (selectedState?.pendingMessages?.length ?? 0) > 0);
   const isSelectedNodeCompacting = isSelectedNodeWorking && !!execution?.id && !!compactingAttempts[execution.id];
   const latest = nodeTurns.at(-1);
   const waitingForNodeExecution = !!latest && latest.executions.length === 0 &&

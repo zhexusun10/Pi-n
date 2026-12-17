@@ -412,6 +412,7 @@ static COMMANDS: &[Command] = &[
         ("send_queued", MUTATE),
     ]),
     json("provider_auth", Primary, BOUNDED, provider_auth).operations(&[
+        ("acp_settings", READ),
         ("catalog", READ),
         ("poll", READ),
         ("model_visibility", READ),

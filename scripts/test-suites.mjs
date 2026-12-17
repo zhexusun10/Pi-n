@@ -90,7 +90,7 @@ export const suites = {
       verifyPi,
       nodeTests('adopt-pi.test.mjs', 'pi-baseline.test.mjs', 'agent-dir.test.mjs',
         'model-visibility.test.mjs', 'ensure-deps.test.mjs', 'dev.test.mjs',
-        'planning-trajectory.test.mjs', 'pi-process-contract.test.mjs'),
+        'planning-trajectory.test.mjs', 'pi-process-contract.test.mjs', 'acp.test.mjs'),
       sourceTests('execution-retry.test.ts', 'pi-compat.test.ts', 'global-extensions.test.ts',
         'extension-commands.test.ts', 'search-credentials.test.ts', 'continuation-context.test.ts'),
       tsxTests('continuity-boundary.test.ts'),
@@ -156,6 +156,10 @@ export const suites = {
   'environment-chain': {
     description: 'Graph-chain environment discovery with a local model; native environment prerequisites.',
     steps: [verifyPi, ['scripts/environment-build.mjs'], sourceTests('environment-chain.test.ts')],
+  },
+  'acp-compile': {
+    description: 'Headless ACP Planner streaming, automatic graph execution and review with loopback inference.',
+    steps: [headlessBuild, nodeTests('acp-compile.test.mjs')],
   },
   'graph-workspace': {
     description: 'Private Graph path acceptance through native launch, source Planner inspection and recovery; scripted loopback responses.',

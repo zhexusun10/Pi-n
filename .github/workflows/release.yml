@@ -122,7 +122,7 @@ jobs:
       - name: Build frontend
         run: npm run build
       - name: Build release binary
-        run: node scripts/cargo.mjs build --release --locked --manifest-path backend/Cargo.toml --bin pi-n ${{ matrix.rust_target && format('--target {0}', matrix.rust_target) || '' }}
+        run: node scripts/cargo.mjs build --release --locked --manifest-path backend/Cargo.toml --bin pi-n --bin pi-n-acp ${{ matrix.rust_target && format('--target {0}', matrix.rust_target) || '' }}
       - name: Create relocatable distribution
         run: node scripts/package-release.mjs ${{ matrix.platform }} ${{ matrix.arch }} ${{ matrix.artifact }} ${{ matrix.rust_target && format('--target {0}', matrix.rust_target) || '' }}
       - name: Smoke-test extracted archive outside the checkout

@@ -149,6 +149,129 @@ test("Settings sidebar keeps the selected section until manual scrolling resumes
   } finally { await context.close(); }
 });
 
+test("Integrations enables optional ACP without installing T3, copies the command and persists resource limits", async () => {
+  const settings = { enabled: false, trustProject: false, idleMinutes: 5, maxWorkers: 3 };
+  const config = { providerInstances: { 'pi-n': { driver: 'acpRegistry', displayName: 'Piⁿ', accentColor: '#2B66E5', config: {
+    source: 'local', commandPath: '/Test App/node', commandArgs: ['/Test App/engine/entrypoint.mjs', 'acp'],
+  } } } };
+  const idleSave = Promise.withResolvers();
+  const { context, page, errors, calls } = await app(async (route, command, body) => {
+    if (command !== 'provider_auth' || !['acp_settings', 'configure_acp'].includes(body.operation)) return false;
+    if (body.operation === 'configure_acp') {
+      if (body.change.idleMinutes === 1) await idleSave.promise;
+      if (body.change.idleMinutes === 10) {
+        await route.fulfill({ status: 400, json: { error: 'ACP settings write failed' } });
+        return true;
+      }
+      Object.assign(settings, body.change);
+    }
+    await route.fulfill({ json: { result: { settings, config, stats: { connections: 1, workers: 1, busy: 0, rss: 104857600 } } } });
+    return true;
+  });
+  try {
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text; } } }));
+    await openSettings(page);
+    const nav = page.getByRole('navigation').getByRole('button', { name: 'Integrations', exact: true });
+    assert.equal(await nav.evaluate(button => button.previousElementSibling?.textContent), 'Desktop');
+    await nav.click();
+    const card = page.getByRole('region', { name: 'Integrations' });
+    assert.equal(await card.evaluate(section => section.previousElementSibling?.getAttribute('aria-labelledby')), 'autostart-settings-title');
+    assert.match(await card.innerText(), /Compile shows only the Planner conversation and automatically approves and runs graphs/);
+    const toggle = card.getByRole('checkbox', { name: 'Enable ACP access' });
+    await until(() => toggle.isEnabled());
+    assert.equal(await toggle.isChecked(), false);
+    assert.equal(await card.getByRole('combobox').count(), 0);
+    await toggle.check();
+    const idle = card.getByRole('combobox', { name: 'Release idle workers' });
+    await idle.waitFor();
+    assert.match(await card.innerText(), /100 MiB RSS/);
+    await choose(idle, '1');
+    await until(() => calls.some(({ body }) => body.change?.idleMinutes === 1));
+    assert.deepEqual(await idle.evaluate(button => [button.value, button === document.activeElement, getComputedStyle(button).opacity]),
+      ['1', true, '1'], 'a pending save must not dim or blur the selection');
+    assert.equal(await card.locator('button:disabled, input:disabled').count(), 0);
+    await choose(idle, '0');
+    await choose(card.getByRole('combobox', { name: 'Concurrent sessions' }), '2');
+    assert.equal(await idle.getAttribute('value'), '0');
+    assert.equal(settings.idleMinutes, 5, 'later writes must wait for the pending save');
+    idleSave.resolve();
+    await until(() => settings.maxWorkers === 2 && settings.idleMinutes === 0);
+    await choose(idle, '10');
+    await card.getByRole('alert').waitFor();
+    assert.equal(await idle.getAttribute('value'), '0', 'failed saves restore the last confirmed value');
+    assert.equal(settings.trustProject, false);
+    assert.ok(!calls.some(({ body }) => body.operation === 'add_to_t3'));
+    assert.equal(await card.getByRole('button', { name: 'Copy Executable' }).count(), 0);
+    await card.getByText(/Manual setup for T3 Code/).click();
+    assert.match(await card.innerText(), /only the first path into Executable, not JSON/);
+    const jsonCopy = card.getByRole('button', { name: 'Copy settings.json snippet' });
+    assert.equal(await jsonCopy.isVisible(), false);
+    for (const [label, value] of [
+      ['Executable', '/Test App/node'], ['Argument 1', '/Test App/engine/entrypoint.mjs'], ['Argument 2', 'acp'],
+      ['Label', 'Piⁿ'], ['Instance ID', 'pi-n'], ['Accent color', '#2B66E5'],
+    ]) {
+      await card.getByRole('button', { name: `Copy ${label}`, exact: true }).click();
+      await until(async () => await page.evaluate(() => window.copied) === value);
+    }
+    assert.equal(await card.locator('.acp-swatch').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(43, 102, 229)');
+    await card.getByText('Advanced settings', { exact: true }).click();
+    await jsonCopy.click();
+    assert.deepEqual(JSON.parse(await page.evaluate(() => window.copied)), config);
+    await page.locator('.settings-modal').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.locator('.settings-modal').waitFor({ state: 'detached' });
+    await openSettings(page);
+    await nav.click();
+    await idle.waitFor();
+    assert.match(await idle.innerText(), /After each turn/);
+    await toggle.uncheck();
+    await until(() => !settings.enabled);
+    assert.equal(calls.some(({ command }) => command === 'save_config'), false);
+    assert.deepEqual(errors, []);
+  } finally { idleSave.resolve(); await context.close(); }
+});
+
+test('Integrations adds T3 only on click and offers a single executable in desktop builds', async () => {
+  const path = '/Test App/runtime/pi-n-acp';
+  const config = { providerInstances: { 'pi-n': { displayName: 'Piⁿ', accentColor: '#2B66E5',
+    config: { source: 'local', commandPath: path, commandArgs: [] } } } };
+  const statuses = ['missing', 'conflict', 'added'];
+  const { context, page, errors, calls } = await app(async (route, command, body) => {
+    if (command !== 'provider_auth') return false;
+    if (body.operation === 'add_to_t3') {
+      await route.fulfill({ json: { result: { status: statuses.shift(), instanceId: 'pi-n' } } });
+      return true;
+    }
+    if (body.operation !== 'acp_settings') return false;
+    await route.fulfill({ json: { result: { config, settings: { enabled: true, trustProject: false, idleMinutes: 5, maxWorkers: 3 },
+      stats: { connections: 0, workers: 0, busy: 0, rss: 0 } } } });
+    return true;
+  });
+  try {
+    await openSettings(page);
+    await page.getByRole('navigation').getByRole('button', { name: 'Integrations', exact: true }).click();
+    const card = page.getByRole('region', { name: 'Integrations' });
+    const add = card.getByRole('button', { name: 'Add to T3 Code' });
+    await add.waitFor();
+    await page.clock.fastForward(6000);
+    assert.equal(statuses.length, 3, 'polling must not touch T3');
+    assert.equal(await card.getByRole('checkbox').count(), 1, 'trust is an advanced setting');
+    await add.click();
+    await card.getByText(/Open T3 Code once/).waitFor();
+    await add.click();
+    await card.getByText(/Nothing was overwritten/).waitFor();
+    await add.click();
+    await card.getByText(/Piⁿ added/).waitFor();
+    assert.equal(await add.count(), 0, 'success replaces the action with a non-interactive status');
+    assert.deepEqual(calls.filter(c => c.body.operation === 'add_to_t3').map(c => c.body),
+      Array(3).fill({ version: 1, operation: 'add_to_t3' }), 'the webview cannot specify a file or command');
+    await card.getByText(/Manual setup for T3 Code/).click();
+    assert.match(await card.innerText(), /Leave Arguments empty/);
+    assert.equal(await card.getByText(path, { exact: true }).count(), 1);
+    assert.equal(await card.getByRole('button', { name: /Copy Argument/ }).count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("Harness navigation opens the persisted MCP Code Mode switch", async () => {
   let enabled = true;
   const { context, page } = await app(async (route, command, body) => {

@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.3] - 2026-12-17
+
+### Added
+
+- **Settings → Integrations → Add to T3 Code** adds Piⁿ (`pi-n`, `#2B66E5`) on request without replacing existing providers or starting T3. Desktop and release packages now include a zero-argument `pi-n-acp` launcher for T3 and other ACP clients. Manual setup, project trust and JSON export are tucked away by default.
+- **Compile over ACP** streams only Planner replies and post-task reviews. After the client grants execution for a turn, the local Runtime automatically approves validated graphs, runs their nodes and publishes results without an open workbench. Direct remains the default and keeps its own history.
+- [Piⁿ Direct for T3 Code](docs/t3-code.md) and other ACP v1 clients: discover models, thinking levels and commands, stream replies and tool results, approve actions, use client MCP servers, cancel turns and reopen or fork sessions. **Settings → Integrations** enables this optional feature, copies the provider configuration and shows resource usage. ACP workers start on demand and default to three concurrent sessions and a five-minute idle timeout. No T3 Code installation or background service is required.
+
+### Changed
+
+- **Integrations** now follows **Desktop** in both the Settings sidebar and the content pane.
+- Reduced sidebar workspace and conversation card heights from 36px to 35px and moved text inward to clear the rounded corners. Empty-list messages now align with the card text. The gap between the workspace list and the conversation header is now 8px.
+- Slightly reduced vertical padding in the message composer.
+- User message controls now sit as far below the bubble outline as reply controls sit below the text, with matching spacing between icons.
+- Working… and the latest reply’s hover controls now align above Session details. The gap after a collapsed activity summary matches the spacing before reply text. Reply timestamps now match the Copy and Branch icons.
+
+### Fixed
+
+- With **Auto Approve** off, continuing a failed Compile review still requires approval for new work. A failed approval save no longer starts that work. Proposed reruns remain editable and no longer appear to be running before approval.
+- Stopping a Compile run during write-back now holds downstream nodes until **Continue**. Stopping a node with a whitespace-only ID no longer stops the entire run.
+- ACP Compile no longer repeats Planner text streamed after a tool call.
+- ACP settings no longer dim or flicker while saving. Rapid changes are saved in order without reverting the latest selection.
+- The landing page no longer downloads the Markdown parser and sanitizer before a conversation opens.
+- Reduced jitter when scrolling up through long conversations. Short replies load in smaller batches, and older tool cards no longer animate into place as you scroll.
+- Fixed a brief blank flash when scrolling quickly up through long conversations with short replies.
+- New replies show their first phrase without briefly pushing the conversation up twice.
+
 ## [2.7.2] - 2026-12-16
 
 ### Added
@@ -2329,7 +2356,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.7.2...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.7.3...HEAD
+[2.7.3]: https://github.com/zhexusun10/pi-n/compare/v2.7.2...v2.7.3
 [2.7.2]: https://github.com/zhexusun10/pi-n/compare/v2.7.1...v2.7.2
 [2.7.1]: https://github.com/zhexusun10/pi-n/compare/v2.7.0...v2.7.1
 [2.7.0]: https://github.com/zhexusun10/pi-n/compare/v2.6.2...v2.7.0

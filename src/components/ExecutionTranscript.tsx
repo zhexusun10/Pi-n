@@ -1,6 +1,7 @@
 import { t, localizeError } from "../i18n";
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { BranchDivider, ConversationBranches, ExecutionEnd } from "./ReplyActions";
+import { ConversationBranches } from "./ConversationBranches";
+import { BranchDivider, ExecutionEnd } from "./ReplyActions";
 import { flushSync } from "react-dom";
 import { Loader2 } from "lucide-react";
 import type { Execution, ImageAttachment } from "../types";

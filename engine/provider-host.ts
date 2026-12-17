@@ -13,6 +13,14 @@ flushRuntimeCompileCache();
 let commandHost: ExtensionCommands | undefined;
 let commandHostLoading: Promise<ExtensionCommands> | undefined;
 async function dispatch(request: Record<string, any>) {
+  if (request.version === 1 && request.operation === 'add_to_t3') {
+    const { addToT3 } = await import('./acp/t3.mjs');
+    return addToT3();
+  }
+  if (request.version === 1 && ['acp_settings', 'configure_acp'].includes(request.operation)) {
+    const { acpSettingsView, saveAcpSettings } = await import('./acp/settings.mjs');
+    return acpSettingsView(request.operation === 'configure_acp' ? saveAcpSettings(request.change) : undefined);
+  }
   if (request.operation !== 'extension_command') return adapter.dispatch(request);
   if (request.version !== 1 || !request.command || typeof request.command !== 'object') {
     throw new Error('Invalid extension command protocol');

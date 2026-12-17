@@ -15,7 +15,7 @@ export function useSidebarRunWindow(
   listRef: RefObject<HTMLDivElement | null>, groups: Groups, count: number, cardKeys: Readonly<Record<string, string>>,
 ) {
   const enabled = count >= WINDOW_THRESHOLD;
-  const [pitch, setPitch] = useState(39);
+  const [pitch, setPitch] = useState(38);
   const [viewport, setViewport] = useState({ top: 0, bottom: 900 });
   const [dragging, setDragging] = useState<number | null>(null);
   const [focused, setFocused] = useState<string | null>(null);

@@ -254,7 +254,9 @@ impl ControlRequest {
             crate::process_control::stop_merger(id)?;
             return Ok(runtime.state.clone());
         }
-        let target_node = node.as_deref().filter(|n| !n.trim().is_empty());
+        // Graph IDs are literal. Trimming a valid all-space ID would turn a
+        // node-scoped Stop into a Run-wide Stop.
+        let target_node = node.as_deref().filter(|n| !n.is_empty());
         if let Some(id) = execution_id.as_deref() {
             if !runtime.state.executions.iter().any(|e| {
                 e.id == id && Some(e.node.as_str()) == target_node && e.status == "running"
@@ -309,7 +311,7 @@ impl ControlRequest {
             Resume => runtime.pause(false)?,
             ResumeNode => runtime.resume_node(
                 node.as_deref()
-                    .filter(|name| !name.trim().is_empty())
+                    .filter(|name| !name.is_empty())
                     .ok_or("Select a node to continue")?,
             )?,
             ResumeAfterIntervention => runtime.resume_after_intervention()?,

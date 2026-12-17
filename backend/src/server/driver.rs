@@ -202,12 +202,14 @@ pub(super) fn drive_locked(service: &Arc<Service>, runtime: std::sync::MutexGuar
                             eprintln!("Cannot prune stale environment snapshots: {error}");
                         }
                     }
-                    let shared_review = service.runtime.lock().map_err(|e| e.to_string())?
-                        .take_shared_workspace_review()?;
-                    if let Some(config) = shared_review {
+                    let shared_review = {
+                        let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+                        runtime.take_shared_workspace_review()?.map(|config| (config, runtime.review_output))
+                    };
+                    if let Some((config, output)) = shared_review {
                         if let Err((error, _)) = plan_goal_internal_with_started(
                             POST_TASK_REVIEW_PROMPT.into(), config, Some("graph"), None,
-                            Some(run_id.clone()), &service, true, |_| {}, |_| {}, |_| {},
+                            Some(run_id.clone()), &service, true, |_| {}, |_| {}, output.unwrap_or(|_| {}),
                         ) {
                             eprintln!("Post-task Planner review failed: {error}");
                         }

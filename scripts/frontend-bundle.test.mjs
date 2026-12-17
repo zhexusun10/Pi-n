@@ -292,7 +292,8 @@ test("a thousand sidebar cards stay windowed across scrolling and drag reorder",
     await row(0).waitFor();
     assert.ok(await rows.count() < 60);
     const pitch = await list.evaluate(el => el.scrollHeight / 1000);
-    assert.equal(pitch, 39);
+    const renderedPitch = await rows.evaluateAll(([first, second]) => second.offsetTop - first.offsetTop);
+    assert.equal(pitch, renderedPitch, "virtual rows must match the spacing of mounted cards");
     await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
     await row(995).waitFor({ timeout: 4000 });
     assert.ok(await rows.count() < 60);

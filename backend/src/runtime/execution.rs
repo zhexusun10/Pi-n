@@ -105,6 +105,7 @@ impl Runtime {
         if !self.state.approved
             || self.result_writer_active()
             || self.state.paused
+            || (publishing && self.state.stop_requested)
             || matches!(
                 self.state.phase.as_str(),
                 "publication_failed" | "completed"

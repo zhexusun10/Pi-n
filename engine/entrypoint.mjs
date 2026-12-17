@@ -2,6 +2,32 @@
 import { root, verifyRuntimeBaseline } from "../scripts/pi-baseline.mjs";
 import { applyDisabledProviders, configureAgentDir } from "./agent-dir.mjs";
 
+if (process.argv[2] === "--mode" && process.argv[3] === "acp") process.argv.splice(2, 1);
+const acp = ["acp", "--acp"].includes(process.argv[2]);
+if (acp) {
+  const { readAcpSettings, saveAcpSettings, t3Config } = await import("./acp/settings.mjs");
+  const args = process.argv.slice(3);
+  if (args.length === 1 && ["--enable", "--disable"].includes(args[0])) {
+    const settings = saveAcpSettings({ enabled: args[0] === "--enable" });
+    console.log(`Piⁿ ACP ${settings.enabled ? "enabled" : "disabled"}.`);
+    process.exit(0);
+  }
+  if (args.includes("--t3-config") && args.every(arg => ["--t3-config", "--trust-project"].includes(arg))) {
+    console.log(JSON.stringify(t3Config(args.includes("--trust-project")), null, 2));
+    process.exit(0);
+  }
+  if (args.length === 1 && args[0] === "--add-to-t3") {
+    const { addToT3 } = await import("./acp/t3.mjs");
+    const result = addToT3();
+    console.log(JSON.stringify(result));
+    process.exit(["added", "exists"].includes(result.status) ? 0 : 1);
+  }
+  if (!readAcpSettings().enabled) {
+    console.error("Piⁿ ACP is disabled. Enable it in Settings → Integrations or run with acp --enable.");
+    process.exit(1);
+  }
+}
+
 let verified = false;
 try {
   configureAgentDir();
@@ -14,5 +40,12 @@ try {
 }
 
 if (verified) {
-  await import("./execution-cli.ts");
+  // T3 appends terminal auth arguments after the configured command flags.
+  const loginIndex = process.argv[3] === "--trust-project" ? 4 : 3;
+  if (acp && process.argv[loginIndex] !== "login") {
+    await import("./acp/agent.mjs");
+  } else {
+    if (acp) process.argv.splice(2, loginIndex - 2, "auth");
+    await import("./execution-cli.ts");
+  }
 }

@@ -28,6 +28,11 @@ if (args[0] === '--pi-n-home') {
   await runHomeSession(args.slice(1));
   process.exit(0);
 }
+if (args[0] === '--pi-n-acp-worker') {
+  const { runAcpWorker } = await import('./acp/worker.ts');
+  await runAcpWorker(args.slice(1));
+  process.exit(0);
+}
 let preparedExtensions: PreparedExtensions;
 if (args[0] === '--pi-n-prewarm') {
   if (args.length !== 2) throw new Error('Invalid prepared-host arguments');

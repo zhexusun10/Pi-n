@@ -1,4 +1,7 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
+
+/** The virtual window is revealing an existing row, not receiving new output. */
+export const HistoryRow = createContext(false);
 
 /** Track committed presentations, not render attempts (which React may repeat). */
 const presentedCardIds = new Set<string>();
@@ -9,8 +12,9 @@ const presentedCardIds = new Set<string>();
  * mean a completed historical card was just generated.
  */
 export function useCardAppear(id: string | undefined, isLive: boolean, timestamp?: number, animateAppear?: boolean): boolean {
+  const history = useContext(HistoryRow);
   const [animate] = useState(() => {
-    if (id && presentedCardIds.has(id)) return false;
+    if (history || (id && presentedCardIds.has(id))) return false;
     if (animateAppear !== undefined) return animateAppear;
     return isLive || (typeof timestamp === "number" && Date.now() - timestamp < 4000);
   });

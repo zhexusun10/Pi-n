@@ -3,16 +3,24 @@ import { flushSync } from "react-dom";
 import { estimateTranscriptRowHeight, retainedRowAnchor, rowAt, rowOffsets, visibleRows } from "../services/transcriptLayout";
 import { shareJson } from "../services/structuralSharing";
 import { scrollPixelStep } from "../services/pixelQuantization";
+import { HistoryRow } from "../services/cardAnimations";
 import { FOLLOW_LATEST_EVENT, TRANSCRIPT_CONTENT_GROWTH_EVENT, TRANSCRIPT_READING_TARGET_EVENT, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, isNestedScrollGesture, isScrollbarPointer, observeScrollGestures, scrollKeyDirection, transcriptReadingTarget, transcriptScrollParent } from "../services/transcriptScroll";
 import { observeElementResize } from "../services/sharedResizeObserver";
 import { hasActiveCardsTransitionAnchor, isAboveActiveCardsTransitionTrigger, syncCardsTransitionAnchorScroll } from "./ActivitySummaryRow";
 import { CONVERSATION_BOTTOM_THRESHOLD, distanceFromBottom, gestureAnchorTop, type TranscriptRestoreAnchor } from "../services/conversationScroll";
 
-const MeasuredListRow = memo(function MeasuredListRow({ id, consecutiveUser, measureElement, rowElements, children }: {
-  id: string; consecutiveUser: boolean; measureElement: (id: string, element: HTMLElement, entry?: ResizeObserverEntry) => void;
+// Budget for compact rows even when the last measured replies were much taller.
+const COMPACT_ROW_HEIGHT = 24;
+const SCROLLBACK_BATCH_ROWS = 8;
+
+const MeasuredListRow = memo(function MeasuredListRow({ id, consecutiveUser, fromHistory, measureElement, rowElements, children }: {
+  id: string; consecutiveUser: boolean; fromHistory: boolean; measureElement: (id: string, element: HTMLElement, entry?: ResizeObserverEntry) => void;
   rowElements: React.MutableRefObject<Map<string, HTMLElement>>; children: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // A live batch can outgrow the window before some of its cards ever mount.
+  // Growing them from zero on scrollback would move every row below them.
+  const [historyMount] = useState(fromHistory);
   useLayoutEffect(() => {
     const element = ref.current!;
     rowElements.current.set(id, element);
@@ -23,7 +31,9 @@ const MeasuredListRow = memo(function MeasuredListRow({ id, consecutiveUser, mea
       if (rowElements.current.get(id) === element) rowElements.current.delete(id);
     };
   }, [id, measureElement, rowElements]);
-  return <div ref={ref} data-transcript-id={id} data-consecutive-user={consecutiveUser || undefined} style={{ display: "flow-root", minWidth: 0, maxWidth: "100%" }}>{children}</div>;
+  return <div ref={ref} data-transcript-id={id} data-consecutive-user={consecutiveUser || undefined} style={{ display: "flow-root", minWidth: 0, maxWidth: "100%" }}>
+    {historyMount ? <HistoryRow.Provider value={true}>{children}</HistoryRow.Provider> : children}
+  </div>;
 });
 
 function rowHeightKind(id: string): string {
@@ -85,11 +95,8 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
       dispatchingScrollAdjustedRef.current = false;
     }
   }, []);
-  // Track measured row-height averages per row kind ONLY to seed the initial
-  // estimate for brand-new unmeasured row IDs (e.g. newly prepended pages).
-  // Once an unmeasured row ID receives an estimate, freeze it in
-  // `frozenEstimatesRef` so measuring mounted rows NEVER mutates `paddingTop`
-  // (`offsets[0 .. range.start]`) for unmeasured rows above the viewport.
+  // Seed unmeasured rows from the initial window and newly loaded pages.
+  // Once reading starts, updating the averages must never move the top spacer.
   const kindHeightStatsRef = useRef(new Map<string, { sum: number; count: number }>());
   const statsHeightsRef = useRef(new Map<string, number>());
   const frozenEstimatesRef = useRef(new Map<string, number>());
@@ -214,8 +221,9 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
         if (estimated === undefined) {
           const fallback = estimateTranscriptRowHeight(id);
           const stats = kindHeightStatsRef.current.get(rowHeightKind(id));
+          const minimum = Math.min(COMPACT_ROW_HEIGHT, fallback * 0.5);
           estimated = stats && stats.count >= 2
-            ? Math.max(fallback * 0.5, Math.min(fallback * 4, stats.sum / stats.count))
+            ? Math.max(minimum, Math.min(fallback * 4, stats.sum / stats.count))
             : fallback;
           frozenEstimatesRef.current.set(id, estimated);
         }
@@ -563,7 +571,7 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
         }
       }
       const gesture = gestureRowAnchor.current;
-      const bounds = visibleBounds();
+      const bounds = gesture && visibleBounds();
       if (gesture && parent && bounds) {
         const row = rowElements.current.get(gesture.id)
           ?? ref.current?.querySelector<HTMLElement>(`[data-transcript-id="${gesture.id.replace(/["\\]/g, "\\$&")}"]`);
@@ -793,7 +801,7 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
   // Keep the actual mounted range, not just its old viewport coordinate.
   // Recomputing pixel overscan after measuring short rows otherwise mounts a
   // second, third, ... batch and repeatedly rewrites scrollTop in one frame.
-  const keepWindow = virtual && liveWithinSafeWindow && !pinnedToBottom && !followingLatest &&
+  const canReuseWindow = virtual && !pinnedToBottom && !followingLatest &&
     transitionPhase === "idle" && !externalTransitionAnchor && !anchor && !restoreRef.current;
   const effectiveViewportTop = liveTop ?? viewport.top;
   // Deferred history is approached from below. Mount the adjacent tail first
@@ -802,13 +810,21 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
   const top = restoreTop ?? anchorTop ?? externalTop ?? (pinnedToBottom || startAtTail ? Math.max(effectiveViewportTop, totalHeight - height) : effectiveViewportTop);
   const range = virtual ? visibleRows(offsets, top, height, overscan, pixelOverscan)
     : { start: 0, end: items.length, paddingTop: 0, paddingBottom: 0 };
-  if (keepWindow) {
+  if (canReuseWindow && liveWithinSafeWindow) {
     range.start = prevStart;
     range.paddingTop = offsets[prevStart];
     // Tail output may extend the bottom buffer, but must never bring in
     // unmeasured rows above a reader who just left the bottom.
     range.end = isTailAppendOnly && prevEnd === beforeIds.length ? Math.max(prevEnd, range.end) : prevEnd;
     range.paddingBottom = totalHeight - offsets[range.end];
+  } else if (canReuseWindow && !structureChanged && range.start < prevStart && top >= offsets[prevStart]) {
+    // Refill in small batches rather than mounting a screen of Markdown in a
+    // scroll handler. For faster motion cover the missing margin in one pass,
+    // even if the incoming rows are short. Never cap a jump into a spacer.
+    const missing = safeMargin - (top - offsets[prevStart]);
+    const batch = missing > 0 ? Math.max(SCROLLBACK_BATCH_ROWS, Math.ceil(missing / (COMPACT_ROW_HEIGHT + gap))) : 0;
+    range.start = Math.max(range.start, prevStart - batch);
+    range.paddingTop = offsets[range.start];
   }
   if (transitionPhase !== "idle" && transitionInitialIdsRef.current === null) {
     const selected = new Set<string>();
@@ -1016,6 +1032,12 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
     }
 
     const hasPendingMeasurements = measuredRevisionRef.current !== committedOffsetsRevisionRef.current;
+    // The first render has no samples. Replace its provisional estimates once,
+    // while pinned, so e.g. a run of 28px replies doesn't require a 60px
+    // scrollTop correction per row when scrolling back through it.
+    if (bottomPinnedNow && offsetsRevision === 0 && hasPendingMeasurements) {
+      frozenEstimatesRef.current.clear();
+    }
     let scheduledSyncCommit = false;
     readingAnchor.current = anchor;
     if (externalTransitionAnchor && parent) {
@@ -1199,6 +1221,19 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
         }
       }
     }
+    // A fast fling can skip the entire mounted window, leaving no retained
+    // row to anchor. If shorter-than-estimated replies expose the bottom
+    // spacer, refill it before paint without moving the reader's scrollTop.
+    if (!scheduledSyncCommit && hasPendingMeasurements && rangeEnd < ids.length &&
+        rangePrependSyncCountRef.current < 8 && parent && ref.current && transitionPhase === "idle") {
+      const last = rowElements.current.get(ids[rangeEnd - 1]);
+      const viewTop = parent.getBoundingClientRect().top + parent.clientTop;
+      if (last && last.getBoundingClientRect().bottom < viewTop + parent.clientHeight &&
+          ref.current.getBoundingClientRect().bottom > viewTop) {
+        rangePrependSyncCountRef.current += 1;
+        setHeightVersion(value => value + 1);
+      }
+    }
     if (!gestureRowAnchor.current?.awaitingScroll) {
       pendingResizeDeltasRef.current.clear();
     }
@@ -1235,7 +1270,8 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
     }
     scheduleViewportUpdate();
   }, [transitionPhase, measure, scheduleViewportUpdate]);
-  return <div ref={ref} style={{ display: "flex", flexDirection: "column", gap, position: "relative",
+  return <div ref={ref} data-transcript-at-end={range.end === items.length || undefined}
+    style={{ display: "flex", flexDirection: "column", gap, position: "relative",
     minWidth: 0, maxWidth: "100%",
     "--transcript-row-gap": `${gap}px`, "--transcript-pixel-step": `${pixelStep}px`,
     paddingTop: Math.round(range.paddingTop), paddingBottom: Math.round(range.paddingBottom), overflowAnchor: "none" } as React.CSSProperties}>
@@ -1250,7 +1286,8 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
       // The preceding turn may be outside the mounted window.
       const rowIndex = range.start + index;
       const consecutiveUser = item.role === "user" && items[rowIndex - 1]?.role === "user";
-      return <MeasuredListRow key={item.id} id={item.id} consecutiveUser={consecutiveUser} measureElement={measureElement} rowElements={rowElements}>
+      const fromHistory = prevEnd > 0 && (rowIndex < prevStart || rowIndex >= prevEnd) && beforeIds[rowIndex] === item.id;
+      return <MeasuredListRow key={item.id} id={item.id} consecutiveUser={consecutiveUser} fromHistory={fromHistory} measureElement={measureElement} rowElements={rowElements}>
         {renderRow(item, rowIndex, allowTransition)}
       </MeasuredListRow>;
     })}

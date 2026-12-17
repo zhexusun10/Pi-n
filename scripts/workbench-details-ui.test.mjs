@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { expect } from "@playwright/test";
 import { fixtureSummaries, fixtureFileChanges, fixtureExecutionPage } from "./fixtures/current-api.mjs";
 import { connectOrLaunchBrowser } from "./fixtures/ui-browser.mjs";
 import test, { before, after } from "node:test";
@@ -325,7 +326,7 @@ test("follow-up send and completion keep the bottom session-details bar free of 
       ch.port1.onmessage = () => {
         const summary = document.querySelector(".workspace-details-summary");
         const working = document.querySelector(".workspace-details > .working-indicator");
-        const inner = working?.querySelector(".working-indicator-inner");
+        const inner = working?.querySelector(".working-indicator-inner")?.getBoundingClientRect();
         const followUp = document.querySelector(".serial-turns-container > .planner-follow-up");
         const output = document.querySelector('[data-execution-id="exec-2"] .execution-transcript-content');
         if (summary) {
@@ -334,7 +335,7 @@ test("follow-up send and completion keep the bottom session-details bar free of 
             top: summaryTop,
             followTop: followUp?.getBoundingClientRect().top ?? null,
             replyVisible: Boolean(output?.querySelector(".chat-message-assistant") && Number(getComputedStyle(output).opacity) > 0),
-            innerGap: inner ? summaryTop - inner.getBoundingClientRect().bottom : null,
+            innerGap: inner ? summaryTop - (inner.top + inner.height / 2) : null,
           });
         }
       };
@@ -381,19 +382,52 @@ test("follow-up send and completion keep the bottom session-details bar free of 
     const measureGaps = () => page.locator(".workspace-details-summary").evaluate(summary => {
       const bar = summary.getBoundingClientRect();
       const reply = document.querySelector('[data-execution-id="exec-2"]');
-      const content = reply.querySelector(".markdown-content").getBoundingClientRect();
       const tools = reply.querySelector(".reply-actions").getBoundingClientRect();
+      const previous = document.querySelector('[data-execution-id="exec-1"]');
+      const user = document.querySelector(".chat-message-row.user.planner-follow-up");
+      const toolSpacing = row => {
+        const bubble = row.querySelector(".chat-bubble-user");
+        const content = bubble ?? row.querySelector(".markdown-content p:last-child");
+        const style = getComputedStyle(content);
+        // The user bubble has a visible bottom stroke. For plain reply text,
+        // exclude the lower half-leading rather than measuring to the line box.
+        const leading = bubble ? 0 : (parseFloat(style.lineHeight) - parseFloat(style.fontSize)) / 2;
+        const bottom = content.getBoundingClientRect().bottom - leading;
+        const [time, copy, other] = [...row.querySelectorAll(".chat-bubble-tools :is(time, svg)")].map(el => el.getBoundingClientRect());
+        return [time.top - bottom, copy.top - bottom, other.top - bottom, copy.left - time.right, other.left - copy.right];
+      };
       const composer = document.querySelector(".pane-bottom-chat .prompt-box-container").getBoundingClientRect();
       return { above: bar.top - reply.getBoundingClientRect().bottom, below: composer.top - bar.bottom,
-        textGap: bar.top - content.bottom, fits: tools.top >= content.bottom - 0.5 && tools.bottom <= bar.top + 0.5 };
+        previousGaps: toolSpacing(previous), userGaps: toolSpacing(user), textGaps: toolSpacing(reply), footerGap: bar.top - tools.bottom };
     });
     const gaps = await measureGaps();
     const actions = page.locator('[data-execution-id="exec-2"] .reply-actions');
+    const time = actions.locator("time");
+    const copy = actions.locator(".chat-message-copy-btn");
+    const branch = actions.getByRole("button", { name: "分支" });
+    const text = page.locator('[data-execution-id="exec-2"] .markdown-content');
+    const [content, stamp, first, second] = await Promise.all([text, time, copy, branch].map(el => el.boundingBox()));
+    assert.ok(Math.abs(stamp.x - content.x) < 1 && stamp.x < first.x && first.x < second.x,
+      "keep the timestamp, Copy and Branch left-aligned in their original order");
+    assert.ok(first.height >= 24 && second.height >= 24);
+    const timeColor = await time.evaluate(el => getComputedStyle(el).color);
+    for (const button of [copy, branch]) {
+      assert.equal(await button.locator("svg").evaluate(el => getComputedStyle(el).color), timeColor);
+    }
+    const controls = [time, copy, branch];
+    for (const control of controls) await expect(control).toHaveCSS("opacity", "0");
     await actions.hover();
-    assert.equal(await actions.locator("time").getAttribute("datetime"), new Date(current.executions[1].completedAt).toISOString());
+    for (const control of controls) await expect(control).toHaveCSS("opacity", "1");
+    await copy.hover();
+    assert.equal(await time.getAttribute("datetime"), new Date(current.executions[1].completedAt).toISOString());
     assert.deepEqual(await measureGaps(), gaps, "hovering the reply footer must not move the session bar");
-    assert.ok(gaps.fits && Math.abs(gaps.textGap - 20) <= 1,
-      `reply tools must fit inside the text-to-footer gap: ${JSON.stringify(gaps)}`);
+    await text.hover();
+    for (const control of controls) await expect(control).toHaveCSS("opacity", "0");
+    for (const spacing of [gaps.previousGaps, gaps.userGaps]) {
+      assert.ok(gaps.textGaps.every((gap, i) => Math.abs(gap - spacing[i]) <= 1),
+        `tool spacing should match from the bubble stroke and the reply text: ${JSON.stringify(gaps)}`);
+    }
+    assert.ok(Math.abs(gaps.footerGap - 1) < 1, "reply tools end 1px above session details");
     assert.ok(Math.abs(gaps.above - 14) <= 1 && Math.abs(gaps.below - 16) <= 1,
       `finished reply should leave 14px above and 16px below session details: ${JSON.stringify(gaps)}`);
     const replyFrames = samples.filter(frame => frame.followTop !== null);
@@ -406,9 +440,10 @@ test("follow-up send and completion keep the bottom session-details bar free of 
       `bottom session-details bar drifted by ${maxDrift.toFixed(3)}px during follow-up send/completion: ${JSON.stringify(samples.filter(s => Math.abs(s.top - baselineTop) >= 0.1))}`);
     const innerGapSamples = samples.filter(sample => sample.innerGap !== null);
     assert.ok(innerGapSamples.length > 0, "working indicator inner row should be sampled during follow-up");
-    const maxInnerGapDrift = Math.max(...innerGapSamples.map(sample => Math.abs(sample.innerGap - 8)));
+    const replyCenterGap = baselineTop - (stamp.y + stamp.height / 2);
+    const maxInnerGapDrift = Math.max(...innerGapSamples.map(sample => Math.abs(sample.innerGap - replyCenterGap)));
     assert.ok(maxInnerGapDrift < 0.5,
-      `working indicator text drifted vertically relative to footer by ${maxInnerGapDrift.toFixed(3)}px: ${JSON.stringify(innerGapSamples.filter(s => Math.abs(s.innerGap - 8) >= 0.5))}`);
+      `Working and the reply timestamp should align above session details: ${JSON.stringify({ replyCenterGap, maxInnerGapDrift })}`);
 
     // Multi-line + image attachment follow-up must collapse the composer before
     // Working… reveals so the follow-up bubble and Working… never bounce up and down.
@@ -597,7 +632,9 @@ test("working indicator and footer controls follow the message stream bottom ins
     const menu = page.getByRole('menu', { name: 'FixedFooter' });
     const pull = menu.getByRole('menuitem', { name: 'Pull', exact: true });
     const refresh = menu.getByRole('menuitem', { name: '刷新Git状态', exact: true });
-    assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 36);
+    const cardHeight = () => card.evaluate(el => el.getBoundingClientRect().height);
+    const initialHeight = await cardHeight();
+    assert.equal(initialHeight, 35);
     assert.deepEqual(await card.evaluate(el => ['.proj-name-row strong', '.proj-branch-name', '.proj-branch-detail']
       .map(selector => getComputedStyle(el.querySelector(selector)).fontSize)), ['14px', '12px', '12px']);
     await card.click({ button: 'right' });
@@ -616,7 +653,7 @@ test("working indicator and footer controls follow the message stream bottom ins
     await pull.waitFor();
     assert.deepEqual(branchOperations, ['fetch', 'fetch']);
     assert.match(await chip.textContent(), /main\s*1↓/);
-    assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 36);
+    assert.equal(await cardHeight(), initialHeight, 'branch status must not resize the workspace card');
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached' });
     assert.ok(await card.evaluate(el => document.activeElement === el));
@@ -650,7 +687,7 @@ test("working indicator and footer controls follow the message stream bottom ins
       const working = document.querySelector(".workspace-details > .working-indicator");
       const summary = document.querySelector(".workspace-details-summary");
       const composer = document.querySelector(".pane-bottom-chat .prompt-box-container");
-      const lastContent = document.querySelector(".serial-execution-panel");
+      const lastContent = document.querySelector(".serial-execution-panel .markdown-content");
       return {
         insideScroll: Boolean(summary?.closest(".initial-query-scroll")),
         overflows: scroll.scrollHeight > scroll.clientHeight + 1,
@@ -658,7 +695,7 @@ test("working indicator and footer controls follow the message stream bottom ins
         streamRight: stream.getBoundingClientRect().right,
         detailsLeft: details.getBoundingClientRect().left,
         detailsRight: details.getBoundingClientRect().right,
-        workingTop: working.getBoundingClientRect().top,
+        workingTop: working.querySelector(".working-indicator-label").getBoundingClientRect().top,
         summaryBottom: summary.getBoundingClientRect().bottom,
         composerTop: composer.getBoundingClientRect().top,
         lastContentBottom: lastContent.getBoundingClientRect().bottom,
@@ -668,8 +705,8 @@ test("working indicator and footer controls follow the message stream bottom ins
     assert.equal(shortLayout.overflows, false, `short conversation must not gain spurious scroll overflow: ${JSON.stringify(shortLayout)}`);
     assert.ok(Math.abs(shortLayout.detailsLeft - shortLayout.streamLeft) <= 0.5 && Math.abs(shortLayout.detailsRight - shortLayout.streamRight) <= 0.5,
       `footer must keep exact horizontal alignment with .chat-messages-stream: ${JSON.stringify(shortLayout)}`);
-    assert.ok(shortLayout.workingTop - shortLayout.lastContentBottom >= 0 && shortLayout.workingTop - shortLayout.lastContentBottom <= 40,
-      `short conversation footer should follow directly below the last message: ${JSON.stringify(shortLayout)}`);
+    assert.ok(Math.abs(shortLayout.workingTop - shortLayout.lastContentBottom - 2) <= 1,
+      `the Working label should start below the reply in the space reserved for its tools: ${JSON.stringify(shortLayout)}`);
     assert.ok(shortLayout.composerTop - shortLayout.summaryBottom > 150,
       `short conversation footer must not pin to the bottom above the composer: ${JSON.stringify(shortLayout)}`);
 

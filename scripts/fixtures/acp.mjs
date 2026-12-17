@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { Readable, Writable } from 'node:stream';
+import { client, ndJsonStream } from '@agentclientprotocol/sdk/unstable';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const launcher = fileURLToPath(new URL('../../engine/entrypoint.mjs', import.meta.url));
+
+export async function connect(f, version = 2) {
+  const path = join(f.agent, 'acp.json');
+  if (!existsSync(path)) writeFileSync(path, JSON.stringify({ enabled: true }));
+  const child = spawn(process.execPath, [launcher, 'acp'], { env: f.env, cwd: f.home });
+  const exit = once(child, 'close');
+  let diagnostics = '';
+  child.stderr.on('data', bytes => { diagnostics += bytes; });
+  const updates = [], approvals = [];
+  const connection = client().onNotification('session/update', ({ params }) => {
+    updates.push({ sessionId: params.sessionId, ...params.update });
+  })
+    .onRequest('session/request_permission', async ({ params }) => {
+      approvals.push(params);
+      if (f.permission) {
+        f.permission.resolve();
+        await f.decision.promise;
+      }
+      const choice = params.options.find(option => option.kind === (f.allow ? 'allow_once' : 'reject_once'));
+      return { outcome: { outcome: 'selected', optionId: choice.optionId } };
+    }).connect(ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
+  const call = (method, params) => connection.agent.request(method, params);
+  const hello = await call('initialize', { protocolVersion: version, clientCapabilities: {} });
+  assert.equal(hello.protocolVersion, 1);
+  assert.equal(hello.agentInfo.name, 'pi-n');
+  assert.ok(hello.agentCapabilities.loadSession);
+  return { call, updates, approvals, diagnostics: () => diagnostics,
+    cancel: sessionId => connection.agent.notify('session/cancel', { sessionId }),
+    async close() {
+      child.stdin.end();
+      const [code] = await exit;
+      assert.equal(code, 0, diagnostics);
+    },
+  };
+}
+
+export const ask = (api, sessionId, text) => api.call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
+export const reply = api => api.updates.filter(u => u.sessionUpdate === 'agent_message_chunk').map(u => u.content.text).join('');
+
+// Replace only the inference endpoint. Both acceptance paths run the shipped
+// launcher, Pi provider adapter, extension stack, tools and JSONL persistence.
+export async function fixture() {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'pi-n-acp-')));
+  const project = join(home, 'project 空格');
+  const agent = join(home, '.pi-n', 'pi-agent');
+  mkdirSync(project);
+  mkdirSync(agent, { recursive: true });
+  const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home,
+    PI_CODING_AGENT_DIR: agent, PI_N_ISOLATED_PI_MODELS: '1', PI_OFFLINE: '1', DO_NOT_TRACK: '1',
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, '.gitconfig') };
+  for (const key of ['SystemRoot', 'WINDIR', 'PATHEXT', 'ComSpec', 'LANG']) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  const requests = [];
+  const waiting = Promise.withResolvers();
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const bytes of req) chunks.push(bytes);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    requests.push(body);
+    const { model, messages } = body;
+    const user = JSON.stringify(messages.findLast(message => message.role === 'user')?.content);
+    const result = messages.at(-1);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    function emit(delta, finish_reason = null) {
+      res.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model,
+        choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
+    }
+    emit({ role: 'assistant' });
+    if (user.includes('hold-open')) {
+      emit({ content: 'started' });
+      waiting.resolve();
+      return;
+    }
+    const planner = body.tools?.some(tool => tool.function.name === 'edit_graph');
+    const planning = planner && user.includes('compile-proof');
+    const reviewing = planner && user.includes('All nodes are completed');
+    const node = !planner && user.includes('NODE_ACTION');
+    const writing = user.includes('write-proof');
+    const mcp = user.includes('mcp-proof');
+    if (planning && result.role !== 'tool') {
+      const nodes = [{ id: 'proof', task: user.includes('hold-node') ? 'NODE_ACTION hold-open' : 'NODE_ACTION' }];
+      // Providers can start a tool block before streaming visible text. The
+      // original content index must survive redaction until message_end.
+      emit({ tool_calls: [{ id: `graph-${requests.length}`, index: 0, type: 'function',
+        function: { name: 'edit_graph', arguments: JSON.stringify({ nodes }) } }] });
+      emit({ content: 'Planner:starting' });
+      emit({}, 'tool_calls');
+    } else if (node && result.role !== 'tool') {
+      emit({ content: 'private node stream' });
+      emit({ tool_calls: [{ id: `node-${requests.length}`, index: 0, type: 'function',
+        function: { name: 'write', arguments: JSON.stringify({ path: 'compiled.txt', content: 'Executed by Runtime\n' }) } }] });
+      emit({}, 'tool_calls');
+    } else if (planner || node) {
+      emit({ content: node ? 'private node result' : 'Planner:' });
+      emit({ content: reviewing ? 'reviewed' : planning ? 'planned' : 'continued' });
+      emit({}, 'stop');
+    } else if ((writing || mcp) && result.role !== 'tool') {
+      const path = user.includes('write-proof-prefixed') ? '@proof.txt' : 'proof.txt';
+      const tool = mcp ? { name: 'mcp__t3_code__orchestrator_capabilities', arguments: '{}' }
+        : { name: 'write', arguments: JSON.stringify({ path, content: 'Piⁿ ACP ✓\n' }) };
+      emit({ tool_calls: [{ id: `call-${requests.length}`, index: 0, type: 'function', function: tool }] });
+      emit({}, 'tool_calls');
+    } else {
+      const reply = writing ? (/denied/i.test(JSON.stringify(result.content)) ? 'rejected' : 'written')
+        : mcp ? (JSON.stringify(result.content).includes('inheritedProviderInstanceId') ? 'connected' : 'missing')
+        : user.includes('remember-proof') ? (JSON.stringify(messages).includes('Piⁿ:written') ? 'remembered' : 'lost')
+        : 'hello';
+      emit({ content: 'Piⁿ:' });
+      emit({ content: reply });
+      emit({}, 'stop');
+    }
+    res.end('data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+  writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { fixture: {
+    baseUrl, api: 'openai-completions', apiKey: 'not-a-live-key', models: [
+      { id: 'small', name: 'Fixture Small' }, { id: 'vision/test', name: 'Fixture Vision', input: ['text', 'image'], reasoning: true },
+      { id: 'hidden' },
+    ],
+  } } }));
+  writeFileSync(join(agent, 'model-visibility.json'), JSON.stringify({ hiddenModels: ['fixture/hidden'] }));
+  return { home, env, project, agent, requests, waiting: waiting.promise, close() {
+    server.closeAllConnections();
+    server.close();
+    rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+  } };
+}

@@ -305,6 +305,10 @@ npm run dev
 - **Desktop dev (Tauri v2):** `npm run desktop:dev`
 - **Build installers:** `npm run desktop:build` *(supports `--target macos-arm64`, `macos-x64`, or `windows-x64` on the matching OS)*.
 
+### Use Piⁿ in T3 Code (ACP)
+
+**Optional and off by default. Piⁿ does not require T3 Code.** In **Settings → Integrations**, enable ACP access and click **Add to T3 Code**. This adds only the local provider, never installs or starts T3, and keeps existing providers and threads. For manual setup, desktop and release builds include a single `pi-n-acp` executable with no arguments. Choose **Direct** (default) or **Compile** in the Piⁿ mode selector. Compile streams only Planner replies, including review. Once the client authorizes the turn, Piⁿ automatically approves valid graphs and runs them through publication. Neither mode needs an open workbench. [Headless setup, permissions and verification →](docs/t3-code.md)
+
 ### Your First 60 Seconds
 
 1. **Bind & sign in** — Choose a project folder under **Workspace → +**. In **Settings**, sign in to your model provider (OAuth browser/device flow, API key, or `npm run pi`) and choose your default `provider/model`.

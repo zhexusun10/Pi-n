@@ -11,6 +11,33 @@ import { overlayRuntimeOptions } from './model-config-overlay.mjs';
 import { promptCachePolicy } from './model-visibility.mjs';
 
 export { ModelRuntime };
+export { resolveToCwd } from '../pi/packages/coding-agent/src/core/tools/path-utils.ts';
+
+// Metadata only. A client's session/new or model-picker probe must not bind an
+// AgentSession, run extension factories, start MCP servers, or refresh models.
+export async function acpDiscovery(cwd: string, trusted: boolean, globalDir: string) {
+  const [{ SettingsManager }, { findInitialModel }, { loadSkills }, { loadPromptTemplates }, { join }, runtime] = await Promise.all([
+    import('../pi/packages/coding-agent/src/core/settings-manager.ts'),
+    import('../pi/packages/coding-agent/src/core/model-resolver.ts'),
+    import('../pi/packages/coding-agent/src/core/skills.ts'),
+    import('../pi/packages/coding-agent/src/core/prompt-templates.ts'),
+    import('node:path'),
+    createPiNModelRuntime({ allowModelNetwork: false, signal: AbortSignal.timeout(15000) }),
+  ]);
+  const agentDir = resolveAgentDir();
+  const settings = SettingsManager.create(cwd, agentDir, { projectTrusted: trusted });
+  const modelThinkingLevels = settings.getAllModelThinkingLevels();
+  const initial = await findInitialModel({
+    modelRuntime: runtime, scopedModels: [], isContinuing: false, modelThinkingLevels,
+    defaultProvider: settings.getDefaultProvider(), defaultModelId: settings.getDefaultModel(),
+    defaultThinkingLevel: settings.getDefaultThinkingLevel(),
+  });
+  const paths = { agentDir, cwd, includeDefaults: false };
+  const dirs = [agentDir, ...(trusted ? [join(cwd, '.pi')] : [])];
+  const { skills } = loadSkills({ ...paths, skillPaths: [...new Set([...dirs, globalDir])].map(dir => join(dir, 'skills')) });
+  const { templates } = loadPromptTemplates({ ...paths, promptPaths: dirs.map(dir => join(dir, 'prompts')) });
+  return { models: runtime.getAvailableSnapshot(), initial, modelThinkingLevels, skills, templates };
+}
 
 // This is the protocol vocabulary, not a list of levels every model supports.
 const thinkingLevels: ModelThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];

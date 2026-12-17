@@ -210,6 +210,7 @@ h3 {
 .app-shell {
   /* Match the normal Windows 11 window corner (DWMWCP_ROUND). */
   --window-radius: 8px;
+  --sidebar-divider-width: 0.8px;
   flex: 1;
   min-height: 0;
   display: grid;
@@ -240,7 +241,7 @@ h3 {
     border-radius: var(--window-radius) 0 0 var(--window-radius);
     box-sizing: border-box;
     width: var(--window-radius);
-    border: 1px solid var(--border-default);
+    border: var(--sidebar-divider-width) solid var(--border-default);
     border-right: 0;
     box-shadow: 0 0 5px rgb(var(--shadow-rgb) / 0.03);
     clip-path: inset(0 0 0 -8px);
@@ -256,7 +257,7 @@ h3 {
   }
 
   .app-shell > .sidebar:not(.is-collapsed) ~ .main {
-    box-shadow: 0 0 0 1px var(--border-default), 0 0 5px rgb(var(--shadow-rgb) / 0.03);
+    box-shadow: 0 0 0 var(--sidebar-divider-width) var(--border-default), 0 0 5px rgb(var(--shadow-rgb) / 0.03);
   }
 }
 

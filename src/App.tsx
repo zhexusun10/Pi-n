@@ -13,7 +13,7 @@ import { landingDraftKey } from "./services/landingDraft";
 import { applyAccentColor, useAccentColor, useCustomAccentHex, useCustomAccentSecondaryHex, useCustomLandingBackground, useLandingBackground } from "./services/displayPreferences";
 import { DesktopTitlebar, useDesktopTitlebar } from "./components/layout/DesktopTitlebar";
 import { UpdateBanner } from "./components/UpdateBanner";
-import { ConversationBranches } from "./components/ReplyActions";
+import { ConversationBranches } from "./components/ConversationBranches";
 import { SessionLandingView } from "./components/views/LandingView";
 import { FloatingPathsBackground } from "./components/ui/floating-paths";
 import { TerminalDockBoundary } from "./components/terminal/TerminalDockBoundary";

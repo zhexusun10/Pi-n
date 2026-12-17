@@ -106,6 +106,10 @@ static PLANNING_PREWARM_SELECTION: prewarm::Selection = prewarm::Selection::new(
 #[cfg(not(feature = "fixture"))]
 static COMPILE_PREWARM_ENABLED: Mutex<bool> = Mutex::new(true);
 
+// Only an isolated ACP process can opt out of trusting Node project resources.
+// Graph approval and Pi's --approve (project configuration) are independent.
+pub(crate) static TRUST_NODE_PROJECT: AtomicBool = AtomicBool::new(true);
+
 #[cfg(not(feature = "fixture"))]
 pub(crate) fn set_compile_prewarm_enabled(enabled: bool) {
     if !enabled {
@@ -1159,7 +1163,11 @@ fn run_pi_with_timeout(
         command.arg("--print");
     }
     if request.role == PiRole::NodeAgent {
-        command.arg("--approve");
+        command.arg(if TRUST_NODE_PROJECT.load(Ordering::Relaxed) {
+            "--approve"
+        } else {
+            "--no-approve"
+        });
     } else if request.role == PiRole::Planner {
         command.arg("--no-approve");
     } else {

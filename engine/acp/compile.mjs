@@ -1,0 +1,87 @@
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { root } from '../../scripts/pi-baseline.mjs';
+import { resolveAgentDir } from '../agent-dir.mjs';
+import { SessionManager } from '../pi-compat.ts';
+import { cleanEnvironment } from './pi-rpc.mjs';
+
+function executable() {
+  const name = process.platform === 'win32' ? 'pi-n.exe' : 'pi-n';
+  // Never run a command from the client's cwd or PATH, and never install or
+  // build anything on the client's behalf. Both distributions ship at root.
+  for (const dir of [root, join(root, 'backend/target/debug'), join(root, 'backend/target/release')]) {
+    const path = join(dir, name);
+    if (existsSync(path)) return path;
+  }
+  throw new Error('Piⁿ Compile requires the native runtime. Build it with cargo build --manifest-path backend/Cargo.toml --bin pi-n.');
+}
+
+// This JSONL is a display projection only. Runtime owns Planner context, graph
+// history, and all worker sessions in its own per-conversation store.
+function transcript(session, { message, images }) {
+  const { plannerDirectory, plannerFile, cwd, id } = session.options;
+  mkdirSync(plannerDirectory, { recursive: true, mode: 0o700 });
+  const history = plannerFile ? SessionManager.open(plannerFile, plannerDirectory)
+    : SessionManager.create(cwd, plannerDirectory, { id });
+  history.appendModelChange(session.model.provider, session.model.id);
+  history.appendThinkingLevelChange(session.thinking);
+  history.appendMessage({ role: 'user', content: [{ type: 'text', text: message }, ...images], timestamp: Date.now() });
+  session.options.plannerFile = history.getSessionFile();
+  return history;
+}
+
+export async function runCompile(session, input, turn, trustProject) {
+  const { id, cwd, model, thinking } = session;
+  if (!/^[a-z0-9_-]{1,128}$/i.test(id)) throw new Error('Invalid Piⁿ Compile session id');
+  const binary = executable();
+  const data = join(resolveAgentDir(), 'acp-compile', id);
+  if (session.options.plannerFile && !existsSync(join(data, 'events.sqlite'))) {
+    throw new Error('Missing Piⁿ Compile history; start a new thread instead of replaying a graph.');
+  }
+  mkdirSync(data, { recursive: true, mode: 0o700 });
+  const env = cleanEnvironment();
+  for (const name of Object.keys(env)) {
+    if (/^(?:(PLANNER|NODE_AGENT|MERGER)_(MODEL|THINKING)|PLANNER_SYSTEM_PROMPT)$/i.test(name)) delete env[name];
+  }
+  const child = spawn(binary, ['--acp-compile'], { cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'],
+    env: { ...env, PWD: root, PI_N_INSTALLATION_ROOT: root, PI_N_TRUSTED_NODE: process.execPath, PI_N_DATA_DIR: data } });
+  let failure, history, complete = false, deadline;
+  const closed = new Promise(resolve => child.once('close', resolve));
+  child.once('error', error => { failure = error; });
+  child.stdin.on('error', error => { failure ??= error; });
+  const cancel = () => {
+    if (deadline) return;
+    child.stdin.end(); // Rust stops this Run, including any active review and nodes.
+    deadline = setTimeout(() => child.kill('SIGKILL'), 12000);
+  };
+  const signal = turn.cancellation.signal;
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const config = { repository: cwd, model: `${model.provider}/${model.id}`, thinkingLevel: thinking };
+    child.stdin.write(`${JSON.stringify({ goal: input.message, images: input.images, config, trustProject })}\n`);
+    for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
+      if (signal.aborted) continue;
+      const event = JSON.parse(line);
+      if (event.type === 'error') throw new Error(event.error);
+      if (event.type === 'started') history = transcript(session, input);
+      if (event.type === 'complete') complete = true;
+      if (!history || !['message_start', 'message_update', 'message_end'].includes(event.type)) continue;
+      if (event.type === 'message_end') {
+        // Redacted tool slots only exist to preserve live delta indices.
+        const content = event.message.content.filter(Boolean);
+        if (content.length) history.appendMessage({ ...event.message, content });
+      }
+      for (const update of turn.updates(cwd, event)) await session.update(update);
+    }
+    const code = await closed;
+    if (failure) throw failure;
+    if (code !== 0 || !complete || !history) throw new Error('Piⁿ Compile runtime exited before completion. Check the native runtime version.');
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    if (!complete) cancel();
+    await closed;
+    clearTimeout(deadline);
+  }
+}

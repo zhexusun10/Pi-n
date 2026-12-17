@@ -1183,8 +1183,11 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                 publication.completed_at = Some(event.timestamp);
                 publication.error = None;
             }
-            // A handoff delivers files, never claims unfinished nodes completed.
-            state.phase = if state.batch_handoff.take().is_some() {
+            // Publication owns its phase and cannot be paused in place. A Run
+            // Stop during write-back must still hold the next dispatch/review.
+            let handoff = state.batch_handoff.take().is_some();
+            state.paused = handoff && state.stop_requested;
+            state.phase = if handoff {
                 if !state.pending_feedback.is_empty()
                     || state.nodes.values().any(|node| {
                         node.status != "completed"
@@ -1195,12 +1198,11 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                 {
                     state.publication = None;
                 }
-                "running"
+                if state.paused { "paused" } else { "running" }
             } else {
                 "completed"
             }
             .into();
-            state.paused = false;
         }
         EventKind::PublicationFailed { error } => {
             if let Some(publication) = &mut state.publication {

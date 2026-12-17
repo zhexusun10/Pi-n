@@ -336,7 +336,7 @@
 }
 
 .runs-list {
-  --run-card-height: 36px;
+  --run-card-height: 35px;
   --run-card-gap: var(--sidebar-card-gap);
   display: flex;
   flex-direction: column;
@@ -712,7 +712,7 @@
   color: var(--text-secondary);
   display: flex;
   align-items: center;
-  padding: 8px 10px;
+  padding: 8px var(--sidebar-heading-inset);
   user-select: none;
   white-space: normal;
   word-break: break-word;

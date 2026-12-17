@@ -131,12 +131,14 @@ impl Runtime {
         if current.task != old_task {
             return Err("Node task changed; reload and try again".into());
         }
-        if self
-            .state
-            .executions
-            .iter()
-            .any(|execution| execution.node == node)
-        {
+        // A review draft may have superseded every attempt of the previous
+        // task. The proposed replacement has not started and owns no session.
+        if self.state.executions.iter().any(|execution| {
+            execution.node == node
+                && (self.state.approved
+                    || execution.status == "running"
+                    || !self.state.superseded_execution_ids.contains(&execution.id))
+        }) {
             return Err("Node has already started; reload before editing its task".into());
         }
         let task = task.trim();
@@ -493,6 +495,15 @@ impl Runtime {
     /// Apply a planner revision without discarding unrelated work. The caller
     /// must wait for any affected in-flight execution before replacing the graph.
     pub fn revise_graph(&mut self, graph: Graph, planning: PlanningSummary) -> Result<(), String> {
+        self.commit_graph_revision(graph, planning, None)
+    }
+
+    pub(crate) fn commit_graph_revision(
+        &mut self,
+        graph: Graph,
+        planning: PlanningSummary,
+        review_auto_approve: Option<bool>,
+    ) -> Result<(), String> {
         self.require_current_file_contract()?;
         if self.result_writer_active() {
             return Err("Wait for the published result to finish before revising the graph".into());
@@ -520,16 +531,26 @@ impl Runtime {
         if self.revision_writers_active(&delta.affected) {
             return Err("Wait for affected running nodes or mergers before revising the graph".into());
         }
+        // Commit the review's approval gate with its graph. If persisting the
+        // gate fails, the driver must never see new work under the old approval.
+        let review = review_auto_approve.map(|auto_approve| EventKind::PlannerReviewFinished {
+            planning: planning.clone(),
+            approval_required: !auto_approve && graph.nodes.iter().any(|node| {
+                delta.affected.contains(&node.id)
+                    || self.state.nodes.get(&node.id).is_none_or(|state| state.status != "completed")
+            }),
+        });
         // Retained private batches keep their prepared inputs. New batches
         // capture current source at dispatch, including Planner writes.
-        let graph = (graph != self.state.graph).then_some(graph);
-        self.emit(EventKind::GraphRevised {
-            graph,
+        let mut events = vec![EventKind::GraphRevised {
+            graph: (graph != self.state.graph).then_some(graph),
             planning_id: planning.planning_id.clone(),
             planning,
             invalidated: delta.into_invalidated().into_iter().collect(),
             source_head: None,
-        })?;
+        }];
+        events.extend(review);
+        self.emit_outputs(events)?;
         if self.state.approved && !self.active() {
             let _ = self.retire_idle_workspace_slots();
         }

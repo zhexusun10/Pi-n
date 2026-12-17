@@ -31,13 +31,13 @@ export function runHasWriter(snapshot?: WorkSnapshot | null) {
   return plannerRunning(snapshot) || runHasActiveExecutions(snapshot);
 }
 
-// Editing and preview protection are stricter than sidebar activity. A dirty
-// node blocks replacing its topology but does not mean a worker is running.
+// An approved dirty node is queued for dispatch. In an unapproved review
+// draft it is only a proposed rerun and must not lock the graph editor.
 export function graphWorkState(snapshot: Snapshot) {
   const publishing = snapshot.activityFacts?.publishing ?? (snapshot.phase === "publishing" || snapshot.phase === "merging");
   const publicationFailed = snapshot.phase === "publication_failed";
   const active = publishing || publicationFailed || runHasActiveExecutions(snapshot) ||
-    Object.values(snapshot.nodes).some(node => node.status === "dirty");
+    (snapshot.approved && Object.values(snapshot.nodes).some(node => node.status === "dirty"));
   const backendPlanning = snapshot.phase === "planning" || plannerRunning(snapshot);
   return { active, publishing, publicationFailed, backendPlanning };
 }

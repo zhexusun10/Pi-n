@@ -139,8 +139,6 @@ for (const [mode, pinned] of [["serial", false], ["graph", false], ["serial", tr
           if (inner) window.audit.frames.push({
             top: inner.getBoundingClientRect().top,
             bar: document.querySelector(".workspace-details-summary").getBoundingClientRect().top,
-            height: inner.parentElement.getBoundingClientRect().height,
-            opacity: Number(getComputedStyle(inner).opacity),
           });
           window.audit.sampleFrame = requestAnimationFrame(sample);
         };
@@ -156,7 +154,7 @@ for (const [mode, pinned] of [["serial", false], ["graph", false], ["serial", tr
       // The output endpoint can finish before the snapshot stops the execution.
       await page.evaluate(bytes => window.audit.startExecution(bytes), reply.length);
       await page.getByText("Follow-up reply", { exact: true }).waitFor();
-      const replyTop = await working.evaluate(el => el.getBoundingClientRect().top);
+      const { y: replyTop, height: workingHeight } = await working.boundingBox();
       const barTop = () => page.locator(".workspace-details-summary").evaluate(el => el.getBoundingClientRect().top);
       const before = await barTop();
       await page.evaluate(() => { window.audit.frames = []; window.audit.finish(); });
@@ -164,15 +162,11 @@ for (const [mode, pinned] of [["serial", false], ["graph", false], ["serial", tr
       const exit = await page.evaluate(() => { cancelAnimationFrame(window.audit.sampleFrame); return window.audit.frames; });
       const after = await barTop();
       assert.ok(exit.every(frame => Math.abs(frame.top - replyTop) <= 1), `Working slid back up on completion: ${JSON.stringify(exit)}`);
-      const intermediate = exit.filter(frame => frame.height > 0 && frame.height < 30 && frame.opacity > 0 && frame.opacity < 1);
-      assert.ok(new Set(intermediate.map(frame => frame.height)).size >= 2, `status row snapped shut: ${JSON.stringify(exit)}`);
       const tops = [before, ...exit.map(frame => frame.bar), after];
-      if (pinned) {
-        assert.ok(tops.every(top => Math.abs(top - before) <= 1), `pinned footer moved: ${tops}`);
-      } else {
-        assert.ok(Math.abs(before - after - 30) <= 1, `expected the footer to reclaim the status row: ${tops}`);
-        assert.ok(tops.every((top, i) => !i || top <= tops[i - 1] + 0.5), `footer reversed on exit: ${tops}`);
-      }
+      assert.ok(tops.every(top => Math.abs(top - before) <= 1), `swapping Working for the reply tools moved the footer: ${tops}`);
+      const time = await page.locator('[data-execution-id="current"] .reply-actions time').boundingBox();
+      assert.ok(Math.abs(time.y + time.height / 2 - (replyTop + workingHeight / 2)) <= 1,
+        `the reply tools should take Working’s place: ${JSON.stringify({ replyTop, time })}`);
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });

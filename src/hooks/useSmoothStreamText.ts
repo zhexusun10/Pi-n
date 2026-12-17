@@ -269,6 +269,16 @@ export function useSmoothStreamText(
     if (!isStreaming && displayedText === targetText) liveRevealRef.current = false;
   }, [isStreaming, displayedText, targetText]);
 
+  // Render the first phrase with the new reply. Waiting for the first rAF
+  // lets a pinned conversation scroll once for an empty bubble and again for
+  // its first line. Use the normal tick so pacing and emoji lookahead survive.
+  useLayoutEffect(() => {
+    if (!revealInitial || thinking || !targetText || enqueuedRef.current || !enabled || reduceMotion) return;
+    appendStreamDelta(queueRef.current, 0, targetText);
+    enqueuedRef.current = targetText;
+    tick(performance.now());
+  }, [revealInitial, thinking, targetText, enabled, reduceMotion, tick]);
+
   // 生产者：目标文本增长时把增量字符入队。
   useEffect(() => {
     const target = targetText;

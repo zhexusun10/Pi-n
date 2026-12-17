@@ -21,7 +21,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bundledExtensionNames, verifyBundledExtensions } from './bundled-extensions.mjs';
+import { acpPackages, bundledExtensionNames, verifyBundledExtensions } from './bundled-extensions.mjs';
 import { toolchainEnv } from './cargo.mjs';
 import { findCargoExecutable, root } from './ensure-deps.mjs';
 import {
@@ -693,6 +693,8 @@ function buildBackendRelease(target, env) {
     'backend/Cargo.toml',
     '--bin',
     'pi-n',
+    '--bin',
+    'pi-n-acp',
   ];
   if (!hostTargetMatches(target)) {
     args.push('--target', target.rustTriple);
@@ -720,8 +722,9 @@ export async function stageDesktopResources({
     throw new Error('Frontend build output dist/index.html is missing.');
   }
 
+  const acpName = target.platform === 'win32' ? 'pi-n-acp.exe' : 'pi-n-acp';
   let backendBin = backendReleaseBinary(target, env, root);
-  if (!skipBuild || !existsSync(backendBin)) {
+  if (!skipBuild || !existsSync(backendBin) || !existsSync(join(dirname(backendBin), acpName))) {
     buildBackendRelease(target, env);
     backendBin = backendReleaseBinary(target, env, root);
   }
@@ -749,7 +752,7 @@ export async function stageDesktopResources({
 
     stageDesktopEngine(root, stagedRuntime);
 
-    for (const name of bundledExtensionNames) {
+    for (const name of [...bundledExtensionNames, ...acpPackages]) {
       const destExt = join(stagedRuntime, 'node_modules', name);
       mkdirSync(dirname(destExt), { recursive: true });
       cpSync(join(root, 'node_modules', name), destExt, portableCopyOptions);
@@ -773,9 +776,11 @@ export async function stageDesktopResources({
 
     // Stage frontend dist/ and backend executable inside the relocatable runtime root.
     cpSync(join(root, 'dist'), join(stagedRuntime, 'dist'), portableCopyOptions);
-    const stagedBackend = join(stagedRuntime, target.backendBinary);
-    cpSync(backendBin, stagedBackend);
-    if (target.platform !== 'win32') chmodSync(stagedBackend, 0o755);
+    for (const name of [target.backendBinary, acpName]) {
+      const binary = join(stagedRuntime, name);
+      cpSync(join(dirname(backendBin), name), binary);
+      if (target.platform !== 'win32') chmodSync(binary, 0o755);
+    }
 
     // Dereference any remaining symlinks so Tauri's WalkDir resource bundler
     // copies every file intact on macOS and Windows.
@@ -811,6 +816,13 @@ export async function stageDesktopResources({
     if (hostTargetMatches(target)) {
       console.log('[desktop:stage] Verifying staged runtime with bundled Node...');
       verifyStagedRuntimeWithNode(nodePath, stagedRuntime, env);
+      const launcher = join(stagedRuntime, acpName);
+      const probe = JSON.parse(execFileSync(launcher, ['--t3-config'], {
+        cwd: stagingTemp, encoding: 'utf8', timeout: 15000, env: { ...env, NODE_OPTIONS: '', NODE_PATH: '', PATH: '' },
+      })).providerInstances['pi-n'].config;
+      if (resolve(probe.commandPath) !== realpathSync(launcher) || probe.commandArgs.length !== 0) {
+        throw new Error('Staged ACP launcher did not resolve its own installation');
+      }
     }
 
     const runtimeStats = measureDirectory(stagedRuntime);

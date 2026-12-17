@@ -44,7 +44,9 @@ pub(super) fn prepare(lifecycle: &Lifecycle, input: Admitted) -> ApiResult<Turn>
     }
     let record = serde_json::json!({
         "formatVersion": 1,
-        "requiresPlanningStarted": input.kind == TurnKind::New,
+        // A copied review draft is provisional until PlannerReviewStarted.
+        // Recovery must not expose a rejected start as a foreground revision.
+        "requiresPlanningStarted": matches!(input.kind, TurnKind::New | TurnKind::Review),
         "goal": request.goal,
         "literalSlash": request.literal_slash,
         "config": request.config,

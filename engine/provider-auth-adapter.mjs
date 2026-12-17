@@ -12,7 +12,7 @@ function getDisabledProvidersPath() {
   return join(resolveAgentDir(), "disabled-providers.json");
 }
 
-function loadDisabledProviders() {
+export function loadDisabledProviders() {
   try {
     const raw = readFileSync(getDisabledProvidersPath(), "utf8").replace(/^\uFEFF/, "");
     const arr = JSON.parse(raw);

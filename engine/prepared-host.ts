@@ -39,7 +39,7 @@ const switches = new Set([
 ]);
 // Unlike readline, this consumes exactly one line, even when the next RPC
 // command shares the same pipe chunk. Leave all later bytes for Pi's RPC reader.
-function controlLine(): Promise<string | null> {
+export function controlLine(): Promise<string | null> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let length = 0;

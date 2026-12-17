@@ -124,21 +124,13 @@ fn apply(
         };
         runtime.set_route_with_images(request.mode, images)?;
     } else if runtime.state.approved {
-        runtime.revise_graph(graph, summary.clone())?;
+        runtime.commit_graph_revision(
+            graph,
+            summary.clone(),
+            (input.kind == TurnKind::Review).then_some(auto_approve),
+        )?;
     } else {
         runtime.update_draft_graph(graph, id, summary.clone())?;
     }
-    lifecycle::approve_committed(runtime, request.mode, auto_approve)?;
-    if input.kind == TurnKind::Review {
-        let pending = runtime
-            .state
-            .nodes
-            .values()
-            .any(|node| node.status != "completed");
-        runtime.emit(EventKind::PlannerReviewFinished {
-            planning: summary.clone(),
-            approval_required: pending && !auto_approve,
-        })?;
-    }
-    Ok(())
+    lifecycle::approve_committed(runtime, request.mode, auto_approve)
 }

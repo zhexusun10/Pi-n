@@ -17,7 +17,7 @@ for (const approved of [false, true]) {
       graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {} };
     const info = { path: "/a", name: "Alpha", branch: "main", head: "", clean: true };
     const gate = deferred();
-    let requested = false, polls = 0;
+    let requested = false, polls = 0, saved;
     const errors = [];
     const context = await ui.browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
     await context.addInitScript(() => {
@@ -49,10 +49,16 @@ for (const approved of [false, true]) {
         case "list_skills": result = { skills: [] }; break;
         case "provider_auth": result = catalog; break;
         case "pi_extensions": result = { globalDirectory: "mock", extensions: [] }; break;
+        case "save_graph":
+          saved = body;
+          draft.graph = body.graph;
+          result = draft;
+          break;
         case "plan_goal_stream":
           assert.equal(body.revisionRunId, draft.runId);
           requested = true;
           await gate.promise;
+          if (!approved) draft.nodes.task.status = "dirty";
           await route.fulfill({ contentType: "text/event-stream", body:
             `event: complete\ndata: ${JSON.stringify({ snapshot: draft })}\n\n` });
           return;
@@ -90,8 +96,24 @@ for (const approved of [false, true]) {
       // Even an old awaiting_approval poll cannot bring the buttons back mid-turn.
       if (!approved) { await waitFor(() => polls > 0); await page.waitForTimeout(100); await checkPlanning(); }
       gate.resolve();
-      if (!approved) await bottom.getByRole("button", { name: "Approve", exact: true }).waitFor();
-      else await page.locator(".workbench.historical-settled").waitFor();
+      if (!approved) {
+        // A review can invalidate a completed task. It is waiting for approval,
+        // not running, and adjusting the draft must stay in the same Run.
+        await bottom.getByRole("button", { name: "Approve", exact: true }).click();
+        await page.getByRole("button", { name: "Adjust plan" }).click();
+        const editor = page.getByRole("textbox", { name: "Graph JSON" });
+        await editor.fill((await editor.inputValue()).replace("Draft task", "Adjusted task"));
+        const save = page.getByRole("button", { name: "Validate and apply" });
+        assert.equal(await save.isEnabled(), true);
+        await save.click();
+        await waitFor(() => !!saved);
+        assert.equal(saved.runId, draft.runId);
+        assert.equal(saved.graph.nodes[0].task, "Adjusted task");
+        await page.locator('[data-node-id="task"]').click();
+        await page.locator(".node-task-content").getByText("Adjusted task", { exact: true }).waitFor();
+        assert.equal(await page.locator(".workspace-details .working-indicator").count(), 0,
+          "proposed rework is not executing before approval");
+      } else await page.locator(".workbench.historical-settled").waitFor();
       assert.deepEqual(errors, []);
     } finally { gate.resolve(); await context.close(); }
   });

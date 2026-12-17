@@ -306,6 +306,10 @@ npm run dev
 - **桌面端开发模式（Tauri v2）：** `npm run desktop:dev`
 - **构建桌面端安装包：** `npm run desktop:build` *（支持在对应系统指定 `--target macos-arm64`、`macos-x64` 或 `windows-x64`）*。
 
+### 在 T3 Code 中使用 Piⁿ（ACP）
+
+**可选，默认关闭，不需要安装 T3 Code。** 在 **设置 → 集成** 开启「启用 ACP 接入」，点击「添加到 T3 Code」即可。只添加本机 Provider，不安装或启动 T3，也不覆盖已有配置。安装包还提供独立的 `pi-n-acp` 启动器，手动接入只填一个可执行文件路径，参数留空。默认使用 **Direct**。切换到 **Compile** 后只显示 Planner 的流式对话与复查；客户端授权本轮执行后，Piⁿ 自动批准通过校验的任务图，调度节点并发布结果。两种模式都不需要保持工作台打开。[命令行启用、权限和验收 →](docs/t3-code.md)
+
 ### 60 秒开启第一个任务
 
 1. **绑定项目与服务商** — 在侧栏 **Workspace → +** 选择项目目录，在 **Settings** 完成服务商认证（OAuth 浏览器/设备码登录、API Key 或 `npm run pi`）并选择默认 `provider/model`。

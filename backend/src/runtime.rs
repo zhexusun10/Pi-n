@@ -295,6 +295,8 @@ pub struct Runtime {
     /// Only the active foreground Planner owns this gate. Never persist an
     /// admission permit or hold it while workers execute or publish files.
     pub(crate) planner_batch_gate: std::sync::Weak<std::sync::RwLock<()>>,
+    /// Optional live subscriber for the driver's post-task Planner turns.
+    pub(crate) review_output: Option<fn(&str)>,
     // Changes whenever the in-memory snapshot changes. The epoch prevents a
     // client from reusing a version after a backend restart.
     epoch: Uuid,
@@ -383,6 +385,7 @@ impl Runtime {
             deferred_sidecar: None,
             disk_permits: BTreeMap::new(),
             planner_batch_gate: Default::default(),
+            review_output: None,
             root: app.root.clone(),
             app,
         };

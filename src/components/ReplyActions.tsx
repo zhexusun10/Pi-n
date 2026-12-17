@@ -3,17 +3,12 @@ import { Check, Copy, Split } from "lucide-react";
 import { t } from "../i18n";
 import { copyTextToClipboard } from "../services/externalLink";
 import { visibleAssistantText } from "../services/streamingMarkdown";
-import type { GraphEvent, ReplyCheckpoint, TranscriptItem } from "../types";
+import type { TranscriptItem } from "../types";
+import { ConversationBranches } from "./ConversationBranches";
 import { MessageTime } from "./MessageTime";
 
 /** Fallback for older execution logs and plain-text final responses. */
 export const ExecutionEnd = createContext<number | null>(null);
-
-export const ConversationBranches = createContext<{
-  runId: string;
-  inherited?: GraphEvent;
-  branch: (runId: string, checkpoint: ReplyCheckpoint) => void;
-} | null>(null);
 
 export function BranchDivider() {
   return <div className="conversation-branch-divider" role="separator">

@@ -19,6 +19,7 @@ import {
   Info,
   KeyRound,
   Puzzle,
+  Plug,
   Power,
   ArrowUpCircle,
   HardDrive,
@@ -34,6 +35,7 @@ import { providerAuth, type ProviderCatalog } from "../../services/providerAuth"
 import { ProviderSettings } from "../ProviderSettings";
 import { RoleModelSettings } from "../RoleModelSettings";
 import { HarnessSettings } from "../HarnessSettings";
+import { AcpIntegrationSettings } from "../AcpSettings";
 import { ExtensionSettings } from "../ExtensionSettings";
 import { AutostartSettings } from "../AutostartSettings";
 import { UpdateSettings } from "../UpdateSettings";
@@ -93,6 +95,7 @@ type SettingsSectionId =
   | "execution-planning-settings-title"
   | "ui-settings-title"
   | "autostart-settings-title"
+  | "integrations-settings-title"
   | "update-settings-title"
   | "storage-settings-title";
 
@@ -622,6 +625,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     { id: "execution-planning-settings-title", label: "Compile", icon: <GitBranch size={14} aria-hidden="true" />, group: "workspace" },
     { id: "ui-settings-title", label: "UI", icon: <Wallpaper size={14} aria-hidden="true" />, group: "system" },
     { id: "autostart-settings-title", label: t("桌面"), icon: <Power size={14} aria-hidden="true" />, group: "system" },
+    { id: "integrations-settings-title", label: t("集成"), icon: <Plug size={14} aria-hidden="true" />, group: "system" },
     { id: "update-settings-title", label: t("更新"), icon: <ArrowUpCircle size={14} aria-hidden="true" />, group: "system" },
     { id: "storage-settings-title", label: t("存储"), icon: <HardDrive size={14} aria-hidden="true" />, group: "system" },
   ];
@@ -1494,6 +1498,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
               {languageError && <p role="alert" className="settings-language-error">{languageError}</p>}
               <AutostartSettings disabled={saving} active={isOpen} />
             </section>
+
+            <AcpIntegrationSettings disabled={saving} />
 
             <UpdateSettings disabled={saving} focusUpdate={focusUpdate} />
 

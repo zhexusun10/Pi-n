@@ -1,0 +1,266 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { RequestError } from '@agentclientprotocol/sdk/unstable';
+import { discover, key } from './catalog.mjs';
+import { PiRpc } from './pi-rpc.mjs';
+import { promptContent, replay, toolCall, Turn } from './content.mjs';
+import { claimWorker, enabledSettings } from './runtime.mjs';
+
+const invalid = message => RequestError.invalidParams(undefined, message);
+const modes = [
+  { id: 'direct', name: 'Direct', description: 'One Pi agent with client tool permissions.' },
+  { id: 'compile', name: 'Compile', description: 'Chat with Planner. Piⁿ automatically approves and executes compiled graphs.' },
+];
+const permissions = [
+  { optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
+  { optionId: 'deny', name: 'Reject', kind: 'reject_once' },
+];
+
+export class Session {
+  skills = new Set();
+
+  constructor(options, client) {
+    this.options = options;
+    this.id = options.id;
+    this.cwd = options.cwd;
+    this.mode = options.mode;
+    this.client = client;
+  }
+
+  update(update) {
+    return this.client.notify('session/update', { sessionId: this.id, update });
+  }
+
+  event(event) {
+    if (event.type === 'extension_ui_request') {
+      if (event.method === 'setStatus' && event.statusKey === 'pi-n:acp:policy') this.policyReady = event.statusText === 'ready';
+      if (event.method === 'setStatus' && event.statusKey === 'pi-n:acp:rss') this.workerRss = Number(event.statusText);
+      if (['confirm', 'select', 'input', 'editor'].includes(event.method)) void this.dialog(event, this.rpc);
+    }
+    if (!this.turn) return;
+    for (const update of this.turn.updates(this.cwd, event)) {
+      void this.update(update).catch(() => this.cancel());
+    }
+  }
+
+  async permission(call, signal) {
+    const { outcome } = await this.client.request('session/request_permission', {
+      sessionId: this.id, options: permissions, toolCall: call,
+    }, { cancellationSignal: signal, stopWaitingOnCancel: true });
+    return !signal.aborted && outcome.outcome === 'selected' && outcome.optionId === 'allow';
+  }
+
+  async dialog(event, rpc) {
+    let confirmed = false;
+    const signal = this.turn?.cancellation.signal;
+    // Only the private pre-execution confirmation is an ACP approval. Never
+    // auto-accept arbitrary extension dialogs or request credentials in chat.
+    if (event.title === 'pi-n:acp:permission' && signal && !signal.aborted) {
+      try {
+        const { toolCallId, toolName, input } = JSON.parse(event.message);
+        confirmed = await this.permission(toolCall(this.cwd, toolCallId, toolName, input), signal);
+      } catch { /* Refusal, cancellation and transport failure all block the call. */ }
+    } else if (this.turn && event.title !== 'pi-n:tool-file-evidence:v1') {
+      await this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text',
+        text: 'This command requires an interactive Pi dialog. Use Piⁿ to configure it.' } }).catch(() => {});
+    }
+    rpc.send({ type: 'extension_ui_response', id: event.id, ...(confirmed ? { confirmed } : { cancelled: true }) });
+  }
+
+  async publishCommands(commands) {
+    this.skills.clear();
+    const availableCommands = commands.map(({ name, description, source }) => {
+      if (source === 'skill' && name.startsWith('skill:')) {
+        this.skills.add(name.slice(6));
+        name = `$${name.slice(6)}`;
+      }
+      return { name, description: description || name };
+    });
+    await this.update({ sessionUpdate: 'available_commands_update', availableCommands });
+  }
+
+  // Opening a picker or replaying a thread is metadata work, not a turn.
+  async open(manager, load) {
+    const trusted = this.options.trusted || enabledSettings().trustProject;
+    const { models, availableModels, commands, initial, thinking } = await discover(this.cwd, trusted);
+    this.models = models;
+    this.modelOptions = availableModels.map(({ modelId, name }) => ({ value: modelId, name }));
+    this.hasThinking = availableModels.some(model => model._meta.reasoningEfforts);
+    const context = manager?.buildSessionContext();
+    const saved = context?.model;
+    const model = saved && models.get(key({ provider: saved.provider, id: saved.modelId }));
+    this.select(model || initial, context?.thinkingLevel ?? initial.preferred ?? thinking);
+    if (load) {
+      const history = { entries: manager.getEntries(), leafId: manager.getLeafId() };
+      for (const update of replay(this.cwd, history)) await this.update(update);
+    }
+    this.directCommands = commands;
+    await this.publishCommands(this.mode === 'compile' ? [] : commands);
+    return { configOptions: this.config(), modes: { currentModeId: this.mode, availableModes: modes },
+      models: { currentModelId: this.model.modelId, availableModels } };
+  }
+
+  select(model, level) {
+    this.model = model;
+    this.thinking = model.levels.includes(level) ? level : model.fallback[level] ?? model.levels[0];
+  }
+
+  config() {
+    const options = [{ type: 'select', id: 'model', category: 'model', name: 'Model', currentValue: this.model.modelId,
+      options: this.modelOptions }];
+    if (this.hasThinking) options.push({ type: 'select', id: 'thinking', category: 'thought_level', name: 'Thinking',
+      currentValue: this.thinking, options: this.model.levels.map(value => ({ value, name: value })) });
+    options.push({ type: 'select', id: 'mode', category: 'mode', name: 'Piⁿ Mode', currentValue: this.mode,
+      options: modes.map(({ id: value, name, description }) => ({ value, name, description })) });
+    return options;
+  }
+
+  configure({ configId, value }) {
+    if (this.turn || !this.model) throw invalid('Cannot configure a busy session');
+    if (configId === 'model') {
+      const model = this.models.get(value);
+      if (!model) throw invalid('Unknown or disabled Piⁿ model');
+      if (model !== this.model) this.select(model, model.preferred ?? this.thinking);
+    } else if (configId === 'mode' && modes.some(mode => mode.id === value)) {
+      if (this.mode !== value) {
+        this.mode = value;
+        if (value === 'compile') void this.release();
+        void this.publishCommands(value === 'compile' ? [] : this.directCommands).catch(() => {});
+      }
+    } else if (configId === 'thinking' && this.model.levels.includes(value)) this.thinking = value;
+    else throw invalid('Unknown Piⁿ configuration option or value');
+    return { configOptions: this.config() };
+  }
+
+  async acquire(turn) {
+    await this.closing;
+    const settings = enabledSettings();
+    const trusted = this.options.trusted || settings.trustProject;
+    if (this.rpc && (this.rpc.error || this.trusted !== trusted || !this.lease.wake(settings.maxWorkers))) await this.release();
+    turn.cancellation.signal.throwIfAborted();
+    if (!this.rpc) {
+      if (this.options.file && !existsSync(this.options.file)) throw RequestError.sessionNotFound(this.id);
+      this.lease = claimWorker(settings.maxWorkers);
+      this.trusted = trusted;
+      this.policyReady = false;
+      const rpc = this.rpc = new PiRpc({ ...this.options, trusted },
+        event => { if (this.rpc === rpc) this.event(event); },
+        error => { if (this.rpc === rpc) this.turn?.settled.reject(error); });
+      const { commands } = await rpc.request('get_commands');
+      await this.publishCommands(commands);
+    }
+    const state = await this.rpc.request('get_state');
+    // Pi can keep running after a broken extension. Fail closed without the approval hook.
+    if (!this.policyReady || state.sessionId !== this.id) throw new Error('Piⁿ ACP worker identity or policy mismatch');
+    this.sessionFile = state.sessionFile;
+    if (key(state.model) !== this.model.modelId) {
+      await this.rpc.request('set_model', { provider: this.model.provider, modelId: this.model.id });
+    }
+    if (state.thinkingLevel !== this.thinking || key(state.model) !== this.model.modelId) {
+      await this.rpc.request('set_thinking_level', { level: this.thinking });
+    }
+    return this.rpc;
+  }
+
+  async usage() {
+    const { contextUsage, cost, tokens } = await this.rpc.request('get_session_stats');
+    if (contextUsage?.tokens != null) {
+      await this.update({ sessionUpdate: 'usage_update', used: contextUsage.tokens, size: contextUsage.contextWindow,
+        ...(cost > 0 ? { cost: { currency: 'USD', amount: cost } } : {}) });
+    }
+    return { totalTokens: tokens.total, inputTokens: tokens.input, outputTokens: tokens.output,
+      cachedReadTokens: tokens.cacheRead, cachedWriteTokens: tokens.cacheWrite };
+  }
+
+  async compile(input, turn) {
+    await this.closing;
+    const signal = turn.cancellation.signal;
+    signal.throwIfAborted();
+    enabledSettings();
+    // The client grants one turn, not individual node tools. Supervised can
+    // decline before Planner starts; graph approval itself belongs to Runtime.
+    const allowed = await this.permission({ toolCallId: randomUUID(), kind: 'execute', name: 'compile',
+      title: 'Run Piⁿ Compile: Planner and all graph nodes may run commands and change files',
+      rawInput: { cwd: this.cwd, autoApprove: true } }, signal);
+    if (!allowed) return { stopReason: 'cancelled' };
+    const { runCompile } = await import('./compile.mjs');
+    signal.throwIfAborted();
+    const settings = enabledSettings();
+    this.lease = claimWorker(settings.maxWorkers);
+    this.compileTask = runCompile(this, input, turn, this.options.trusted || settings.trustProject);
+    try {
+      await this.compileTask;
+      return { stopReason: signal.aborted ? 'cancelled' : turn.last?.stopReason === 'length' ? 'max_tokens' : 'end_turn' };
+    } finally { this.compileTask = undefined; }
+  }
+
+  async prompt(prompt, signal) {
+    if (this.turn || !this.model) throw invalid('Piⁿ session is not ready or is already running');
+    const input = promptContent(prompt, this.skills);
+    if (input.images.length && !this.model.input?.includes('image')) throw invalid('Select a vision model for images');
+    const turn = this.turn = new Turn();
+    // A child can exit during startup, before the prompt receipt exists.
+    turn.settled.promise.catch(() => {});
+    const cancel = () => this.cancel();
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      if (this.mode === 'compile') return await this.compile(input, turn);
+      const rpc = await this.acquire(turn);
+      turn.cancellation.signal.throwIfAborted();
+      // A package skill may only have appeared after binding extensions.
+      if (/^\/?\$/.test(input.message)) input.message = promptContent(prompt, this.skills).message;
+      // RPC acknowledges preflight, NOT completion. Wait through tools, retries and /goal.
+      const receipt = rpc.request('prompt', input).then(({ disposition }) => {
+        if (disposition === 'handled') turn.settled.resolve(false);
+        else if (turn.cancellation.signal.aborted) rpc.send({ type: 'abort' });
+      });
+      const [, aborted] = await Promise.all([receipt, turn.settled.promise]);
+      if (aborted || turn.cancellation.signal.aborted || turn.last?.stopReason === 'aborted') return { stopReason: 'cancelled' };
+      if (turn.last?.stopReason === 'error') throw new Error(turn.last.errorMessage || 'Piⁿ provider error');
+      return { stopReason: turn.last?.stopReason === 'length' ? 'max_tokens' : 'end_turn', usage: await this.usage() };
+    } catch (error) {
+      if (turn.cancellation.signal.aborted) return { stopReason: 'cancelled' };
+      if (error instanceof RequestError) throw error;
+      throw RequestError.internalError(undefined, error.message);
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      if (this.sessionFile && existsSync(this.sessionFile)) this.options.file = this.sessionFile;
+      this.turn = undefined;
+      this.idleSince = Date.now();
+      let settings;
+      try { settings = enabledSettings(); } catch { /* Disabled mid-turn. */ }
+      if (this.rpc && !this.rpc.error && this.policyReady && settings?.idleMinutes && !this.closed) {
+        const lease = this.lease;
+        lease.park(() => { if (this.lease === lease && !this.turn) void this.release(); });
+      } else await this.release();
+    }
+  }
+
+  cancel() {
+    if (!this.turn || this.turn.cancellation.signal.aborted) return;
+    this.turn.cancellation.abort();
+    this.rpc?.send({ type: 'abort' });
+  }
+
+  releaseIfIdle(settings) {
+    if (!this.turn && this.rpc && (!settings || !this.lease.held(settings.maxWorkers) ||
+        this.trusted !== (this.options.trusted || settings.trustProject) ||
+        Date.now() - this.idleSince >= settings.idleMinutes * 60000)) void this.release();
+  }
+
+  release() {
+    const { rpc, lease } = this;
+    if (!lease) return this.closing;
+    this.lease = this.rpc = undefined;
+    this.workerRss = 0;
+    return this.closing = (rpc?.close() ?? this.compileTask?.catch(() => {}) ?? Promise.resolve()).finally(() => lease.release());
+  }
+
+  close() {
+    this.closed = true;
+    this.cancel();
+    // RPC unsubscribe on EOF can suppress the final agent_settled frame.
+    this.turn?.settled.resolve(true);
+    return this.release();
+  }
+}

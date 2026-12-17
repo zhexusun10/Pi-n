@@ -381,7 +381,7 @@ test("browser mode keeps relative /api URLs, SSE path, localStorage settings, an
     assert.equal(await page.locator(".app-shell.is-tauri-macos").count(), 0);
     assert.equal(await page.locator(".app-shell.is-tauri-windows").count(), 0);
     assert.equal(await page.locator(".desktop-titlebar").count(), 0);
-    assert.deepEqual(await sectionGaps(page), [30, 13, 13]);
+    assert.deepEqual(await sectionGaps(page), [30, 13, 8]);
     assert.equal(
       await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--desktop-titlebar-inset").trim()),
       "0px",
@@ -893,7 +893,7 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     await titlebar.waitFor({ state: "visible" });
     await mac.page.locator(".desktop-titlebar-drag-region.macos-titlebar-drag-region[data-tauri-drag-region]").waitFor({ state: "visible" });
     assert.equal(await mac.page.locator(".desktop-window-controls").count(), 0);
-    assert.deepEqual(await sectionGaps(mac.page), [46, 13, 13]);
+    assert.deepEqual(await sectionGaps(mac.page), [46, 13, 8]);
 
     const macLayout = await mac.page.evaluate(() => {
       const bar = document.querySelector(".desktop-titlebar");
@@ -980,7 +980,7 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     // Entering macOS fullscreen collapses the titlebar and resets the inset to 0px.
     await mac.page.evaluate(() => window.__TEST_WINDOW__.setFullscreen(true));
     await titlebar.waitFor({ state: "hidden" });
-    assert.deepEqual(await sectionGaps(mac.page), [30, 20, 20]);
+    assert.deepEqual(await sectionGaps(mac.page), [30, 20, 8]);
     const fullscreenLayout = await mac.page.evaluate(() => {
       const sidebar = document.querySelector(".sidebar");
       const grid = document.querySelector(".landing-page-grid");
@@ -1078,7 +1078,7 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     await win.page.locator(".app-shell.is-tauri-windows").waitFor({ state: "visible" });
     const winTitlebar = win.page.locator(".desktop-titlebar.is-windows");
     await winTitlebar.waitFor({ state: "visible" });
-    assert.deepEqual(await sectionGaps(win.page), [30, 13, 13]);
+    assert.deepEqual(await sectionGaps(win.page), [30, 13, 8]);
     await win.page.locator(".desktop-titlebar-drag-region[data-tauri-drag-region]").waitFor({ state: "visible" });
     assert.equal(await win.page.locator(".app-shell.is-tauri-macos").count(), 0);
     assert.equal(await win.page.locator(".sidebar-resizer").getAttribute("aria-keyshortcuts"), null);

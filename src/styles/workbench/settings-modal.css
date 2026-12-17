@@ -1480,6 +1480,37 @@
   overflow: hidden;
 }
 
+.acp-settings .settings-card-title > button { margin-left: auto; }
+.acp-settings .acp-note,
+.acp-settings .acp-usage { margin-top: 10px; }
+.acp-usage { font-variant-numeric: tabular-nums; }
+.acp-setup { flex-wrap: wrap; }
+.acp-setup > span { flex: 1 1 200px; }
+.acp-setup button { flex: none; }
+.acp-details { margin-top: 12px; font-size: 12.5px; }
+.acp-details summary { cursor: pointer; color: var(--text-secondary); }
+.acp-details .secondary, .acp-configured { display: inline-flex; gap: 6px; align-items: center; }
+.acp-configured { color: var(--brand-default); font-size: 12.5px; font-weight: var(--font-weight-medium); }
+.acp-command {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  font-size: 12px;
+}
+.acp-command + .acp-command { border-top: var(--border-width) solid var(--border-subtle); }
+.acp-command > span { flex: 0 0 72px; color: var(--text-secondary); }
+.acp-command code { flex: 1; overflow-wrap: anywhere; min-width: 0; user-select: text; }
+.acp-command .icon-button { flex-shrink: 0; }
+.acp-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-inline-end: 6px;
+  vertical-align: middle;
+}
+
 .role-model-settings {
   display: flex;
   flex-direction: column;

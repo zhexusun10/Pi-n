@@ -56,7 +56,7 @@ if (process.env.PI_N_MODE === 'planner') {
   if (fs.existsSync('second.txt')) { say('Final reply'); process.exit(0); }
   fs.writeFileSync('review.txt', 'fresh source');
   const graph = JSON.parse(fs.readFileSync(process.env.PI_N_GRAPH_PATH));
-  graph.nodes.push({id:'second',task:'second'});
+  if (!graph.nodes.some(node => node.id === 'second')) graph.nodes.push({id:'second',task:'second'});
   if (fs.existsSync('parallel-review')) graph.nodes.push({id:'third',task:'second'}, {id:'fourth',task:'second'}, {id:'fifth',task:'second'});
   fs.writeFileSync(process.env.PI_N_GRAPH_PATH, JSON.stringify(graph));
   emit({type:'tool_execution_end',toolName:'edit_graph',isError:false});
@@ -131,14 +131,22 @@ fn after_review_graph_edits_preserve_results_until_inputs_change() {
         } else {
             rt.edit_draft_graph(next, config).unwrap();
         }
-        let replay = rt.store.load(&rt.state.run_id).unwrap();
+        // The old attempt was superseded, not started on the new directive.
+        rt.update_unstarted_node_task("first", "updated input", "adjusted input").unwrap();
+        let mut replay = rt.store.load(&rt.state.run_id).unwrap();
         assert!(!replay.approved);
         assert_eq!(replay.nodes["first"].status, "dirty");
         assert!(replay.superseded_execution_ids.contains(&first.execution.id));
+        assert_eq!(replay.graph.nodes[0].task, "adjusted input");
+        let mut preview = replay.graph.clone();
+        preview.nodes[0].task = "live draft".into();
+        replay.preview_graph = Some(preview);
+        assert_eq!(snapshot_metadata(&replay).unwrap()["graph"]["nodes"][0]["task"], "live draft");
         rt.approve().unwrap();
         let jobs = rt.jobs().unwrap();
         assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].task, "updated input");
+        assert_eq!(jobs[0].task, "adjusted input");
+        assert!(rt.update_unstarted_node_task("first", "adjusted input", "too late").is_err());
     }
 }
 
@@ -729,6 +737,82 @@ fn post_task_review_failure_preserves_published_graph_and_source_writes() {
         &reopened.state,
         Some(&completed.run_id)
     ));
+}
+
+#[test]
+fn post_task_review_approval_survives_repeated_continuation() {
+    let (_temp, repo, service) = setup(true, false);
+    let (run, config) = {
+        let runtime = service.runtime.lock().unwrap();
+        let run = runtime.state.run_id.clone();
+        let dir = runtime.root.join("planner-sessions").join(&run);
+        fs::create_dir_all(&dir).unwrap();
+        let header = serde_json::json!({
+            "type": "session", "version": 3, "piNFormat": 1, "piNRunId": run,
+            "id": run, "cwd": crate::session_branch::session_cwd(&repo).unwrap()
+        });
+        let user = serde_json::json!({"type":"message", "id":"original", "parentId":null,
+            "message":{"role":"user", "content":"Original user goal"}});
+        fs::write(dir.join(format!("original_{run}.jsonl")), format!("{header}\n{user}\n")).unwrap();
+        (run, runtime.state.effective_config().unwrap())
+    };
+    fs::write(repo.join("fail-review"), "fail").unwrap();
+    drive(service.clone());
+    wait_for_driver_exit(&service);
+    let retry = || {
+        let failed = service.runtime.lock().unwrap().state.planning.clone().unwrap();
+        assert_eq!(failed.status.as_deref(), Some("failed"));
+        plan_goal_internal_with_options(
+            failed.goal.unwrap(), config.clone(), Some("graph"), None, Some(run.clone()),
+            &service, false, Some(&failed.planning_id), |_| {}, |_| {}, |_| {},
+        )
+    };
+    let failed_id = retry().unwrap_err().1.unwrap().planning_id;
+    // A retained draft is copied before PlannerReviewStarted. Recovery must
+    // not turn a rejected start into an ordinary, already-approved revision.
+    let root = service.runtime.lock().unwrap().root.clone();
+    let db = rusqlite::Connection::open(root.join("events.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_start BEFORE INSERT ON events WHEN NEW.kind='planner_review_started'
+         BEGIN SELECT RAISE(ABORT, 'cannot start review'); END;"
+    ).unwrap();
+    assert!(retry().unwrap_err().1.is_none());
+    db.execute_batch("DROP TRIGGER fail_start").unwrap();
+    recover_plannings(&service).unwrap();
+    assert_eq!(service.runtime.lock().unwrap().state.planning_id.as_ref(), Some(&failed_id));
+    fs::remove_file(repo.join("fail-review")).unwrap();
+    fs::write(repo.join("release-review"), "go").unwrap();
+    let result = retry().unwrap();
+    wait_for_driver_exit(&service);
+    assert_eq!(result.phase, "awaiting_approval");
+    let runtime = service.runtime.lock().unwrap();
+    let replay = runtime.store.load(&run).unwrap();
+    assert!(!replay.approved);
+    assert_eq!(replay.nodes["first"].status, "completed");
+    assert_eq!(replay.nodes["second"].status, "waiting");
+    assert_eq!(replay.executions.len(), 1);
+    assert!(!repo.join("second.txt").exists());
+}
+
+#[test]
+fn post_task_review_approval_write_failure_cannot_dispatch_the_draft() {
+    let (_temp, repo, service) = setup(true, false);
+    let root = service.runtime.lock().unwrap().root.clone();
+    rusqlite::Connection::open(root.join("events.sqlite")).unwrap().execute_batch(
+        "CREATE TRIGGER fail_approval BEFORE INSERT ON events
+         WHEN NEW.kind='planner_review_finished' AND json_extract(NEW.payload, '$.approval_required')=1
+         BEGIN SELECT RAISE(ABORT, 'cannot save approval'); END;"
+    ).unwrap();
+    fs::write(repo.join("release-review"), "go").unwrap();
+    drive(service.clone());
+    wait_for_driver_exit(&service);
+    let runtime = service.runtime.lock().unwrap();
+    let replay = runtime.store.load(&runtime.state.run_id).unwrap();
+    assert_eq!(replay.graph.nodes.len(), 1);
+    assert_eq!(replay.executions.len(), 1);
+    assert_eq!(replay.phase, "completed");
+    assert_eq!(replay.planning.unwrap().status.as_deref(), Some("failed"));
+    assert!(!repo.join("second.txt").exists());
 }
 
 #[test]

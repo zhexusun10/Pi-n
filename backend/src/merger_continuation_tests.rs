@@ -742,9 +742,9 @@ fn stop_node_named_like_merger_never_stops_parallel_target_and_reserved_merger_s
     let (_temp, service, run, previous, _source) = setup("merger");
     // 1. Literal nodes named `merge:build` and `build` running in parallel:
     //    stopping `merge:build` must never stop `build`.
-    let (merge_like_id, build_id) = {
+    let (merge_like_id, build_id, spaces_id) = {
         let mut runtime = service.runtime.lock().unwrap();
-        for name in ["merge:build", "build"] {
+        for name in ["merge:build", "build", "  "] {
             runtime.state.graph.nodes.push(Node { id: name.into(), task: name.into() });
             runtime.state.nodes.insert(name.into(), NodeState::default());
         }
@@ -757,13 +757,26 @@ fn stop_node_named_like_merger_never_stops_parallel_target_and_reserved_merger_s
         };
         let merge_like = make("merge:build");
         let build = make("build");
-        for exec in [&merge_like, &build] {
+        let spaces = make("  ");
+        for exec in [&merge_like, &build, &spaces] {
             runtime.emit(EventKind::Started {
                 execution: exec.clone(), message_sequences: None, fresh_restart: true,
             }).unwrap();
         }
-        (merge_like.id, build.id)
+        (merge_like.id, build.id, spaces.id)
     };
+    // Even without an execution ID, a literal target must not become a Run Stop.
+    control(
+        "stop".into(), Some("  ".into()), None, Some(run.clone()), None, None, &service,
+    ).unwrap();
+    {
+        let runtime = service.runtime.lock().unwrap();
+        assert!(!runtime.state.stop_requested);
+        assert_eq!(runtime.state.execution_stop_requests, [spaces_id.clone()]);
+    }
+    crate::process_control::clear_owner_stop(&crate::process_control::execution_owner(
+        &run, "  ", &spaces_id,
+    ));
     control(
         "stop".into(), Some("merge:build".into()), None, Some(run.clone()),
         Some(merge_like_id.clone()), None, &service,

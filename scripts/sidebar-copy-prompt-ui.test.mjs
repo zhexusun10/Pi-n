@@ -774,7 +774,7 @@ test("sidebar titles truncate on one line while composer CJK prose wraps cleanly
   });
   try {
     const pitch = await page.locator(".runs-list .run-item").evaluateAll(([first, second]) => second.offsetTop - first.offsetTop);
-    assert.equal(pitch, 39, "36px conversation cards have a 3px gap");
+    assert.equal(pitch, 38, "35px conversation cards have a 3px gap");
     for (const title of [prose, url]) {
       const label = page.getByRole("button", { name: title, exact: true }).locator(".run-title-text");
       const layout = await label.evaluate(element => {
@@ -2526,7 +2526,7 @@ test("pinning the top running conversation keeps its title steady and remembers 
     });
     assert.ok(Math.max(...alignment.titles) - Math.min(...alignment.titles) < 1, JSON.stringify(alignment));
     for (const [left, right] of alignment.insets) {
-      assert.ok(Math.abs(left - 8) < 0.5 && Math.abs(right - left) < 0.01, JSON.stringify(alignment.insets));
+      assert.ok(Math.abs(left - 11) < 0.5 && Math.abs(right - left) < 0.01, JSON.stringify(alignment.insets));
     }
     assert.ok(Math.max(...alignment.icons) - Math.min(...alignment.icons) < 1, JSON.stringify(alignment));
     await first.click({ button: "right" });

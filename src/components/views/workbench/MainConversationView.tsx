@@ -12,7 +12,7 @@ import type { ViewScrollState } from "../../../services/conversationScroll";
 import type { PlannerStreamState } from "../../../services/plannerStream";
 import { PromptBox, type PromptBoxSubmitOptions } from "../../ui/chatgpt-prompt-input";
 import { MarkdownRenderer } from "../../MarkdownRenderer";
-import { ConversationBranches } from "../../ReplyActions";
+import { ConversationBranches } from "../../ConversationBranches";
 import { EditableUserBubble } from "../ChatBubbles";
 import type { CardsTransitionPhase } from "../../ActivitySummaryRow";
 import { ExecutionTimeTookText, formatSessionStartTime } from "../../ExecutionTimeTook";

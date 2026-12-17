@@ -314,7 +314,12 @@ function LatestScrollFixture() {
       { type: "tool_execution_start", toolCallId: "bottom-tool", toolName: "bash", args: { command: "echo bottom-card" } },
       { type: "tool_execution_end", toolCallId: "bottom-tool", toolName: "bash", result: { content: [{ type: "text", text: content }], details: { exitCode: 0 } } },
     ].map(event => JSON.stringify(event) + "\n").join("");
-    return Array.from({ length: 500 }, (_, index) => assistant(`Virtualized message ${index}`)).join("");
+    // Leave short replies in the middle so an upward fling can outrun the
+    // estimated window even after the first measured rows seed its heights.
+    return Array.from({ length: 500 }, (_, index) => {
+      const extra = layout === "mixed-ends" && (index < 40 || index >= 460) ? "\n\nMore detail.".repeat(2) : "";
+      return assistant(`Virtualized message ${index}${extra}`);
+    }).join("");
   });
   const [mounted, setMounted] = useState(true);
   const [appended, setAppended] = useState(false);

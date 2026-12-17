@@ -850,6 +850,7 @@ export async function loadPlannerFactory(path: string) {
     .import<import('../pi/packages/coding-agent/src/index.ts').ExtensionFactory>(path, { default: true });
 }
 
+export { SessionManager };
 export const PI_N_SESSION_FORMAT = 1;
 
 // Keep the current edits normalization, but never fold retired top-level edits

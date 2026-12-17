@@ -67,6 +67,9 @@ pub(super) fn admit(lifecycle: &Lifecycle, mut request: TurnRequest) -> ApiResul
     } else {
         None
     };
+    // A user-initiated continuation is still the same kind of turn. Set this
+    // only after validating the foreground request against the retained draft.
+    request.background_review = kind == TurnKind::Review;
     Ok(Admitted {
         request,
         kind,
@@ -111,9 +114,16 @@ fn bind_run(runtime: &Runtime, request: &mut TurnRequest) -> ApiResult<(TurnKind
             "Graph is no longer available for revision",
         ));
     }
-    if let Some(id) = &request.continue_planning_id {
-        validate_continuation(&runtime.state, request, id)?;
-    }
+    let review = if let Some(id) = &request.continue_planning_id {
+        // A failed review's draft has not been approved. Retrying it as an
+        // ordinary revision would dispatch its changes on the old approval.
+        matches!(
+            validate_continuation(&runtime.state, request, id)?,
+            EventKind::PlannerReviewFinished { .. }
+        )
+    } else {
+        request.background_review
+    };
     let config = &mut request.config;
     let initial = !runtime.state.events.iter().any(|event| {
         matches!(
@@ -134,7 +144,7 @@ fn bind_run(runtime: &Runtime, request: &mut TurnRequest) -> ApiResult<(TurnKind
     }
     let kind = if initial {
         TurnKind::InitialRetry
-    } else if request.background_review {
+    } else if review {
         TurnKind::Review
     } else {
         TurnKind::Revision
@@ -142,7 +152,11 @@ fn bind_run(runtime: &Runtime, request: &mut TurnRequest) -> ApiResult<(TurnKind
     Ok((kind, Some(runtime.state.graph.clone())))
 }
 
-fn validate_continuation(state: &Snapshot, request: &TurnRequest, id: &str) -> ApiResult<()> {
+fn validate_continuation<'a>(
+    state: &'a Snapshot,
+    request: &TurnRequest,
+    id: &str,
+) -> ApiResult<&'a EventKind> {
     let latest = state
         .planning
         .as_ref()
@@ -176,7 +190,7 @@ fn validate_continuation(state: &Snapshot, request: &TurnRequest, id: &str) -> A
             "The graph changed after this Planner turn; its draft can no longer be resumed safely",
         ));
     }
-    Ok(())
+    Ok(&state.events[failure].kind)
 }
 
 pub(super) fn changes_graph(event: &Event) -> bool {

@@ -21,6 +21,10 @@ use std::{
 
 use uuid::Uuid;
 
+#[cfg(not(feature = "fixture"))]
+mod acp_compile;
+#[cfg(not(feature = "fixture"))]
+pub use acp_compile::run_acp_compile;
 pub(crate) mod ambient_hooks;
 pub use ambient_hooks::check::{check_hook, check_hook_report};
 #[cfg(test)]

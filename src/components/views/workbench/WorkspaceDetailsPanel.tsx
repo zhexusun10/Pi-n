@@ -7,8 +7,6 @@ import { quantizeTransitionStep, scrollPixelStep } from "../../../services/pixel
 import { AnimatedDisclosure } from "../../AnimatedDisclosure";
 
 const WORKING_INDICATOR_HEIGHT = 24;
-const WORKING_INDICATOR_MARGIN_BOTTOM = 6;
-const WORKING_INDICATOR_TOTAL_HEIGHT = WORKING_INDICATOR_HEIGHT + WORKING_INDICATOR_MARGIN_BOTTOM;
 const WORKING_INDICATOR_DURATION_MS = 200;
 
 function easeOutCubic(t: number): number {
@@ -90,7 +88,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   const working = showWorking || holdingWorking;
   const prevWorkingRef = useRef(working);
   const workingProgressRef = useRef(working ? 1 : 0);
-  const workingTotalRef = useRef(working ? WORKING_INDICATOR_TOTAL_HEIGHT : 0);
+  const workingTotalRef = useRef(working ? WORKING_INDICATOR_HEIGHT : 0);
 
   const workingText = compacting ? "Compacting…" : (workingLabel ?? "Working…");
   const lastWorkingTextRef = useRef(workingText);
@@ -133,7 +131,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
 
     const element = workingRef.current;
     const targetProgress = working ? 1 : 0;
-    const targetTotal = working ? WORKING_INDICATOR_TOTAL_HEIGHT : 0;
+    const targetTotal = working ? WORKING_INDICATOR_HEIGHT : 0;
     if (reduceMotion || !element) {
       workingProgressRef.current = targetProgress;
       workingTotalRef.current = targetTotal;
@@ -159,7 +157,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
     const pinned = !working && scroll && isTranscriptPinned(scroll) && scroll.scrollHeight > scroll.clientHeight;
     element.style.justifyContent = working || pinned ? "" : "flex-start";
     const startProgress = growth > 0 && startTotal < WORKING_INDICATOR_HEIGHT ? 0 : workingProgressRef.current;
-    const distance = inPlaceReveal ? 1 - startProgress : Math.abs(targetTotal - startTotal) / WORKING_INDICATOR_TOTAL_HEIGHT;
+    const distance = inPlaceReveal ? 1 - startProgress : Math.abs(targetTotal - startTotal) / WORKING_INDICATOR_HEIGHT;
     const duration = Math.max(60, Math.round(WORKING_INDICATOR_DURATION_MS * distance));
     applyWorkingIndicatorFrame(element, workingInnerRef.current, startTotal, startProgress);
     notifyTranscriptContentGrowth(panelRef.current, { syncOnly: true });
@@ -198,7 +196,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   }, [working, reduceMotion, workingInPlace, scrollContainerRef]);
 
   return (
-    <div ref={panelRef} className={`workspace-details ${open ? "open" : ""}`}>
+    <div ref={panelRef} className={`workspace-details ${open ? "open" : ""}`} data-working={working || undefined}>
       {renderedWorking && (
         <div
           ref={workingRef}

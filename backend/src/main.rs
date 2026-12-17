@@ -13,6 +13,12 @@ fn main() {
         std::process::exit(status);
     }
 
+    #[cfg(not(feature = "fixture"))]
+    if std::env::args().nth(1).as_deref() == Some("--acp-compile") {
+        pi_n::server::run_acp_compile();
+        return;
+    }
+
     if std::env::args().nth(1).as_deref() == Some("--check-hook") {
         let report = pi_n::server::check_hook_report(&std::env::args().skip(2).collect::<Vec<_>>());
         println!("{report}");

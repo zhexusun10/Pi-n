@@ -1946,7 +1946,7 @@ impl Snapshot {
             || self
                 .nodes
                 .values()
-                .any(|node| matches!(node.status.as_str(), "running" | "dirty"))
+                .any(|node| node.status == "running" || (self.approved && node.status == "dirty"))
     }
 
     pub fn is_node_user_paused(&self, node: &str) -> bool {

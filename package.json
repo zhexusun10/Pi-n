@@ -1,6 +1,6 @@
 {
   "name": "pi-n",
-  "version": "2.7.2",
+  "version": "2.7.3",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -16,6 +16,11 @@
     "pi:build": "node scripts/pi-baseline.mjs build",
     "pi:adopt": "node scripts/adopt-pi.mjs",
     "pi": "node engine/entrypoint.mjs",
+    "acp": "node engine/entrypoint.mjs acp",
+    "t3:config": "node engine/entrypoint.mjs acp --t3-config",
+    "test:acp": "node --test scripts/acp.test.mjs",
+    "test:acp-compile": "node scripts/test.mjs acp-compile",
+    "test:t3": "node scripts/accept-t3.mjs",
     "test:native": "node scripts/test.mjs native",
     "test:native:scripts": "node scripts/test.mjs native:scripts",
     "test:filesystem": "node scripts/test.mjs filesystem",
@@ -64,6 +69,7 @@
     "api:check": "node scripts/cargo.mjs run --manifest-path backend/Cargo.toml --example export_api -- --check"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "2.15.0",
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@tauri-apps/api": "^2.12.5",
@@ -87,7 +93,8 @@
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "sanitize-html": "^2.18.1",
-    "tailwind-merge": "^3.7.0"
+    "tailwind-merge": "^3.7.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",

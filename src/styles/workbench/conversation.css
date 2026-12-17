@@ -50,6 +50,7 @@
 /* 虚拟列表负责屏幕外卸载；不要再叠加 content-visibility，避免快速滚动时出现延迟绘制闪烁。 */
 
 .chat-messages-stream {
+  --reply-footer-offset: -15px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -68,19 +69,18 @@
 }
 
 .chat-user-message-card-wrapper {
-  --bubble-tool-size: 26px;
+  --bubble-tool-height: 26px;
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 5px;
   max-width: 72%;
 }
 
 /* The 14px margin and 12px column gap (16px + 10px in a transcript) already
    fit the tools. Pending rows keep the toolbar in flow above delivery notices. */
 .chat-message-row.user:not(.queued-steer-message, .planner-steer-message) > .chat-user-message-card-wrapper {
-  margin-bottom: calc(-1 * var(--bubble-tool-size));
+  margin-bottom: calc(-1 * var(--bubble-tool-height));
 }
 
 .chat-bubble-body {
@@ -115,21 +115,30 @@
 }
 
 .chat-bubble-tools {
+  --tool-line-height: 16px;
+  --tool-top-gap: 3px;
+  /* Full-height targets include the gap; compact replies put it above the row. */
+  --tool-inset: var(--tool-top-gap);
   display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  align-items: flex-start;
+  gap: 2px;
   flex-shrink: 0;
-  height: var(--bubble-tool-size);
+  height: var(--bubble-tool-height);
   padding-right: 5px;
   color: var(--text-secondary);
   user-select: none;
 }
 
+/* Offset the controls from the bubble stroke without moving the hit area. */
+.chat-bubble-body:has(.chat-bubble-user) + .chat-bubble-tools {
+  --tool-inset: calc(var(--tool-top-gap) + 4.5px);
+}
+
 .chat-bubble-tools time {
-  margin-right: 5px;
+  margin: var(--tool-inset) 5px 0 0;
   color: var(--text-tertiary);
   font-size: 12px;
-  line-height: 18px;
+  line-height: var(--tool-line-height);
   font-variant-numeric: tabular-nums;
 }
 
@@ -137,9 +146,9 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin: 0 6px 0 4px;
+  margin: var(--tool-inset) 6px 0 4px;
   font-size: 12px;
-  line-height: 18px;
+  line-height: var(--tool-line-height);
   white-space: nowrap;
 }
 
@@ -158,9 +167,9 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
 }
 
 .chat-bubble-tools button {
-  width: var(--bubble-tool-size);
+  width: 24px;
   height: 100%;
-  padding: 0;
+  padding: var(--tool-inset) 0 calc(var(--bubble-tool-height) - var(--tool-line-height) - var(--tool-inset));
   border-radius: var(--radius-compact);
   flex-shrink: 0;
 }
@@ -464,23 +473,22 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
   position: relative;
 }
 
-/* Keep the toolbar in the gap below the text without changing the measured reply height. */
+/* Historical replies keep their hover tools in the existing gap. */
 .reply-actions {
-  --bubble-tool-size: 24px;
+  --bubble-tool-height: var(--tool-line-height);
+  --tool-inset: 0px;
   position: absolute;
   left: 0;
   width: calc(100% / 3);
   display: flex;
-  margin-top: 3px;
-  height: 16px;
-  gap: 2px;
+  margin-top: var(--tool-top-gap);
   padding: 0;
   font-size: 12px;
   line-height: 1.4;
 }
 
 .reply-actions time {
-  line-height: 16px;
+  color: inherit;
   white-space: nowrap;
 }
 
@@ -499,6 +507,25 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
     opacity: 0;
     pointer-events: none;
   }
+}
+
+/* The live label and the completed reply tools share a 24px row. Keep the
+   normal column gap after cards, summaries and user messages. */
+.serial-execution-panel:has(
+  .execution-transcript-content:last-child [data-transcript-at-end] > [data-transcript-id]:last-child
+  .chat-bubble-assistant > :only-child .markdown-content
+) + .workspace-details[data-working] {
+  margin-top: var(--reply-footer-offset);
+}
+
+/* Only the reply directly above session details gets its own row. The last
+   mounted item may just be the edge of the virtual window during scrollback. */
+.serial-execution-panel:has(+ .workspace-details) .execution-transcript-content:last-child
+  [data-transcript-at-end] > [data-transcript-id]:last-child .reply-actions:last-child {
+  --bubble-tool-height: 24px;
+  --tool-inset: var(--tool-top-gap);
+  position: static;
+  margin: 0 0 var(--reply-footer-offset);
 }
 
 .conversation-branch-divider {

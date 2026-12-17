@@ -1,0 +1,138 @@
+import { randomUUID } from 'node:crypto';
+import { RequestError } from '@agentclientprotocol/sdk/unstable';
+import { resolveToCwd } from '../pi-provider-compat.ts';
+
+const text = value => ({ type: 'text', text: value });
+const image = ({ data, mimeType }) => ({ type: 'image', data, mimeType });
+
+export function promptContent(blocks, skills) {
+  const parts = [], images = [];
+  for (const block of blocks) {
+    const resource = block.resource;
+    if (block.type === 'text') parts.push(block.text);
+    else if (block.type === 'image') images.push(image(block));
+    else if (block.type === 'resource_link') parts.push(block.uri);
+    else if (block.type === 'resource' && 'text' in resource) parts.push(`${resource.uri}\n${resource.text}`);
+    else if (block.type === 'resource' && resource.mimeType?.startsWith('image/')) {
+      images.push(image({ data: resource.blob, mimeType: resource.mimeType }));
+    } else throw RequestError.invalidParams(undefined, 'Unsupported ACP attachment');
+  }
+  const message = parts.join('\n').replace(/^\/?\$([^\s]+)(?=\s|$)/, (match, name) =>
+    skills.has(name) ? `/skill:${name}` : match);
+  if (!message.trim() && !images.length) throw RequestError.invalidParams(undefined, 'Empty prompt');
+  return { message, images };
+}
+
+const kinds = new Map([['read', 'read'], ['edit', 'edit'], ['write', 'edit'], ['bash', 'execute'],
+  ['web_search', 'search'], ['tool_search', 'search'], ['web_fetch', 'fetch']]);
+
+export function toolCall(cwd, toolCallId, name, args) {
+  const kind = kinds.get(name) ?? 'other';
+  // Use Pi's own @file, ~, file:// and Windows path rules for both live and
+  // replayed locations. Invalid arguments still need a failed tool card.
+  let file;
+  if (typeof args?.path === 'string') {
+    try { file = resolveToCwd(args.path, cwd); } catch { /* Pi reports the path error. */ }
+  }
+  const detail = args?.command ?? args?.path ?? args?.query;
+  const title = typeof detail === 'string' ? `${name}: ${detail.slice(0, 256)}` : name;
+  return { toolCallId, name, title, kind, rawInput: args,
+    ...(file ? { locations: [{ path: file }] } : {}) };
+}
+
+function toolResult(toolCallId, result, status, call) {
+  const content = [];
+  for (const block of result?.content ?? []) {
+    if (block.type === 'text') content.push({ type: 'content', content: text(block.text) });
+    if (block.type === 'image') content.push({ type: 'content', content: image(block) });
+  }
+  const details = result?.details;
+  // Only the tracked write tool's exclusive create proves the file had no
+  // previous contents. Never manufacture a full-file diff for an overwrite.
+  if (status === 'completed' && details?.piNCreatedFile && call?.name === 'write' &&
+      call.locations?.length && typeof call.rawInput?.content === 'string') {
+    content.push({ type: 'diff', path: call.locations[0].path, oldText: null, newText: call.rawInput.content });
+  } else if (typeof details?.diff === 'string') content.push({ type: 'content', content: text(details.diff) });
+  // Extension details may include internal state. Only publish displayable tool output.
+  return { sessionUpdate: 'tool_call_update', toolCallId, status, content,
+    ...(Number.isInteger(details?.exitCode) ? { rawOutput: { exitCode: details.exitCode } } : {}) };
+}
+
+function messageChunk(type, messageId, content) {
+  return { sessionUpdate: `${type}_chunk`, messageId, content };
+}
+
+// Replay only the active branch, including entries before the last compaction.
+// Do not re-run commands, approvals or tools while importing a thread.
+export function* replay(cwd, { entries, leafId }) {
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  const messages = [];
+  while (byId.has(leafId)) {
+    const entry = byId.get(leafId);
+    byId.delete(leafId);
+    if (entry.type === 'message') messages.push(entry);
+    leafId = entry.parentId;
+  }
+  const calls = new Map();
+  for (const { id, message } of messages.reverse()) {
+    if (message.role === 'toolResult') {
+      yield toolResult(message.toolCallId, message, message.isError ? 'failed' : 'completed', calls.get(message.toolCallId));
+      calls.delete(message.toolCallId);
+      continue;
+    }
+    if (!['user', 'assistant'].includes(message.role)) continue;
+    const role = message.role === 'user' ? 'user_message' : 'agent_message';
+    const blocks = typeof message.content === 'string' ? [text(message.content)] : message.content;
+    for (const block of blocks) {
+      if (block.type === 'text') yield messageChunk(role, id, text(block.text));
+      if (block.type === 'image') yield messageChunk(role, id, image(block));
+      if (block.type === 'thinking' && block.thinking) yield messageChunk('agent_thought', id, text(block.thinking));
+      if (block.type === 'toolCall') {
+        const call = toolCall(cwd, block.id, block.name, block.arguments);
+        calls.set(block.id, call);
+        yield { sessionUpdate: 'tool_call', status: 'in_progress', ...call };
+      }
+    }
+  }
+}
+
+export class Turn {
+  cancellation = new AbortController();
+  settled = Promise.withResolvers();
+  streamed = new Set();
+  calls = new Map();
+
+  *updates(cwd, event) {
+    const { type, message, assistantMessageEvent: delta, toolCallId } = event;
+    if (type === 'message_start' && message.role === 'assistant') {
+      this.messageId = randomUUID();
+      this.streamed.clear();
+    } else if (type === 'message_update' && ['text_delta', 'thinking_delta'].includes(delta.type)) {
+      if (!delta.delta) return;
+      this.streamed.add(delta.contentIndex);
+      const role = delta.type === 'text_delta' ? 'agent_message' : 'agent_thought';
+      yield messageChunk(role, this.messageId, text(delta.delta));
+    } else if (type === 'message_end' && message.role === 'assistant') {
+      this.last = message;
+      for (const [index, block] of message.content.entries()) {
+        if (!block || this.streamed.has(index)) continue;
+        if (block.type === 'text') yield messageChunk('agent_message', this.messageId, text(block.text));
+        if (block.type === 'thinking' && block.thinking) yield messageChunk('agent_thought', this.messageId, text(block.thinking));
+        if (block.type === 'image') yield messageChunk('agent_message', this.messageId, image(block));
+      }
+    } else if (type === 'tool_execution_start') {
+      const call = toolCall(cwd, toolCallId, event.toolName, event.args);
+      this.calls.set(toolCallId, call);
+      yield { sessionUpdate: 'tool_call', status: 'in_progress', ...call };
+    } else if (type === 'tool_execution_update') {
+      yield toolResult(toolCallId, event.partialResult, 'in_progress');
+    } else if (type === 'tool_execution_end') {
+      yield toolResult(toolCallId, event.result, event.isError ? 'failed' : 'completed', this.calls.get(toolCallId));
+      this.calls.delete(toolCallId);
+    } else if (type === 'extension_ui_request' && event.method === 'notify') {
+      yield messageChunk('agent_message', randomUUID(), text(event.message));
+    } else if (type === 'agent_settled') {
+      this.settled.resolve(event.aborted);
+    }
+  }
+}

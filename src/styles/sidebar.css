@@ -11,10 +11,10 @@
   ));
   --sidebar-width: min(var(--sidebar-max-width), var(--sidebar-preferred-width, 100vw));
   --sidebar-padding-x: 10px;
-  --sidebar-heading-inset: 8px;
+  --sidebar-heading-inset: var(--sidebar-card-radius);
   /* Center the 26px Add button over the card's 12px status slot. */
   --sidebar-action-inset: calc(var(--sidebar-heading-inset) - 7px);
-  --sidebar-section-gap: 13px;
+  --sidebar-brand-gap: 13px;
   --sidebar-card-radius: var(--radius-compact);
   --sidebar-card-gap: 3px;
   --sidebar-heading-card-gap: 2px;
@@ -68,7 +68,7 @@
 }
 
 .app-background-root:not(.has-desktop-titlebar) .app-shell.is-tauri-macos .sidebar {
-  --sidebar-section-gap: 20px;
+  --sidebar-brand-gap: 20px;
 }
 
 /* ---------- Content sizing ---------- */
@@ -127,13 +127,12 @@
 .sidebar .projects-list {
   transition:
     var(--sidebar-list-fade),
-    max-height var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    margin-bottom var(--sidebar-width-duration) var(--sidebar-anim-ease);
+    max-height var(--sidebar-width-duration) var(--sidebar-anim-ease);
 }
 
 .sidebar-brand-row {
   /* The 18px mark already leaves 4px below it in its 26px row. */
-  margin-bottom: calc(var(--sidebar-section-gap) - 4px);
+  margin-bottom: calc(var(--sidebar-brand-gap) - 4px);
   padding: 0 var(--sidebar-heading-inset);
 }
 
@@ -387,7 +386,7 @@
 .projects-list {
   /* Keep the viewport aligned to whole cards, including the gaps between them.
      Reserve room for the conversation and pinned footer in short windows. */
-  --workspace-card-height: 36px;
+  --workspace-card-height: 35px;
   --workspace-card-gap: var(--sidebar-card-gap);
   --workspace-card-step: calc(var(--workspace-card-height) + var(--workspace-card-gap));
   --workspace-viewport: 100vh;
@@ -404,8 +403,8 @@
   max-height: calc(var(--workspace-list-height, var(--workspace-list-limit)) + 2 * var(--drag-shadow-bleed, 0px));
   flex-shrink: 1;
   min-height: 0;
-  /* The Conversation heading contributes 8px even when Workspace is folded. */
-  margin-bottom: calc(var(--sidebar-section-gap) - 8px - var(--drag-shadow-bleed, 0px));
+  /* The Conversation heading supplies the full 8px gap. Only offset drag padding. */
+  margin-bottom: calc(-1 * var(--drag-shadow-bleed, 0px));
   margin-right: calc(-1 * var(--sidebar-scrollbar-offset, 10px));
   padding-right: 0;
   width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px));

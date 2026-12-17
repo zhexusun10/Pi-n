@@ -1,7 +1,7 @@
 // Test the actual archive after extraction away from the build checkout.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -75,6 +75,15 @@ try {
     assert.ok(statSync(join(installation, 'start.sh')).mode & 0o111, 'start.sh must stay executable inside the archive');
   }
   assert.equal(run('engine/entrypoint.mjs', ['--version']).trim(), lock.packageVersion);
+  const provider = JSON.parse(run('engine/entrypoint.mjs', ['acp', '--t3-config'])).providerInstances['pi-n'];
+  const acp = join(installation, platform === 'windows' ? 'pi-n-acp.exe' : 'pi-n-acp');
+  assert.equal(provider.config.commandPath, realpathSync(acp));
+  assert.deepEqual(provider.config.commandArgs, []);
+  const crossArch = platform === 'macos' && process.platform === 'darwin' && arch !== process.arch;
+  if (!crossArch) {
+    const standalone = execFileSync(acp, ['--t3-config'], { cwd: directory, env, encoding: 'utf8', timeout: 15000 });
+    assert.deepEqual(JSON.parse(standalone).providerInstances['pi-n'], provider);
+  }
   const runtime = run('scripts/prepare-native-runtime.mjs').trim();
   const graphVersion = execFileSync(process.execPath, [join(runtime, 'engine/entrypoint.mjs'), '--version'], {
     cwd: directory, env, encoding: 'utf8', timeout: 60000,
@@ -147,10 +156,12 @@ try {
     writeNodeShim(oldNode, '18.2.0');
     await failClosed('old Node', launcherEnv(oldNode), /Node\.js 22\.19 or newer is required/);
   }
-  if (platform === 'macos' && process.platform === 'darwin' && arch !== process.arch) {
-    const lipo = execFileSync('lipo', ['-info', join(installation, 'pi-n')], { encoding: 'utf8' }).trim();
+  if (crossArch) {
     const expectedArch = arch === 'arm64' ? 'arm64' : 'x86_64';
-    assert.ok(lipo.includes(expectedArch), `Expected ${expectedArch} Mach-O binary, got: ${lipo}`);
+    for (const binary of [join(installation, 'pi-n'), acp]) {
+      const lipo = execFileSync('lipo', ['-info', binary], { encoding: 'utf8' }).trim();
+      assert.ok(lipo.includes(expectedArch), `Expected ${expectedArch} Mach-O binary, got: ${lipo}`);
+    }
     console.log(`Release smoke passed (cross-arch): ${platform}-${arch} (archive layout, CLI, Graph runtime, launcher guards, and Mach-O arch ${expectedArch})`);
   } else {
   // Start the packaged launcher once and verify relocated asset serving,
