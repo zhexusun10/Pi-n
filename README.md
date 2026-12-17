@@ -62,8 +62,6 @@ Same Pi<sup>n</sup> repo, same GPT-6 Luna model (`max`), same `Hi` in a fresh se
   </tbody>
 </table>
 
-<sub>The Piⁿ screenshot shows the <a href="https://github.com/zhexusun10/Pi-n/blob/v2.7.3/assets/token-usage-pi-n.png">December 11, 2026 readings</a> in the v2.8.0 UI, not a new measurement.</sub>
-
 </details>
 
 Independent benchmarks confirm both the **Harness Tax** and the strength of Pi's minimal scaffold:
