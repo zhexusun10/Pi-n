@@ -610,7 +610,7 @@ export const en: Record<string, string> = {
   "设置": "Settings",
   "切换到深色模式": "Switch to dark mode",
   "切换到浅色模式": "Switch to light mode",
-  "{0}（当前跟随系统）": "{0} (currently following system)",
+  "当前跟随系统": "Currently following system",
   "复制仓库路径": "Copy repository path",
   "归档项目": "Archive workspace",
   "取消归档项目": "Unarchive workspace",

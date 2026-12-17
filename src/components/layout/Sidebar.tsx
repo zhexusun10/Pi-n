@@ -496,10 +496,10 @@ interface SidebarProps {
 function ThemeButton() {
   const dark = useDarkMode();
   const label = dark ? t("切换到浅色模式") : t("切换到深色模式");
-  const title = useThemePreference() === "system" ? t("{0}（当前跟随系统）", label) : label;
+  const description = useThemePreference() === "system" ? t("当前跟随系统") : undefined;
   const Icon = dark ? Sun : Moon;
   return (
-    <button type="button" className="sidebar-theme-btn" onClick={toggleDarkMode} aria-label={label} title={title}>
+    <button type="button" className="sidebar-theme-btn" onClick={toggleDarkMode} aria-label={label} aria-description={description}>
       <Icon size={16} aria-hidden="true" />
     </button>
   );

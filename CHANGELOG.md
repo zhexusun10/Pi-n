@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - File icons in Markdown stay monochrome on hover. README and README.md now use the Markdown icon.
 - In dark mode, running tasks stand out with a blue tint and a status dot. Status labels stay larger when you zoom out of the execution graph.
 - The Black accent is now called Neutral. Dark mode preserves bright custom colors and lightens darker ones just enough for readability without changing saved hex values.
-- Left-aligned Settings with the sidebar headings and reduced the icon size and spacing.
+- Left-aligned Settings with the sidebar headings and reduced the icon size and spacing. The theme button tells screen readers when it follows the system without showing a native tooltip.
 - On macOS, the divider beside the execution graph and File changes now fades into the titlebar.
 
 ## [2.8.0] - 2026-12-17

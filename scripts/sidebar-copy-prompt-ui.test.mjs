@@ -1247,6 +1247,7 @@ test("sidebar theme switch aligns with Add and restores a readable dark canvas o
   try {
     const toggle = page.locator(".sidebar-theme-btn");
     await expect(toggle).toHaveAccessibleName("Switch to dark mode");
+    await expect(toggle).toHaveAccessibleDescription("Currently following system");
     const centers = await page.locator(".sidebar-add-btn svg, .sidebar-theme-btn svg").evaluateAll(icons => icons.map(icon => {
       const { left, width } = icon.getBoundingClientRect();
       return left + width / 2;
@@ -1262,6 +1263,7 @@ test("sidebar theme switch aligns with Add and restores a readable dark canvas o
     assert.equal((await gridColors(".landing-page-grid")).length, 3);
     await toggle.press("Enter");
     await expect(toggle).toHaveAccessibleName("Switch to light mode");
+    await expect(toggle).toHaveAccessibleDescription("");
     const { background, contrast } = await canvas.evaluate(el => {
       const style = getComputedStyle(el);
       const luminance = rgb => rgb.match(/\d+/g).reduce((total, value, i) => {
