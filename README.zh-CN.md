@@ -62,6 +62,8 @@
   </tbody>
 </table>
 
+<sub>右图用 Piⁿ v2.8.0 界面重现了<a href="https://github.com/zhexusun10/Pi-n/blob/v2.7.3/assets/token-usage-pi-n-zh.png">2026 年 12 月 11 日的实测读数</a>，并非重新测量。</sub>
+
 </details>
 
 多项独立基准研究同样印证了 **Harness Tax** 的存在以及 Pi 极简框架的优势：
