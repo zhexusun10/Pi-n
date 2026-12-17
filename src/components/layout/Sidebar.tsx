@@ -493,6 +493,17 @@ interface SidebarProps {
   loadingRunId?: string | null;
 }
 
+// The end marker stays mounted when virtualized cards or entire sections change.
+function observeRunsEnd(end: HTMLDivElement | null) {
+  const list = end?.parentElement;
+  if (!end || !list) return;
+  const observer = new IntersectionObserver(([entry]) => {
+    list.toggleAttribute("data-more-below", !entry.isIntersecting);
+  }, { root: list, rootMargin: "0px 0px 1px" });
+  observer.observe(end);
+  return () => observer.disconnect();
+}
+
 function ThemeButton() {
   const dark = useDarkMode();
   const label = dark ? t("切换到浅色模式") : t("切换到深色模式");
@@ -500,7 +511,7 @@ function ThemeButton() {
   const Icon = dark ? Moon : Sun;
   return (
     <button type="button" className="sidebar-theme-btn" onClick={toggleDarkMode} aria-label={label} aria-description={description}>
-      <Icon size={16} aria-hidden="true" />
+      <Icon size={15} aria-hidden="true" />
     </button>
   );
 }
@@ -1240,7 +1251,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             disabled={isOpeningProject}
             aria-busy={isOpeningProject}
           >
-            {isOpeningProject ? <Loader2 size={15} className="sidebar-btn-spin" /> : <Plus size={15} />}
+            {isOpeningProject ? <Loader2 size={15} className="sidebar-btn-spin" /> : <Plus size={16} />}
           </button>
         )}
       >
@@ -1301,7 +1312,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             aria-label={t("新建对话")}
             onClick={handleNewConversationClick}
           >
-            <Plus size={15} />
+            <Plus size={16} />
           </button>
         )}
       >
@@ -1380,6 +1391,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 </motion.div>
               </AnimatePresence>
             )}
+            <div ref={observeRunsEnd} aria-hidden="true" />
           </div>
         </div>
       </div>
@@ -1391,7 +1403,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           onClick={onOpenSettings}
           aria-label={t("设置")}
         >
-          <Settings2 size={16} />
+          <Settings2 size={15} />
           <span>{t("设置")}</span>
           {hasUpdateAvailable && (
             <i className="sidebar-update-dot" aria-hidden="true" title={t("发现新版本")} />

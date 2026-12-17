@@ -938,7 +938,7 @@ test("dragging across the sidebar does not select its text", { timeout: 30_000 }
   } finally { await context.close(); }
 });
 
-test("sidebar cards have rounder corners and sent bubbles match the conversation input", { timeout: 30_000 }, async () => {
+test("sidebar cards have 11px corners and sent bubbles match the conversation input", { timeout: 30_000 }, async () => {
   const { context, page } = await openApp(async () => false);
   try {
     const conversation = page.locator('.run-item[data-run-id="a"]');
@@ -954,13 +954,18 @@ test("sidebar cards have rounder corners and sent bubbles match the conversation
       }), ["14px", "22px", "500"]);
     }
     assert.equal(await bubble.evaluate(el => el.offsetHeight), 46, "single-line messages retain the sidebar logo alignment");
-    const sidebarFrame = await page.locator(".sidebar").evaluate(element => {
-      const divider = getComputedStyle(element, "::after");
+    const main = page.locator(".app-shell > .main");
+    await expect(main).toHaveCSS("border-radius", "8px 0px 0px 8px");
+    await expect(main).not.toHaveCSS("box-shadow", "none");
+    const footerSpacing = await page.locator(".sidebar").evaluate(element => {
       const bounds = element.getBoundingClientRect();
       const footer = element.querySelector(".sidebar-bottom").getBoundingClientRect();
-      return [divider.borderRadius, divider.width, bounds.bottom - footer.bottom];
+      return [bounds.bottom - footer.bottom, bounds.bottom - footer.top];
     });
-    assert.deepEqual(sidebarFrame, ["8px 0px 0px 8px", "8px", 8], "the sidebar curves into the workbench and leaves 8px below Settings");
+    assert.deepEqual(footerSpacing, [4, 45], "the 45px footer leaves 4px below Settings");
+    await expect(page.locator(".sidebar-bottom-btn")).toHaveCSS("height", "36px");
+    await expect(page.locator(".sidebar-theme-btn")).toHaveCSS("height", "26px");
+    await expect(page.locator(".sidebar-bottom svg[width='15'][height='15']")).toHaveCount(2);
     const other = page.locator('.run-item[data-run-id="b"]');
     await conversation.hover();
     await expect(conversation.locator(".run-title-text")).toHaveCSS("color", "rgb(44, 44, 44)");
@@ -973,6 +978,7 @@ test("sidebar cards have rounder corners and sent bubbles match the conversation
         rect(".runs-list").top - rect(".runs-label .sidebar-section-title").bottom];
     });
     assert.deepEqual(headingGaps, [8, 8], "Workspace and Conversation have the same gap below their labels");
+    await expect(page.locator(".sidebar-add-btn svg[width='16'][height='16']")).toHaveCount(2);
     const add = await page.locator(".projects-label .sidebar-add-btn").boundingBox();
     const workspace = await page.locator(".project-workspace-item").first().boundingBox();
     assert.ok(add.y + add.height <= workspace.y, "Add does not overlap the first workspace");
@@ -1239,6 +1245,32 @@ test("theme motion crossfades the canvas and lets the latest toggle win", async 
     });
     assert.equal(instant, true);
     assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("sidebar fades conversations above Settings only while more remain below", async () => {
+  const { context, page } = await openApp(async () => false);
+  try {
+    const list = page.locator(".runs-list");
+    const fade = () => page.locator(".runs-list-slot").evaluate(el => {
+      const style = getComputedStyle(el, "::after");
+      return [style.opacity, style.pointerEvents];
+    });
+    await expect(page.locator(".sidebar-bottom")).toHaveCSS("border-top-width", "0px");
+    await expect.poll(fade).toEqual(["0", "none"]);
+    await page.setViewportSize({ width: 1280, height: 252 });
+    await expect.poll(fade).toEqual(["1", "none"]);
+    const edge = await page.locator(".runs-list-slot").evaluate(el => {
+      const style = getComputedStyle(el, "::after");
+      return [style.height, style.backdropFilter, style.maskImage.includes("to top")];
+    });
+    assert.deepEqual(edge, ["20px", "blur(4px)", true], "match the bottom fade in the workbench");
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect.poll(fade).toEqual(["0", "none"]);
+    await list.evaluate(el => { el.scrollTop = 0; });
+    await expect.poll(fade).toEqual(["1", "none"]);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await expect.poll(fade).toEqual(["0", "none"]);
   } finally { await context.close(); }
 });
 
@@ -2592,8 +2624,9 @@ test("pinning the top running conversation keeps its title steady and remembers 
       const rect = selector => document.querySelector(selector).getBoundingClientRect();
       const center = selector => { const box = rect(selector); return box.left + box.width / 2; };
       return {
-        titles: [...document.querySelectorAll('.sidebar-section-title, .proj-name-row strong, .run-title-text')]
-          .map(el => el.getBoundingClientRect().left),
+        addInset: rect('.sidebar').right - rect('.runs-label .sidebar-add-btn svg').right,
+        titles: [...document.querySelectorAll('.sidebar-brand-row svg, .sidebar-section-title, .proj-name-row strong, .run-group-toggle, .run-title-text, .sidebar-bottom-btn svg')]
+          .map(el => el.getBoundingClientRect().left - rect('.sidebar').left),
         icons: ['.run-dot-slot', '.runs-label .sidebar-add-btn', '.projects-label .sidebar-add-btn'].map(center),
         insets: [...document.querySelectorAll('.run-item')].map(card => {
           const title = card.querySelector('.run-title-slot').getBoundingClientRect();
@@ -2603,9 +2636,10 @@ test("pinning the top running conversation keeps its title steady and remembers 
         }),
       };
     });
-    assert.ok(Math.max(...alignment.titles) - Math.min(...alignment.titles) < 1, JSON.stringify(alignment));
+    assert.equal(alignment.addInset, 19);
+    assert.ok(alignment.titles.every(x => Math.abs(x - alignment.addInset) < 0.5), JSON.stringify(alignment));
     for (const [left, right] of alignment.insets) {
-      assert.ok(Math.abs(left - 11) < 0.5 && Math.abs(right - left) < 0.01, JSON.stringify(alignment.insets));
+      assert.ok(Math.abs(left - 9) < 0.5 && Math.abs(right - left) < 0.01, JSON.stringify(alignment.insets));
     }
     assert.ok(Math.max(...alignment.icons) - Math.min(...alignment.icons) < 1, JSON.stringify(alignment));
     await first.click({ button: "right" });
@@ -2904,6 +2938,7 @@ test("workspace and conversation cards can be reordered by dragging without acci
         width: cardRect.width,
         height: cardRect.height,
         offsetX: cardRect.left - sidebarRect.left,
+        rightInset: sidebarRect.right - cardRect.right,
       };
     });
     const dst = await targetLocator.boundingBox();
@@ -2939,8 +2974,8 @@ test("workspace and conversation cards can be reordered by dragging without acci
       dragMetrics.topHeadroom >= 10
       && dragMetrics.bottomHeadroom >= 10
       && Math.abs(dragMetrics.leftHeadroom - beforeCard.offsetX) < 0.5
-      && Math.abs(dragMetrics.rightHeadroom - beforeCard.offsetX) < 0.5,
-      `dragged card keeps the full ${beforeCard.offsetX}px gutter on both sides: ${JSON.stringify(dragMetrics)}`,
+      && Math.abs(dragMetrics.rightHeadroom - beforeCard.rightInset) < 0.5,
+      `dragged card keeps both original gutters: ${JSON.stringify(dragMetrics)}`,
     );
     assert.ok(
       Math.abs(dragMetrics.cardOffsetX - beforeCard.offsetX) < 1 && Math.abs(dragMetrics.cardWidth - beforeCard.width) < 1,

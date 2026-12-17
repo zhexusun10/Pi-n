@@ -10,17 +10,21 @@
     + clamp(0px, (100vw - 1920px) * 150 / 1920, 150px)
   ));
   --sidebar-width: min(var(--sidebar-max-width), var(--sidebar-preferred-width, 100vw));
-  --sidebar-padding-x: 10px;
-  --sidebar-heading-inset: var(--sidebar-card-radius);
+  --sidebar-card-radius: var(--radius-compact);
+  --sidebar-heading-inset: 9px;
+  --sidebar-label-inset: 19px;
+  --sidebar-padding-left: calc(var(--sidebar-label-inset) - var(--sidebar-heading-inset));
+  /* The 16px Add icon extends 2px beyond the centered 12px status slot. */
+  --sidebar-padding-right: calc(var(--sidebar-padding-left) + 2px);
+  --sidebar-footer-inset: 4px;
   /* Center the 26px Add button over the card's 12px status slot. */
   --sidebar-action-inset: calc(var(--sidebar-heading-inset) - 7px);
   --sidebar-brand-gap: 13px;
-  --sidebar-card-radius: var(--radius-compact);
   --sidebar-card-gap: 3px;
   --sidebar-heading-card-gap: 2px;
-  --sidebar-content-width: calc(var(--sidebar-width) - 2 * var(--sidebar-padding-x));
+  --sidebar-content-width: calc(var(--sidebar-width) - var(--sidebar-padding-left) - var(--sidebar-padding-right));
   /* Keep 4px clear between the scrollbar track and the sidebar edge. */
-  --sidebar-scrollbar-offset: calc(var(--sidebar-padding-x) - 4px);
+  --sidebar-scrollbar-offset: calc(var(--sidebar-padding-right) - 4px);
   --sidebar-anim-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --sidebar-width-duration: 0.32s;
   --sidebar-content-duration: 0.2s;
@@ -47,7 +51,7 @@
   position: absolute;
   inset: 0 0 0 auto;
   width: var(--sidebar-width);
-  padding: 26px var(--sidebar-padding-x) 8px;
+  padding: 26px var(--sidebar-padding-right) var(--sidebar-footer-inset) var(--sidebar-padding-left);
   display: flex;
   flex-direction: column;
   container: sidebar / inline-size;
@@ -81,7 +85,7 @@
 
 .sidebar .projects-list,
 .sidebar .runs-list {
-  --scrollbar-size: var(--sidebar-scrollbar-offset);
+  --scrollbar-size: 6px;
   width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px));
   min-width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px));
   margin-right: calc(-1 * var(--sidebar-scrollbar-offset, 10px));
@@ -367,9 +371,38 @@
 
 /* Reserve the remaining room without adding empty space to the animation. */
 .runs-list-slot {
+  --runs-fade-height: min(20px, 100%);
+  position: relative;
   flex: 1;
   min-height: 0;
   container-type: size;
+}
+
+/* Match the workbench's bottom fade against the sidebar canvas. */
+.runs-list-slot::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: var(--runs-fade-height);
+  background: linear-gradient(to top, var(--bg-canvas), transparent);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  -webkit-mask-image: linear-gradient(to top, black, transparent);
+  mask-image: linear-gradient(to top, black, transparent);
+  pointer-events: none;
+  opacity: 0;
+}
+
+.runs-list-slot:has(.runs-list[data-more-below]:not(.is-dragging, [inert]))::after {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .runs-list-slot::after { transition: opacity 120ms ease; }
+}
+
+.runs-list {
+  scroll-padding-bottom: var(--runs-fade-height);
 }
 
 .sidebar-list-disclosure.is-folded {

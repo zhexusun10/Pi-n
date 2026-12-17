@@ -381,7 +381,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 10px;
+  padding: 6px calc(var(--sidebar-heading-inset) - var(--border-width));
   position: relative;
   overflow: hidden;
 }
@@ -647,17 +647,14 @@
   cursor: grabbing;
 }
 
-/* Expand the scroll clip box symmetrically while dragging so the lifted card's
-   shadow renders evenly on all sides (especially top/bottom edges) without
-   shifting card geometry. */
+/* Give the lifted card's shadow the full gutter on each side without moving the card. */
 .sidebar:not(.is-collapsed) .projects-list.is-dragging,
 .sidebar:not(.is-collapsed) .runs-list.is-dragging {
-  --drag-shadow-bleed: min(12px, var(--sidebar-padding-x));
+  --drag-shadow-bleed: 10px;
   margin-top: calc(-1 * var(--drag-shadow-bleed));
-  /* Use the entire horizontal gutter even when it exceeds the shadow blur. */
-  margin-left: calc(-1 * var(--sidebar-padding-x));
-  margin-right: calc(-1 * (var(--sidebar-scrollbar-offset) + var(--sidebar-padding-x)));
-  padding: var(--drag-shadow-bleed) var(--sidebar-padding-x);
+  margin-left: calc(-1 * var(--sidebar-padding-left));
+  margin-right: calc(-1 * (var(--sidebar-scrollbar-offset) + var(--sidebar-padding-right)));
+  padding: var(--drag-shadow-bleed) var(--sidebar-padding-right) var(--drag-shadow-bleed) var(--sidebar-padding-left);
   width: calc(var(--sidebar-width) + var(--sidebar-scrollbar-offset));
   min-width: calc(var(--sidebar-width) + var(--sidebar-scrollbar-offset));
   transition: none;
@@ -742,9 +739,8 @@
   align-items: center;
   gap: 4px;
   padding-inline-end: var(--sidebar-action-inset);
-  border-top: var(--border-width) solid var(--border-default);
   margin-top: auto;
-  padding-top: 8px;
+  padding-top: calc(var(--sidebar-footer-inset) + 1px);
   flex-shrink: 0;
   animation: sidebarItemFadeIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) backwards;
   animation-delay: 90ms;
@@ -758,11 +754,12 @@
   gap: 8px;
   flex: 1;
   padding: 8px calc(var(--sidebar-heading-inset) - var(--border-width));
-  border-radius: var(--radius-compact);
+  border-radius: var(--sidebar-card-radius);
   border: var(--border-width) solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font-size: 13px;
+  line-height: 18px;
   font-weight: var(--font-weight-medium);
   cursor: pointer;
   transition:

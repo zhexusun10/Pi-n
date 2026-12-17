@@ -612,6 +612,34 @@ test("Windows startup stops retrying persistent window IPC failures without unha
   }
 });
 
+for (const [name, platform, uaPlatform, radius] of [
+  ["Windows", "Win32", "Windows", "8px"],
+  ["macOS", "MacIntel", "macOS", "11px"],
+  ["browser", "Win32", "Windows", "11px"],
+]) {
+  test(`${name} keeps compact corners on cards and dialogs when the sidebar folds`, async () => {
+    const { context, page } = await setupContext({
+      tauriMode: name !== "browser",
+      platformOverride: { platform, uaPlatform, userAgent: `Mozilla/5.0 (${platform})` },
+    });
+    try {
+      await page.goto(origin, { waitUntil: "domcontentloaded" });
+      const card = page.locator('[data-run-id="run-desktop-1"]').first();
+      await card.waitFor();
+      assert.equal(await card.evaluate(el => getComputedStyle(el).borderRadius), radius);
+      await page.locator(".sidebar-bottom-btn").click();
+      const modal = page.locator(".settings-modal");
+      assert.equal(await modal.evaluate(el => getComputedStyle(el).getPropertyValue("--radius-compact").trim()), radius);
+      await page.locator(".settings-cancel-btn").click();
+      await modal.waitFor({ state: "detached" });
+      await page.locator(".sidebar-resizer").dragTo(page.locator(".app-shell"), { targetPosition: { x: 0, y: 200 } });
+      await page.locator(".sidebar-expand").waitFor();
+      assert.equal(await page.locator(".main").evaluate(el => getComputedStyle(el).borderTopLeftRadius), "0px");
+      assert.equal(await card.evaluate(el => getComputedStyle(el).borderRadius), radius);
+    } finally { await context.close(); }
+  });
+}
+
 for (const platform of ["Windows", "browser"]) {
   test(`${platform} fades the conversation at the workbench edge without moving the first message`, async () => {
     const { context, page } = await setupContext({

@@ -7,19 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.1] - 2026-12-17
+
 ### Added
 
-- The Workbench footer keeps `Work` in place and reveals the rest of `Worked for …` word by word after each reply. It shows only that turn’s duration, even for short replies. Graph overviews show active execution time for the latest revision once work settles, excluding idle gaps and counting parallel work only once.
 - Appearance follows the system by default. Choose Light, Dark or Follow system in **Settings → Desktop**, or switch directly between light and dark in the sidebar. Theme changes fade smoothly unless reduced motion is enabled. Open terminals change colors without restarting, and the Windows 11 Mica titlebar matches the chosen theme.
+- After each reply, the Workbench footer changes from `Working…` to `Worked for …` and shows the time for that turn. Graph overviews show active execution time for the latest revision, excluding idle gaps and counting parallel work only once.
 - Both READMEs now show larger text in macOS screenshots and switch between light and dark images. Browse Windows screenshots in the [English](assets/windows/README.md) or [Chinese](assets/windows/README.zh-CN.md) gallery.
 
 ### Changed
 
-- The sidebar shows a sun in light mode and a moon in dark mode, including when the theme follows the system.
+- The sidebar shows a sun in light mode and a moon in dark mode. Screen readers announce when the theme follows the system.
+- Sidebar headings, card titles and Settings now share a left edge. Cards have tighter padding and the footer takes up less space. Conversations fade above Settings until you reach the end of the list.
 - File icons in Markdown stay monochrome on hover. README and README.md now use the Markdown icon.
 - In dark mode, running tasks stand out with a blue tint and a status dot. Status labels stay larger when you zoom out of the execution graph.
 - The Black accent is now called Neutral. Dark mode preserves bright custom colors and lightens darker ones just enough for readability without changing saved hex values.
-- Left-aligned Settings with the sidebar headings and reduced the icon size and spacing. The theme button tells screen readers when it follows the system without showing a native tooltip.
+- Compact controls and cards use 8px corners on the Windows desktop and keep 11px corners on macOS and in browsers.
 - On macOS, the divider beside the execution graph and File changes now fades into the titlebar.
 
 ## [2.8.0] - 2026-12-17
@@ -2392,7 +2395,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.8.0...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.8.1...HEAD
+[2.8.1]: https://github.com/zhexusun10/pi-n/compare/v2.8.0...v2.8.1
 [2.8.0]: https://github.com/zhexusun10/pi-n/compare/v2.7.3...v2.8.0
 [2.7.3]: https://github.com/zhexusun10/pi-n/compare/v2.7.2...v2.7.3
 [2.7.2]: https://github.com/zhexusun10/pi-n/compare/v2.7.1...v2.7.2

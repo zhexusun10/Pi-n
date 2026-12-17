@@ -156,6 +156,11 @@
   --selected-node-shadow: 0 0 0 var(--task-node-ring-width, 3px) var(--brand-subtle), 0 4px 12px rgb(var(--shadow-rgb) / 0.1);
 }
 
+/* Apply to the root so dialogs outside the desktop shell inherit the same corners. */
+:root:has(.app-shell.is-tauri-windows) {
+  --radius-compact: 8px;
+}
+
 /* 中性色：灰色消息气泡，控件与呼吸灯随主题切换深浅 */
 :root[data-accent-color="black"] {
   --bg-surface-hover: var(--black-accent-card-bg);
