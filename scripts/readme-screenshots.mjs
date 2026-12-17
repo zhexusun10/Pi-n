@@ -1564,10 +1564,15 @@ try {
     await page.waitForFunction(() => getComputedStyle(document.querySelector('.landing-background')).opacity === '1');
     assert.deepEqual(await page.locator('.landing-screen .prompt-box-mode-btn').allTextContents(), ['Direct', 'Compile']);
     await captureComposer('home');
-    // The README opens with the same prompt at reading size; link to the full window.
+    // Show the expanded tools in the close-up and the default + in the full window.
     const promptBox = page.locator('.landing-screen .prompt-box-container');
     assert.ok(await promptBox.locator('textarea').evaluate(el => el.scrollHeight <= el.clientHeight + 1));
+    await promptBox.getByTestId('composer-tools').click();
+    const tools = promptBox.getByRole('menu');
+    assert.equal(await tools.getByRole('menuitem').count(), 3);
     await capture('prompt', { target: promptBox });
+    await page.keyboard.press('Escape');
+    await tools.waitFor({ state: 'hidden' });
 
     // Show the branch action alongside a numbered fork and its named section.
     const original = page.locator('[data-run-id="demo-direct"]');
@@ -1697,6 +1702,7 @@ try {
     await page.getByTestId('composer-tools').click();
     await page.getByTestId('composer-terminal-action').click();
     await page.locator('.workspace-terminal-dock').waitFor();
+    await page.getByTestId('composer-terminal-toggle').waitFor();
     await page.locator('.workspace-terminal-title-shell').getByText('pwsh', { exact: true }).waitFor();
     await page.locator('.xterm-rows').filter({ hasText: '12 passed' }).waitFor();
     const composerInput = page.locator('.pane-bottom-chat textarea').first();
