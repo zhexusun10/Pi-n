@@ -1,34 +1,36 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { SlidersHorizontal, RefreshCw } from "lucide-react";
+import { SlidersHorizontal } from "lucide-react";
+import { SettingsRefreshButton } from "./ui/SettingsRefreshButton";
 import { localizeError, t } from "../i18n";
 import { MCP_AUTO_CODEMODE_ID, piExtensions, type ProjectMcpCatalog } from "../services/piExtensions";
 
 function ProjectMcpServers({ repository }: { repository: string }) {
   const [list, setList] = useState<ProjectMcpCatalog | null>(null);
   const [error, setError] = useState("");
-  const [refresh, setRefresh] = useState(0);
+  const [refreshing, setRefreshing] = useState(true);
   useEffect(() => {
-    if (!repository) return;
+    if (!repository || !refreshing) return;
     const controller = new AbortController();
-    setError("");
-    setList(null);
     piExtensions.projectMcpCatalog(repository, controller.signal).then(
-      result => { if (!controller.signal.aborted) setList(result); },
+      result => {
+        if (controller.signal.aborted) return;
+        setList(result);
+        setError("");
+      },
       reason => { if (!controller.signal.aborted) setError(String(reason)); },
-    );
+    ).finally(() => { if (!controller.signal.aborted) setRefreshing(false); });
     return () => controller.abort();
-  }, [repository, refresh]);
+  }, [repository, refreshing]);
   const scopes = { global: t("全局 Pi"), dedicated: t("Pi-n 专用"), project: t("当前项目") };
   return <div className="project-mcp-settings">
     <div className="settings-card-title">
       <h5>{t("当前项目的 MCP 服务")}</h5>
-      {repository && <button type="button" className="icon-button" aria-label={t("刷新 MCP 服务清单")}
-        onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14} /></button>}
+      {repository && <SettingsRefreshButton label={t("刷新 MCP 服务清单")} busy={refreshing}
+        onRefresh={() => setRefreshing(true)} />}
     </div>
-    {!repository ? <p className="section-desc">{t("请选择项目以查看 MCP 服务。")}</p>
-      : error ? <p role="alert" className="settings-language-error">{localizeError(error)}</p>
-      : !list ? <p role="status" className="section-desc">{t("正在读取 MCP 配置…")}</p>
-      : <>
+    {!repository && <p className="section-desc">{t("请选择项目以查看 MCP 服务。")}</p>}
+    {error && <p role="alert" className="settings-language-error">{localizeError(error)}</p>}
+    {list && <>
         {list.errorCount > 0 && <p role="alert" className="settings-language-error">{t("发现 {0} 个 MCP 配置问题，请检查 mcp.json。", String(list.errorCount))}</p>}
         {list.servers.length ? <ul className="project-mcp-servers settings-group-surface">
           {list.servers.map(server => <li key={server.name}>

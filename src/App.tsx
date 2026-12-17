@@ -276,9 +276,10 @@ export default function App() {
                       type="button"
                       className="desktop-backend-retry"
                       disabled={recheckingHostPreflight}
+                      aria-busy={recheckingHostPreflight}
                       onClick={() => void recheckHostPreflight()}
                     >
-                      {recheckingHostPreflight ? t("正在检查…") : t("重新检查")}
+                      {t("重新检查")}
                     </button>
                   )}
                 </div>

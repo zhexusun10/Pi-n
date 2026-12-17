@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The sidebar’s Settings button now matches the height of workspace and conversation cards, with slightly more space around it.
+- **Software Update** in Settings now groups version details and install controls with Markdown release notes.
+- Refreshing updates, storage usage and MCP servers keeps the previous results visible. Settings, Git menus and file previews keep button labels in place during short operations.
+
+### Fixed
+
+- Restored the full-width terminal dock, monospace text and hidden input in desktop builds after the dark mode update.
+
 ## [2.8.1] - 2026-12-17
 
 ### Added

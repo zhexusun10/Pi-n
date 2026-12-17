@@ -269,9 +269,8 @@ export const WorkspaceChangesPane = React.memo(function WorkspaceChangesPane({
         aria-label={t("文件变更列表")}
       >
         {!isLoaded ? (
-          <div className="changes-pane-state">
+          <div className="changes-pane-state" role="status" aria-label={t("正在读取文件变更…")}>
             <Loader2 size={14} className="spin" aria-hidden="true" />
-            <span>{t("正在读取文件变更…")}</span>
           </div>
         ) : visibleFiles.length === 0 ? (
           <div className="changes-pane-state changes-panel-empty">
@@ -301,11 +300,10 @@ export const WorkspaceChangesPane = React.memo(function WorkspaceChangesPane({
                     className="changed-file-diff-more-btn"
                     data-testid="workspace-changes-load-more"
                     disabled={loadingMore}
+                    aria-busy={loadingMore}
                     onClick={handleLoadMore}
                   >
-                    {loadingMore
-                      ? t("正在加载更多文件…")
-                      : t("加载更多 {0} 个", Math.min(MAX_RENDERED_FILE_CHANGES, remainingCount))}
+                    {t("加载更多 {0} 个", Math.min(MAX_RENDERED_FILE_CHANGES, remainingCount))}
                   </button>
                 )}
                 <span className="changes-panel-truncated-hint">

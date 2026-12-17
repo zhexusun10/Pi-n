@@ -1,5 +1,5 @@
-import React, { useEffect, useId, useState } from "react";
-import { AlertTriangle, Info, Loader2, RefreshCw } from "lucide-react";
+import React, { useId } from "react";
+import { AlertTriangle, Info, RefreshCw } from "lucide-react";
 import { t } from "../i18n";
 import {
   type AutostartController,
@@ -51,13 +51,6 @@ export interface AutostartSettingsProps {
   driver?: AutostartDriver;
 }
 
-/**
- * Delay showing the inline busy row and disabled visual state so fast local OS
- * reads/writes (~5–15ms) do not flash a spinner, shift layout/scroll position,
- * or blur the checkbox mid-click.
- */
-const BUSY_FEEDBACK_DELAY_MS = 180;
-
 export const AutostartSettings: React.FC<AutostartSettingsProps> = ({
   disabled = false,
   active = true,
@@ -73,26 +66,11 @@ export const AutostartSettings: React.FC<AutostartSettingsProps> = ({
   });
 
   const busy = snapshot.loading || snapshot.updating;
-  const [showBusyFeedback, setShowBusyFeedback] = useState(false);
-
-  useEffect(() => {
-    if (!busy) {
-      setShowBusyFeedback(false);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setShowBusyFeedback(true);
-    }, BUSY_FEEDBACK_DELAY_MS);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [busy]);
-
   const checked =
     snapshot.updating && snapshot.pendingTarget !== null
       ? snapshot.pendingTarget
       : snapshot.enabled;
-  const toggleDisabled = disabled || !snapshot.loaded || (busy && showBusyFeedback);
+  const toggleDisabled = disabled || !snapshot.loaded;
 
   return (
     <>
@@ -128,6 +106,7 @@ export const AutostartSettings: React.FC<AutostartSettingsProps> = ({
               checked={checked}
               disabled={toggleDisabled}
               aria-describedby={descId}
+              aria-disabled={busy || undefined}
               aria-busy={busy || undefined}
               data-testid="autostart-toggle"
               onChange={(event) => {
@@ -136,19 +115,6 @@ export const AutostartSettings: React.FC<AutostartSettingsProps> = ({
               }}
             />
           </label>
-
-          {busy && showBusyFeedback && (
-            <div className="autostart-settings-status" role="status">
-              <Loader2 size={14} className="update-settings-spin" aria-hidden="true" />
-              <span>
-                {snapshot.loading
-                  ? t("正在读取系统登录启动状态…")
-                  : snapshot.pendingTarget
-                    ? t("正在启用登录时自动启动…")
-                    : t("正在关闭登录时自动启动…")}
-              </span>
-            </div>
-          )}
 
           {snapshot.error && (
             <div
@@ -172,9 +138,10 @@ export const AutostartSettings: React.FC<AutostartSettingsProps> = ({
                       type="button"
                       className="update-settings-secondary-btn"
                       disabled={disabled || busy}
+                      aria-busy={busy}
                       onClick={() => void refresh()}
                     >
-                      <RefreshCw size={13} aria-hidden="true" />
+                      <RefreshCw size={13} aria-hidden="true" className={busy ? "update-settings-spin" : undefined} />
                       <span>{t("重试")}</span>
                     </button>
                   </div>

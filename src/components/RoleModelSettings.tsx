@@ -58,11 +58,11 @@ export function RoleModelSettings({ config, setConfig, catalog, envOverrides = {
   const displayModel = (key: string) => isHidden(key) ? t("当前已选模型已隐藏") : key;
 
   return (
-    <div className="role-model-settings">
+    <div className="role-model-settings" aria-busy={!catalog && busy}>
       <AnimatePresence>
         {scopedModelsOpen && <LazyScopedModelsModal key="scoped-models-modal" onClose={() => setScopedModelsOpen(false)} />}
       </AnimatePresence>
-      {!catalog && <p className="role-model-note" role="status">{busy ? t("正在加载可用模型…") : t("模型列表暂不可用，请在上方刷新 Provider 状态。")}</p>}
+      {!catalog && !busy && <p className="role-model-note" role="status">{t("模型列表暂不可用，请在上方刷新 Provider 状态。")}</p>}
       {catalog && available.length === 0 && <p className="role-model-note" role="status">{catalog.models.some(model => model.available)
         ? t("所有可用模型均已隐藏，可在管理可见模型中恢复显示。")
         : t("暂无可用模型，请先在上方登录 Provider 或绑定 API Key，然后刷新状态。")}</p>}

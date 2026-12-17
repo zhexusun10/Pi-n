@@ -39,17 +39,22 @@ export function SearchSettingsDialog({ onClose, extensionEnabled }: { onClose: (
   const [pending, setPending] = useState<Exclude<SearchChange, { action: 'save_key' }> | { action: 'save_key' } | null>(null);
   const busy = pending !== null;
   const [error, setError] = useState('');
-  const [attempt, setAttempt] = useState(0);
+  const [reading, setReading] = useState(true);
   const [editing, setEditing] = useState<SearchProviderId | null>(null);
   const [removing, setRemoving] = useState<SearchProviderId | null>(null);
   const [key, setKey] = useState('');
   useEffect(() => {
+    if (!reading) return;
     const abort = new AbortController();
     readSearchSettings(abort.signal).then(value => {
-      if (!abort.signal.aborted) { setSettings(value); piExtensions.rememberSearchSettings(value); }
-    }).catch(err => { if (!abort.signal.aborted) setError(String(err)); });
+      if (abort.signal.aborted) return;
+      setError('');
+      setSettings(value);
+      piExtensions.rememberSearchSettings(value);
+    }).catch(err => { if (!abort.signal.aborted) setError(String(err)); })
+      .finally(() => { if (!abort.signal.aborted) setReading(false); });
     return () => abort.abort();
-  }, [attempt]);
+  }, [reading]);
   const edit = (id: SearchProviderId | null) => { setKey(''); setRemoving(null); setEditing(id); };
   const save = async (change: SearchChange) => {
     setPending(change.action === 'save_key' ? { action: 'save_key' } : change);
@@ -64,14 +69,13 @@ export function SearchSettingsDialog({ onClose, extensionEnabled }: { onClose: (
   };
   const selected = pending?.action === 'preferred_provider' ? pending.value || '' : settings && selectedProvider(settings);
   const options = settings?.providers.filter(p => p.available) ?? [];
-  return <ExtensionConfigDialog title={t('Web Search 配置')} icon={Globe} enabled={extensionEnabled} busy={busy} onClose={onClose}>
+  return <ExtensionConfigDialog title={t('Web Search 配置')} icon={Globe} enabled={extensionEnabled} busy={busy} reading={reading} onClose={onClose}>
     {error && <p role="alert" className="settings-language-error">{localizeError(error)}{' '}
-      <button type="button" className="secondary" onClick={() => { setError(''); setSettings(null); setAttempt(n => n + 1); }}>{t('重新读取')}</button></p>}
-    {!settings && !error && <p role="status">{t('正在读取搜索配置…')}</p>}
-    {settings && <fieldset disabled={busy}>
+      <button type="button" className="secondary" disabled={reading} aria-busy={reading} onClick={() => setReading(true)}>{t('重新读取')}</button></p>}
+    {settings && <fieldset disabled={busy || reading}>
       <section className="web-search-preference">
         <label htmlFor="web-search-provider">{t('首选服务商')}</label>
-        <SettingsSelect id="web-search-provider" label={t('首选服务商')} value={selected ?? ''} disabled={busy || !!settings.locked}
+        <SettingsSelect id="web-search-provider" label={t('首选服务商')} value={selected ?? ''} disabled={busy || reading || !!settings.locked}
           options={[
             { value: '', label: t('自动') },
             ...(selected && !options.some(p => p.id === selected)

@@ -962,8 +962,9 @@ test("sidebar cards have 11px corners and sent bubbles match the conversation in
       const footer = element.querySelector(".sidebar-bottom").getBoundingClientRect();
       return [bounds.bottom - footer.bottom, bounds.bottom - footer.top];
     });
-    assert.deepEqual(footerSpacing, [4, 45], "the 45px footer leaves 4px below Settings");
-    await expect(page.locator(".sidebar-bottom-btn")).toHaveCSS("height", "36px");
+    assert.deepEqual(footerSpacing, [6, 47], "the 47px footer leaves 6px below Settings");
+    await expect(page.locator(".sidebar-bottom-btn")).toHaveCSS("height", "35px");
+    await expect(page.locator(".sidebar-bottom-btn")).toHaveCSS("font-size", "13px");
     await expect(page.locator(".sidebar-theme-btn")).toHaveCSS("height", "26px");
     await expect(page.locator(".sidebar-bottom svg[width='15'][height='15']")).toHaveCount(2);
     const other = page.locator('.run-item[data-run-id="b"]');

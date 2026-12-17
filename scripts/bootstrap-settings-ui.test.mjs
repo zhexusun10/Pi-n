@@ -205,12 +205,14 @@ test("Settings sidebar keeps the selected section until manual scrolling resumes
 
 test("Storage measures usage on demand and refreshes without changing settings", async () => {
   const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
   let scans = 0;
   const { context, page, errors, calls } = await app(async (route, command) => {
     if (command !== "storage_usage") return false;
     scans++;
     if (scans === 1) await first.promise;
     if (scans === 2) {
+      await second.promise;
       await route.fulfill({ status: 500, json: { error: "Unavailable" } });
     } else {
       const result = scans === 1
@@ -234,14 +236,21 @@ test("Storage measures usage on demand and refreshes without changing settings",
     first.resolve();
     await card.getByText("About 1.5 GB used").waitFor();
     assert.match(await card.innerText(), /Data 256.0 MB · Private workspaces 1.0 GB · Engine cache 256.0 MB/);
+    const previous = await card.innerText();
+    const position = await refresh.boundingBox();
     await refresh.click();
+    await until(() => scans === 2);
+    assert.equal(await refresh.getAttribute("aria-busy"), "true");
+    assert.equal(await card.innerText(), previous);
+    assert.deepEqual(await refresh.boundingBox(), position);
+    second.resolve();
     await card.getByText("Storage usage unavailable").waitFor();
     await refresh.click();
     await card.getByText("1.5 KB counted · Some files excluded").waitFor();
     assert.equal(scans, 3);
     assert.equal(calls.some(({ command }) => command === "save_config"), false);
     assert.deepEqual(errors, []);
-  } finally { first.resolve(); await context.close(); }
+  } finally { first.resolve(); second.resolve(); await context.close(); }
 });
 
 test("Integrations enables optional ACP without installing T3, copies the command and persists resource limits", async () => {
@@ -369,9 +378,12 @@ test('Integrations adds T3 only on click and offers a single executable in deskt
 
 test("Harness navigation opens the persisted MCP Code Mode switch", async () => {
   let enabled = true;
+  const refresh = Promise.withResolvers();
+  let reads = 0;
   const { context, page } = await app(async (route, command, body) => {
     if (command !== "pi_extensions") return false;
     if (body.operation === "mcp_catalog") {
+      if (++reads === 2) await refresh.promise;
       assert.equal(body.repository, repository);
       await route.fulfill({ json: { result: { errorCount: 0, servers: [
         { name: "docs", enabled: false, sources: ["global", "project"] },
@@ -395,6 +407,13 @@ test("Harness navigation opens the persisted MCP Code Mode switch", async () => 
     await row.waitFor();
     assert.match(await row.innerText(), /Global Pi → Project/);
     assert.match(await row.innerText(), /Disabled/);
+    const reload = page.getByRole("button", { name: "Refresh MCP server list" });
+    await reload.click();
+    await until(() => reads === 2);
+    assert.equal(await row.isVisible(), true);
+    assert.equal(await reload.isDisabled(), true);
+    refresh.resolve();
+    await until(() => reload.isEnabled());
     assert.equal(await page.getByRole("checkbox", { name: /^Limit Bash output\b/ }).count(), 0);
     await toggle.uncheck();
     await until(() => !enabled && toggle.isEnabled());
@@ -402,7 +421,7 @@ test("Harness navigation opens the persisted MCP Code Mode switch", async () => 
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     await openSettings(page);
     assert.equal(await toggle.isChecked(), false);
-  } finally { await context.close(); }
+  } finally { refresh.resolve(); await context.close(); }
 });
 
 test("Fast uses the standard extension actions and configures scope separately from Add", async () => {
@@ -794,7 +813,7 @@ test("a corrupt Provider cache cannot crash the landing composer or prevent a fr
     await draft.fill("Preserved draft");
     await page.getByTestId("composer-model-selector").click();
     const menu = page.getByTestId("composer-model-menu");
-    await menu.getByText("Loading available models…", { exact: true }).waitFor();
+    await menu.getByRole("status", { name: "Loading available models…" }).waitFor();
     assert.equal(await menu.locator('[data-model-key]').count(), 0, "discard the whole corrupt hint before its refresh completes");
     await pendingCatalog.fulfill({ json: { result: catalog } });
     await menu.locator('[data-model-key="test/new"]').waitFor();
@@ -837,10 +856,12 @@ for (const withdrawn of [false, true]) test(
       await selector.click();
       const menu = reopened.getByTestId("composer-model-menu");
       const savedChoice = menu.locator('[data-model-key="test/new"]');
-      await menu.getByText("Loading backend settings…").waitFor();
+      await savedChoice.waitFor();
+      assert.equal(await menu.getAttribute("aria-busy"), "true");
+      assert.equal(await menu.getByRole("status").count(), 0);
       assert.equal(await savedChoice.isDisabled(), true, "the hint cannot override unloaded settings");
       await pendingBootstrap.fulfill({ json: { result: bootstrap } });
-      await menu.getByText("Loading backend settings…").waitFor({ state: "hidden" });
+      await until(() => savedChoice.isEnabled());
       assert.equal(await menu.getByRole("status").count(), 0, "refresh cached choices without a status banner");
       await savedChoice.click();
       await selector.getByText("new", { exact: true }).waitFor();

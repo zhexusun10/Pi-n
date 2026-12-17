@@ -1,7 +1,7 @@
 import React, { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, useIsPresent, usePresence } from "motion/react";
-import { Check, ChevronRight } from "lucide-react";
+import { Check, ChevronRight, Loader2 } from "lucide-react";
 import { t } from "../../i18n";
 import {
   availableCatalogModels,
@@ -186,7 +186,6 @@ export default function ComposerModelMenu({
 
   const loadCatalog = useCallback((forceRefresh = false) => {
     const fetchGen = ++catalogFetchGenerationRef.current;
-    setCatalogError("");
     if (forceRefresh || !providerAuth.getCachedCatalog()) {
       setCatalogLoading(true);
     }
@@ -678,6 +677,7 @@ export default function ComposerModelMenu({
           role="menu"
           tabIndex={-1}
           aria-label={t("选择模型")}
+          aria-busy={!settingsReady || (catalogLoading && !entries.length)}
           className={`composer-model-menu${compact ? " is-compact" : ""}`}
           data-testid="composer-model-menu"
           data-pointer-focus={pointerFocus || undefined}
@@ -697,12 +697,10 @@ export default function ComposerModelMenu({
           }}
           onKeyDown={handleMenuKeyDown}
         >
-          {!settingsReady ? (
-            <div className="composer-model-status" role="status">{t("正在加载后端设置…")}</div>
-          ) : entries.length > 0 && catalogError ? (
+          {entries.length > 0 && catalogError ? (
             <div className="composer-model-status" role="status">
               {catalogError}{" "}
-              <button type="button" className="composer-model-empty-action" onClick={() => loadCatalog(true)}>{t("重试")}</button>
+              <button type="button" className="composer-model-empty-action" disabled={catalogLoading} onClick={() => loadCatalog(true)}>{t("重试")}</button>
             </div>
           ) : null}
           <div
@@ -710,9 +708,9 @@ export default function ComposerModelMenu({
             className="composer-model-list"
             onScroll={placeSubmenu}
           >
-            {catalogLoading && entries.length === 0 ? (
-              <div className="composer-model-empty" role="status">
-                <span>{t("正在加载可用模型…")}</span>
+            {catalogLoading && !catalogError && entries.length === 0 ? (
+              <div className="composer-model-empty" role="status" aria-label={t("正在加载可用模型…")}>
+                <Loader2 className="spin" size={14} aria-hidden="true" />
               </div>
             ) : catalogError && entries.length === 0 ? (
               <div className="composer-model-empty" role="status">
@@ -720,6 +718,7 @@ export default function ComposerModelMenu({
                 <button
                   type="button"
                   className="composer-model-empty-action"
+                  disabled={catalogLoading}
                   onClick={() => loadCatalog(true)}
                 >
                   {t("重试")}

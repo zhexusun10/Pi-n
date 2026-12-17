@@ -217,6 +217,8 @@ async function setupContext({
         },
         invoke(cmd, args) {
           invokedCommands.push(cmd);
+          if (cmd === "plugin:app|version") return Promise.resolve("2.0.0");
+          if (cmd === "plugin:updater|check") return window.__TEST_TAURI__.checkUpdate?.() ?? Promise.resolve(null);
           const keepAwake = window.__TEST_TAURI__.keepAwake;
           if (cmd === "keep_awake_status") {
             if (keepAwake.failRead) return Promise.reject("Status temporarily unavailable");
@@ -1281,6 +1283,62 @@ for (const [platform, uaPlatform] of [["MacIntel", "macOS"], ["Win32", "Windows"
     }
   });
 }
+
+test("SettingsModal update checks preserve layout and scrolled Markdown release notes", async () => {
+  const { context, page, pageErrors } = await setupContext({ tauriMode: true, autostartConfig: {} });
+  try {
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const section = page.locator(".update-settings");
+    await section.getByText(/up to date/).waitFor();
+    await page.locator(".settings-nav").getByText("Updates", { exact: true }).click();
+    await page.evaluate(() => {
+      const mock = window.__TEST_TAURI__;
+      mock.checkUpdate = () => new Promise((resolve, reject) => {
+        mock.finishCheck = result => result?.error ? reject(result.error) : resolve(result);
+      });
+    });
+    const check = section.getByRole("button", { name: "Check for updates" });
+    const layout = async () => [await section.boundingBox(), await check.boundingBox()];
+    const refresh = async result => {
+      const before = await layout();
+      const previous = await section.innerText();
+      await check.click();
+      await page.waitForFunction(() => !!window.__TEST_TAURI__.finishCheck);
+      assert.equal(await check.getAttribute("aria-busy"), "true");
+      assert.equal(await section.innerText(), previous);
+      assert.deepEqual(await layout(), before);
+      await page.evaluate(result => {
+        window.__TEST_TAURI__.finishCheck(result);
+        delete window.__TEST_TAURI__.finishCheck;
+      }, result);
+      await section.locator(".update-settings-check-btn:enabled").waitFor();
+    };
+    const initial = await layout();
+    await refresh(null);
+    assert.deepEqual(await layout(), initial);
+    await refresh({ error: "Network unavailable" });
+    await section.getByRole("alert").waitFor();
+    const release = {
+      rid: 1, currentVersion: "2.0.0", version: "2.1.0",
+      body: "### Changes\n\n" + "- **Faster** `builds` via [CI](https://github.com/)\n".repeat(30),
+    };
+    await refresh(release);
+    const notes = section.locator(".markdown-content");
+    await notes.getByRole("heading", { name: "Changes" }).waitFor();
+    assert.equal(await notes.locator("li strong").first().innerText(), "Faster");
+    assert.equal(await notes.locator("li code").first().innerText(), "builds");
+    assert.equal(await notes.locator("a").first().getAttribute("rel"), "noopener noreferrer");
+    await notes.evaluate(el => { el.scrollTop = 100; });
+    const before = await layout();
+    await refresh(release);
+    assert.deepEqual(await layout(), before);
+    assert.equal(await notes.evaluate(el => el.scrollTop), 100);
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    await context.close();
+  }
+});
 
 test("SettingsModal launch-at-login reads OS state, survives unrelated config save failure, rolls back errors, and cleans up on close", async () => {
   const { context, page, pageErrors } = await setupContext({

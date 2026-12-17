@@ -161,7 +161,8 @@ test("an unavailable saved model is preserved as a disabled option with a warnin
 
 test("missing and empty catalogs guide the user to authentication instead of showing all models", () => {
   const render = (catalog?: ProviderCatalog, busy = false) => renderToStaticMarkup(React.createElement(RoleModelSettings, { config: legacy, setConfig: () => {}, catalog, busy }));
-  assert.ok(render(undefined, true).includes(t("正在加载可用模型…")));
+  assert.match(render(undefined, true), /aria-busy="true"/);
+  assert.ok(!render(undefined, true).includes('role-model-note'));
   assert.ok(render().includes(t("模型列表暂不可用，请在上方刷新 Provider 状态。")));
   const empty = { ...catalog, models: catalog.models.map(model => ({ ...model, available: false })) };
   assert.ok(render(empty).includes(t("暂无可用模型，请先在上方登录 Provider 或绑定 API Key，然后刷新状态。")));

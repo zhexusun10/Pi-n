@@ -16,10 +16,10 @@ export function WorkspaceFilePreview({ id, file, onSelectChanges, onClose }: {
   onClose: () => void;
 }) {
   const [result, setResult] = useState<Preview | null>(null);
-  const [retry, setRetry] = useState(0);
+  const [reading, setReading] = useState(true);
   useEffect(() => {
+    if (!reading) return;
     const abort = new AbortController();
-    setResult(null);
     runtimeService.getWorkspaceFilePreview(file.runId, file.path, file.executionId, abort.signal)
       .then(({ path, content }) => {
         if (abort.signal.aborted) return;
@@ -29,9 +29,10 @@ export function WorkspaceFilePreview({ id, file, onSelectChanges, onClose }: {
       })
       .catch(error => {
         if (!abort.signal.aborted) setResult({ error: localizeError(error), retryable: isTransientReadError(error) });
-      });
+      })
+      .finally(() => { if (!abort.signal.aborted) setReading(false); });
     return () => abort.abort();
-  }, [file, retry]);
+  }, [file, reading]);
 
   const path = result && "path" in result ? result.path : file.path;
   const location = file.line ? `${path}:${file.line}` : path;
@@ -55,11 +56,12 @@ export function WorkspaceFilePreview({ id, file, onSelectChanges, onClose }: {
         <div className="changes-pane-summary"><span className="changes-pane-file-count" title={location}>{location}</span></div>
       </div>
       {!result ? (
-        <div className="changes-pane-state" role="status"><Loader2 size={14} className="spin" />{t("正在读取文件…")}</div>
+        <div className="changes-pane-state" role="status" aria-label={t("正在读取文件…")}><Loader2 size={14} className="spin" /></div>
       ) : "error" in result ? (
         <div className="changes-pane-state" role="alert">
           <span>{result.error || t("无法预览文件")}</span>
-          {result.retryable && <button type="button" className="changed-file-diff-retry" onClick={() => setRetry(count => count + 1)}>{t("重试")}</button>}
+          {result.retryable && <button type="button" className="changed-file-diff-retry" disabled={reading}
+            aria-busy={reading} onClick={() => setReading(true)}>{t("重试")}</button>}
         </div>
       ) : !result.lines?.length ? (
         <div className="changes-pane-state">{result.lines ? t("文件为空") : t("二进制文件")}</div>

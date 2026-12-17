@@ -5,7 +5,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#FFFFFF" />
-  <style>:where(html.dark) { color-scheme: dark; background: #1c1c1e; }</style>
+  <!-- Inline style tags make Tauri add a CSP nonce that blocks xterm's runtime styles. -->
+  <link rel="stylesheet" href="/src/theme-init.css" />
   <script src="/theme-init.js"></script>
   <link rel="icon" type="image/svg+xml" href="/assets/icon-dots.svg?v=8" />
   <title>Pi^n</title>

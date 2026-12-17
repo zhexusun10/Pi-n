@@ -368,7 +368,7 @@ test("file changes summary stays blank while a scope switch is still loading", {
     await trigger.click();
     await expect(page.getByTestId("workspace-changes-summary")).toHaveText(/^1 file\b/);
     await page.evaluate(() => window.changesAudit.select(""));
-    await expect(page.getByTestId("workspace-changes-panel")).toContainText("Reading file changes…");
+    await expect(page.getByTestId("workspace-changes-panel").getByRole("status", { name: "Reading file changes…" })).toBeVisible();
     await expect(page.getByTestId("workspace-changes-summary")).toHaveText("");
     release();
     await expect(page.getByTestId("workspace-changes-summary")).toHaveText("No file changes");

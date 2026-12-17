@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Puzzle, Plus, Trash2, RefreshCw, LockKeyhole, Zap } from 'lucide-react';
+import { Puzzle, Plus, Trash2, LockKeyhole, Zap } from 'lucide-react';
+import { SettingsRefreshButton } from './ui/SettingsRefreshButton';
 import { t, localizeError } from '../i18n';
 import { FAST_ID, piExtensions, type PiExtension, type ExtensionOptions } from '../services/piExtensions';
 import { SearchSettingsDialog, preferredProviderLabel } from './WebSearchSettings';
@@ -51,8 +52,10 @@ export function ExtensionSettings({ disabled = false }: { disabled?: boolean }) 
   const mounted = useRef(false);
   const refresh = useCallback(async () => {
     setRefreshing(true);
-    setError('');
-    try { await piExtensions.catalog(true); }
+    try {
+      await piExtensions.catalog(true);
+      if (mounted.current) setError('');
+    }
     catch (err) { if (mounted.current) setError(String(err)); }
     finally { if (mounted.current) setRefreshing(false); }
   }, []);
@@ -99,10 +102,9 @@ export function ExtensionSettings({ disabled = false }: { disabled?: boolean }) 
   return <section className="settings-card extension-settings" aria-labelledby="extension-settings-title">
     <div className="settings-card-title">
       <Puzzle size={16} /><h4 id="extension-settings-title">{t('Pi 全局扩展')}</h4>
-      <button type="button" className="icon-button" aria-label={t('刷新扩展')} disabled={refreshing || disabled} onClick={() => void refresh()}><RefreshCw size={14} /></button>
+      <SettingsRefreshButton label={t('刷新扩展')} busy={refreshing} disabled={disabled} onRefresh={refresh} />
     </div>
     <p className="section-desc">{t('按需启用内置与全局扩展，增强 Agent 能力；移除仅在 Pi^n 中停用，不会卸载原扩展。')}</p>
-    {refreshing && !catalog && <p role="status" className="section-desc">{t('正在读取扩展…')}</p>}
     {error && <p role="alert" className="settings-language-error">{localizeError(error)}</p>}
     {catalog && <>
       <h5>{t('已启用')}</h5>

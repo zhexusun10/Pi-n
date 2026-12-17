@@ -1,0 +1,5 @@
+/* Keep the first paint dark until the main theme tokens load. */
+:where(html.dark) {
+  color-scheme: dark;
+  background: #1c1c1e;
+}

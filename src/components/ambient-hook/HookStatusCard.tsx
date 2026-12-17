@@ -125,8 +125,8 @@ export function HookStatusCard({ group, repository, runId, working, locked, stal
           : "This Hook no longer accepts events. Create a new Hook to run it again."}</p>
           : group.error ? <p className="ambient-hook-problem">{group.error}</p>
           : activity.length ? <Activity item={activity[0]} openRun={context?.openHookRun} />
-          : status && !warnings?.length && <p>{paused ? t("已停止接收新事件。") : status === "active" ? t("暂无触发记录")
-            : badge === "creating" ? t("等待写入文件…") : status === "pending" ? t("正在检查配置…") : t("尚未生成配置文件。")}</p>}
+          : status && status !== "pending" && !warnings?.length && <p>{paused ? t("已停止接收新事件。") : status === "active" ? t("暂无触发记录")
+            : badge === "creating" ? t("等待写入文件…") : t("尚未生成配置文件。")}</p>}
         {warnings?.map(text => <p className="ambient-hook-warning" key={text} role="status">{text}</p>)}
       </div>
     </div>

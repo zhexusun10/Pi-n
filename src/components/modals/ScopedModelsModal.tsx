@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { motion, useIsPresent, useReducedMotion } from "motion/react";
-import { Check, SlidersHorizontal, X } from "lucide-react";
+import { Check, Loader2, SlidersHorizontal, X } from "lucide-react";
 import { t } from "../../i18n";
 import { availableCatalogModels } from "../../modelConfig";
 import { providerAuth, type CacheKeyChange } from "../../services/providerAuth";
@@ -98,7 +98,7 @@ export function ScopedModelsModal({ onClose }: { onClose: () => void }) {
           ? t("自动沿用 Pi 设置。仅在服务商支持 prompt_cache_key 时选择「发送」。")
           : t("勾选要在所有会话和设置中显示的模型。")}</p>
         <div id={listId} className="scoped-model-list" aria-busy={loading}>
-          {loading && <p role="status">{t("正在加载可用模型…")}</p>}
+          {loading && !catalog && <Loader2 className="spin" size={16} role="status" aria-label={t("正在加载可用模型…")} />}
           {!loading && rows.length === 0 && <p>{t("暂无可用模型")}</p>}
           {rows.map(({ key, name, available, cache, cacheId }) => {
             const selected = cacheChanges[cacheId]?.mode ?? cache?.mode;
@@ -130,7 +130,7 @@ export function ScopedModelsModal({ onClose }: { onClose: () => void }) {
           {!loading && rows.length > 0 && <small>{t("已显示 {0} 个模型", visibleCount)}</small>}
           <button type="button" className="settings-cancel-btn" disabled={saving} onClick={close}>{t("取消")}</button>
           <button type="button" className="primary" disabled={saving || loading || !catalog} aria-busy={saving} onClick={() => void save()}>
-            {saving ? t("正在保存…") : <><Check size={14} />{t("保存")}</>}
+            {saving ? <Loader2 className="spin" size={14} /> : <Check size={14} />}{t("保存")}
           </button>
         </footer>
       </motion.section>

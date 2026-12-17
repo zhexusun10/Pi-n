@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { ArrowDownToLine, RefreshCw } from "lucide-react";
+import { ArrowDownToLine, Loader2, RefreshCw } from "lucide-react";
 import { t } from "../../i18n";
 import { branchAheadBehind, type BranchSyncOperation, type WorkspaceBranchState } from "../../hooks/useWorkspaceBranchStatus";
 
@@ -46,14 +46,14 @@ export function WorkspaceBranchMenuSection({ branch, onSynced }: {
     </div>
     <div className="context-menu-divider workspace-branch-menu-divider" />
     {canPull && <button ref={pullButton} type="button" role="menuitem" tabIndex={-1} className="context-menu-item" data-keep-menu-open="true"
-      aria-disabled={busy !== null} onClick={() => void run("pull")}>
-      <ArrowDownToLine size={14} aria-hidden="true" />
-      {busy === "pull" ? t("拉取中…") : "Pull"}
+      aria-disabled={busy !== null} aria-busy={busy === "pull"} onClick={() => void run("pull")}>
+      {busy === "pull" ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <ArrowDownToLine size={14} aria-hidden="true" />}
+      Pull
     </button>}
     <button ref={refreshButton} type="button" role="menuitem" tabIndex={-1} className="context-menu-item" data-keep-menu-open="true"
-      aria-disabled={busy !== null} onClick={() => void run("refresh")}>
-      <RefreshCw size={14} aria-hidden="true" />
-      {busy === "refresh" ? t("刷新中…") : t("刷新Git状态")}
+      aria-disabled={busy !== null} aria-busy={busy === "refresh"} onClick={() => void run("refresh")}>
+      <RefreshCw size={14} aria-hidden="true" className={busy === "refresh" ? "spin" : undefined} />
+      {t("刷新Git状态")}
     </button>
     <div className="context-menu-divider workspace-branch-menu-divider" />
   </>;

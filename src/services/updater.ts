@@ -446,12 +446,9 @@ export class AppUpdaterController {
 
     const run = (async (): Promise<UpdaterSnapshot> => {
       void this.hydrateCurrentVersion();
-      this.emit({
-        status: "checking",
-        error: null,
-        downloadCancelled: false,
-        lastCheckSilent: silent,
-      });
+      // Keep the last result (including errors and cancellations) visible until
+      // the new check settles, so refreshing doesn't collapse the settings pane.
+      this.emit({ status: "checking", lastCheckSilent: silent });
 
       try {
         const update = await this.driver.check({ timeout: this.checkTimeoutMs });
@@ -512,6 +509,7 @@ export class AppUpdaterController {
           status: "error",
           error: classified,
           progress: null,
+          downloadCancelled: false,
           lastCheckedAt: this.now(),
           startupCheckCompleted: true,
           canCancelDownload: false,

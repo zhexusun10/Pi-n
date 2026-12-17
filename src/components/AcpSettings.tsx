@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Plug, RefreshCw } from 'lucide-react';
+import { Check, Copy, Plug } from 'lucide-react';
+import { SettingsRefreshButton } from './ui/SettingsRefreshButton';
 import { localizeError, t } from '../i18n';
 import { addToT3, changeAcpSettings, readAcpSettings, type AcpSettings, type AcpView, type T3SetupResult } from '../services/acpSettings';
 import { copyTextToClipboard } from '../services/externalLink';
@@ -36,7 +37,7 @@ function T3Setup({ disabled }: { disabled: boolean }) {
     </span>
     {success ? <div className="acp-configured"><Check size={14} />{t('已配置')}</div> :
       <button type="button" className="primary" disabled={disabled || adding} aria-busy={adding} onClick={() => void add()}>
-        {adding ? t('正在添加…') : t('添加到 T3 Code')}
+        {t('添加到 T3 Code')}
       </button>}
   </div>;
 }
@@ -49,6 +50,8 @@ export function AcpIntegrationSettings({ disabled }: { disabled: boolean }) {
   const [saving, setSaving] = useState(false);
   const queued = useRef<Partial<AcpSettings> | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [readError, setReadError] = useState('');
   const [copied, setCopied] = useState('');
   const enabled = view?.settings?.enabled;
   const locked = disabled || enabled === undefined;
@@ -70,9 +73,12 @@ export function AcpIntegrationSettings({ disabled }: { disabled: boolean }) {
         const result = await readAcpSettings(controller.signal);
         if (controller.signal.aborted || queued.current) return;
         setView(result);
+        setReadError('');
         if (result?.settings?.enabled) timer = setTimeout(load, 5000);
       } catch (reason) {
-        if (!controller.signal.aborted) setError(String(reason));
+        if (!controller.signal.aborted) setReadError(String(reason));
+      } finally {
+        if (!controller.signal.aborted) setRefreshing(false);
       }
     };
     const onVisibility = () => { if (!document.hidden) setRefresh(n => n + 1); };
@@ -129,8 +135,8 @@ export function AcpIntegrationSettings({ disabled }: { disabled: boolean }) {
     <div className="settings-card-title">
       <Plug size={16} /><h4 id="integrations-settings-title">{t('集成')}</h4>
       <span className="settings-scope-badge">{t('全局')}</span>
-      <button className="icon-button" type="button" aria-label={t('刷新 ACP 状态')} disabled={disabled}
-        onClick={() => { setError(''); setRefresh(n => n + 1); }}><RefreshCw size={14} /></button>
+      <SettingsRefreshButton label={t('刷新 ACP 状态')} busy={refreshing} disabled={disabled}
+        onRefresh={() => { setRefreshing(true); setRefresh(n => n + 1); }} />
     </div>
     <div className="settings-group-surface" aria-busy={saving}>
       <label className="settings-toggle-row">
@@ -190,6 +196,6 @@ export function AcpIntegrationSettings({ disabled }: { disabled: boolean }) {
       </details>
     </>}
     <p className="section-desc acp-note">{t('修改立即生效。关闭接入后，正在运行的任务可正常结束。')}</p>
-    {error && <p role="alert" className="settings-language-error">{localizeError(error)}</p>}
+    {(error || readError) && <p role="alert" className="settings-language-error">{localizeError(error || readError)}</p>}
   </section>;
 }

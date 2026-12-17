@@ -86,8 +86,9 @@ export function RunSelectionBar({ ids, total, moveAction, onToggleAll, onCancel,
         </fieldset>
         {error && <small className="export-error" role="alert">{error}</small>}
         <div className="confirm-actions"><button type="button" className="cancel-btn" disabled={saving} onClick={close}>{t("取消")}</button>
-          <button type="button" className="primary-btn" disabled={saving} onClick={() => void exportSelection()}>
-            {saving && <Loader2 size={14} className="sidebar-btn-spin" />}{saving ? t("正在导出…") : t("确认导出")}</button></div>
+          <button type="button" className="primary-btn" disabled={saving} aria-busy={saving} onClick={() => void exportSelection()}>
+            {saving ? <Loader2 size={14} className="sidebar-btn-spin" /> : <Download size={14} />}
+            {t("确认导出")}</button></div>
       </div>
     </div>, document.body)}
   </>;

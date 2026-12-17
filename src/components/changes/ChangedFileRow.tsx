@@ -224,7 +224,7 @@ export const ChangedFileRow = React.memo(function ChangedFileRow({
     Boolean(item.isRunning), item.source, item.contentVersion, item.nodes ?? [], item.executionIds ?? [], refreshVersion,
   ]);
   const [diffState, setDiffState] = useState<{
-    status: "idle" | "loading" | "loaded" | "error";
+    status: "idle" | "loading" | "loaded" | "error" | "retrying";
     viewScopeKey: string;
     data?: FileDiffResult;
     error?: string;
@@ -277,6 +277,9 @@ export const ChangedFileRow = React.memo(function ChangedFileRow({
     }
     const abort = new AbortController();
     setDiffState((prev) => {
+      if (prev.viewScopeKey === viewScopeKey && (prev.status === "error" || prev.status === "retrying")) {
+        return { ...prev, status: "retrying" };
+      }
       const keepPrevData = prev.viewScopeKey === viewScopeKey ? prev.data : undefined;
       return {
         status: keepPrevData ? "loaded" : "loading",
@@ -374,15 +377,15 @@ export const ChangedFileRow = React.memo(function ChangedFileRow({
                 </div>
               )}
               {(diffState.status === "loading" || diffState.status === "idle" || diffState.viewScopeKey !== viewScopeKey) && (
-                <div className="changed-file-diff-message">
+                <div className="changed-file-diff-message" role="status" aria-label={t("正在加载变更内容…")}>
                   <Loader2 size={12} className="spin" aria-hidden="true" />
-                  <span>{t("正在加载变更内容…")}</span>
                 </div>
               )}
-              {diffState.viewScopeKey === viewScopeKey && diffState.status === "error" && (
+              {diffState.viewScopeKey === viewScopeKey && (diffState.status === "error" || diffState.status === "retrying") && (
                 <div className="changed-file-diff-message is-error">
                   <span>{t("加载变更内容失败")}</span>
-                  <button type="button" className="changed-file-diff-retry" onClick={handleRetry}>
+                  <button type="button" className="changed-file-diff-retry" onClick={handleRetry}
+                    disabled={diffState.status === "retrying"} aria-busy={diffState.status === "retrying"}>
                     {t("重试")}
                   </button>
                 </div>

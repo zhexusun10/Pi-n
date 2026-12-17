@@ -152,6 +152,3 @@
   .extension-config-body { padding: 12px; }
   .web-search-provider > div:first-child { min-width: 40%; }
 }
-
-.extension-config-saving { margin-left: auto; font-size: 12px; color: var(--text-secondary); }
-.extension-config-saving + .extension-config-close { margin-left: 0; }

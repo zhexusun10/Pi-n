@@ -4,9 +4,9 @@ import {
   ArrowUpCircle,
   CheckCircle2,
   Download,
+  ExternalLink,
   Info,
   Loader2,
-  RefreshCw,
   RotateCw,
   X,
 } from "lucide-react";
@@ -16,8 +16,11 @@ import {
   UPDATER_RELEASES_URL,
   type AppUpdaterController,
   type UpdaterErrorInfo,
+  type UpdaterProgress,
 } from "../services/updater";
 import { useAppUpdater } from "../hooks/useAppUpdater";
+import { MarkdownRenderer } from "./MarkdownRenderer";
+import { SettingsRefreshButton } from "./ui/SettingsRefreshButton";
 
 function formatVersion(version: string | null | undefined): string {
   if (!version) return "";
@@ -91,6 +94,37 @@ export function localizedUpdaterErrorBody(error: UpdaterErrorInfo): string {
   }
 }
 
+function DownloadProgress({ progress, cancelling }: { progress: UpdaterProgress; cancelling: boolean }) {
+  const { downloadedBytes, totalBytes, percent } = progress;
+  return (
+    <div className="update-settings-progress-wrap">
+      <div className="update-settings-progress-meta">
+        <span>
+          {cancelling
+            ? t("正在取消下载…")
+            : percent !== null ? t("正在下载更新… {0}%", percent) : t("正在下载更新…")}
+        </span>
+        <span className="update-settings-progress-bytes">
+          {formatUpdaterBytes(downloadedBytes)}{totalBytes ? ` / ${formatUpdaterBytes(totalBytes)}` : ""}
+        </span>
+      </div>
+      <div
+        className="update-settings-progress-track"
+        role="progressbar"
+        aria-label={t("更新下载进度")}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent ?? undefined}
+      >
+        <div
+          className={`update-settings-progress-fill${percent === null ? " is-indeterminate" : ""}`}
+          style={percent !== null ? { width: `${percent}%` } : undefined}
+        />
+      </div>
+    </div>
+  );
+}
+
 export interface UpdateSettingsProps {
   disabled?: boolean;
   controller?: AppUpdaterController;
@@ -112,296 +146,133 @@ export const UpdateSettings: React.FC<UpdateSettingsProps> = ({
     return () => cancelAnimationFrame(frame);
   }, [focusUpdate]);
 
-  const {
-    snapshot,
-    checkForUpdates,
-    installAndRestart,
-    cancelDownload,
-    retry,
-    restartApp,
-  } = useAppUpdater({ controller });
-
-  const busy =
-    snapshot.status === "checking" ||
-    snapshot.status === "downloading" ||
-    snapshot.status === "cancelling" ||
-    snapshot.status === "installing" ||
-    snapshot.status === "restarting";
-
-  const versionText = formatVersion(
-    snapshot.currentVersion ?? snapshot.availableUpdate?.currentVersion,
-  );
+  const { snapshot, checkForUpdates, installAndRestart, cancelDownload, restartApp } = useAppUpdater({ controller });
+  const { status, availableUpdate: update, error, progress } = snapshot;
+  const checking = status === "checking";
+  const downloading = status === "downloading" || status === "cancelling";
+  const installed = status === "ready-to-restart" || status === "restarting";
+  const busy = checking || downloading || status === "installing" || installed;
+  const versionText = formatVersion(snapshot.currentVersion ?? update?.currentVersion);
   const checkedTime = formatTimestamp(snapshot.lastCheckedAt);
-  const update = snapshot.availableUpdate;
   const formattedDate = formatDate(update?.date ?? null);
-  const progress = snapshot.progress;
+  const upToDate = snapshot.lastCheckedAt !== null && !update && !error;
 
   return (
-    <section
-      ref={updateSectionRef}
-      className="settings-card update-settings"
-      aria-labelledby="update-settings-title"
-    >
+    <section ref={updateSectionRef} className="settings-card update-settings" aria-labelledby="update-settings-title">
       <div className="settings-card-title">
         <ArrowUpCircle size={16} aria-hidden="true" />
         <h4 id="update-settings-title">{t("应用更新")}</h4>
-        {versionText && (
-          <span className="update-settings-version-pill" data-testid="updater-current-version">
-            {versionText}
-          </span>
-        )}
-        {snapshot.supported && (
-          <button
-            type="button"
-            className="update-settings-check-btn"
-            disabled={disabled || busy}
-            onClick={() => void checkForUpdates({ silent: false })}
-          >
-            <RefreshCw
-              size={13}
-              aria-hidden="true"
-              className={snapshot.status === "checking" ? "update-settings-spin" : undefined}
-            />
-            <span>{snapshot.status === "checking" ? t("正在检查…") : t("检查更新")}</span>
-          </button>
-        )}
+        <a className="update-settings-releases" href={UPDATER_RELEASES_URL} target="_blank" rel="noopener noreferrer">
+          GitHub Releases <ExternalLink size={12} aria-hidden="true" />
+        </a>
       </div>
 
-      {!snapshot.supported ? (
-        <div className="update-settings-status-row" role="status">
-          <Info size={15} aria-hidden="true" />
-          <div className="update-settings-status-body">
-            <strong>{t("当前为浏览器模式")}</strong>
-            <p>
-              {t(
-                "应用内更新仅在 Pi^n 桌面端中可用，可在 GitHub Releases 下载桌面安装包。",
-              )}
-            </p>
-          </div>
-        </div>
-      ) : (
-        <>
-          {snapshot.status === "checking" && (
-            <div className="update-settings-status-row" role="status">
-              <Loader2 size={15} className="update-settings-spin" aria-hidden="true" />
-              <div className="update-settings-status-body">
-                <p>{t("正在检查 GitHub Releases 中的最新签名版本…")}</p>
-              </div>
-            </div>
-          )}
-
-          {snapshot.status === "up-to-date" && (
-            <div className="update-settings-status-row is-success" role="status">
-              <CheckCircle2 size={15} aria-hidden="true" />
-              <div className="update-settings-status-body">
-                <strong>
-                  {versionText
-                    ? t("当前已是最新版本（{0}）", versionText)
-                    : t("当前已是最新版本")}
-                </strong>
-                {checkedTime && <p>{t("上次检查：{0}", checkedTime)}</p>}
-              </div>
-            </div>
-          )}
-
-          {snapshot.status === "ready-to-restart" && (
-            <div className="update-settings-status-row is-success" role="status">
-              <CheckCircle2 size={15} aria-hidden="true" />
-              <div className="update-settings-status-body">
-                <strong>{t("更新已安装，等待重启")}</strong>
-                <p>
-                  {snapshot.error
-                    ? localizedUpdaterErrorBody(snapshot.error)
-                    : t("立即重启 Pi^n 以切换到新版本。")}
-                </p>
-                {snapshot.error?.rawMessage && (
-                  <p className="update-settings-error-detail">{snapshot.error.rawMessage}</p>
-                )}
-                <div className="update-settings-actions">
-                  <button
-                    type="button"
-                    className="update-settings-primary-btn"
-                    disabled={disabled}
-                    onClick={() => void restartApp()}
-                  >
-                    <RotateCw size={13} aria-hidden="true" />
-                    <span>{t("立即重启")}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {snapshot.status === "restarting" && (
-            <div className="update-settings-status-row" role="status">
-              <Loader2 size={15} className="update-settings-spin" aria-hidden="true" />
-              <div className="update-settings-status-body">
-                <p>
-                  {snapshot.platform === "windows"
-                    ? t("已交由 Windows 安装程序更新并重启 Pi^n…")
-                    : t("正在重启 Pi^n…")}
-                </p>
-              </div>
-            </div>
-          )}
-
-          {snapshot.status === "error" && snapshot.error && (
-            <div
-              className={`update-settings-status-row ${
-                snapshot.error.kind === "unsigned-unavailable" ? "is-warning" : "is-error"
-              }`}
-              role="alert"
-            >
-              {snapshot.error.kind === "unsigned-unavailable" ? (
-                <Info size={15} aria-hidden="true" />
+      <div className="settings-group-surface">
+        <div className="settings-path-box">
+          <div className="settings-path-meta" role="status" aria-busy={checking}>
+            <strong>
+              {snapshot.supported ? "Pi^n" : t("当前为浏览器模式")}
+              {versionText && <span data-testid="updater-current-version"> {versionText}</span>}
+            </strong>
+            <span className="settings-path-label update-settings-summary">
+              {!snapshot.supported ? (
+                t("应用内更新仅在 Pi^n 桌面端中可用，可在 GitHub Releases 下载桌面安装包。")
               ) : (
-                <AlertTriangle size={15} aria-hidden="true" />
+                <>
+                  {upToDate && <span><CheckCircle2 size={13} aria-hidden="true" />{t("当前已是最新版本")}</span>}
+                  <span>{t("上次检查：{0}", checkedTime ?? "—")}</span>
+                </>
               )}
-              <div className="update-settings-status-body">
-                <strong>{localizedUpdaterErrorTitle(snapshot.error)}</strong>
-                <p>{localizedUpdaterErrorBody(snapshot.error)}</p>
-                {snapshot.error.kind !== "unsigned-unavailable" && (
-                  <p className="update-settings-error-detail">{snapshot.error.rawMessage}</p>
-                )}
-                <div className="update-settings-actions">
-                  <button
-                    type="button"
-                    className="update-settings-secondary-btn"
-                    disabled={disabled || busy}
-                    onClick={() => void retry()}
-                  >
-                    <RefreshCw size={13} aria-hidden="true" />
-                    <span>{t("重试")}</span>
-                  </button>
-                </div>
-              </div>
+            </span>
+          </div>
+          {snapshot.supported && (
+            <SettingsRefreshButton
+              className="settings-path-copy-btn update-settings-check-btn"
+              label={t("检查更新")}
+              busy={checking}
+              disabled={disabled || busy}
+              onRefresh={() => void checkForUpdates({ silent: false })}
+            />
+          )}
+        </div>
+
+        {installed && (
+          <div className="settings-path-box">
+            <div className="settings-path-meta" role="status">
+              {status === "restarting" ? (
+                <strong>{snapshot.platform === "windows"
+                  ? t("已交由 Windows 安装程序更新并重启 Pi^n…")
+                  : t("正在重启 Pi^n…")}</strong>
+              ) : (
+                <>
+                  <strong>{t("更新已安装，等待重启")}</strong>
+                  <span className="settings-path-label">
+                    {error ? localizedUpdaterErrorBody(error) : t("立即重启 Pi^n 以切换到新版本。")}
+                  </span>
+                  {error?.rawMessage && <p className="update-settings-error-detail">{error.rawMessage}</p>}
+                </>
+              )}
             </div>
-          )}
+            {status === "ready-to-restart" && (
+              <button type="button" className="primary" disabled={disabled} onClick={() => void restartApp()}>
+                <RotateCw size={13} aria-hidden="true" />{t("立即重启")}
+              </button>
+            )}
+          </div>
+        )}
 
-          {update && snapshot.status !== "ready-to-restart" && snapshot.status !== "restarting" && (
-            <div className="update-settings-panel" data-testid="updater-available-panel">
-              <div className="update-settings-panel-header">
-                <span className="update-settings-version-transition">
-                  <span>{t("发现新版本")}</span>
-                  {update.currentVersion && (
-                    <>
-                      <code>{formatVersion(update.currentVersion)}</code>
-                      <span aria-hidden="true">→</span>
-                    </>
-                  )}
-                  <code>{formatVersion(update.version)}</code>
-                </span>
-                {formattedDate && (
-                  <span className="update-settings-date">{t("发布于 {0}", formattedDate)}</span>
-                )}
-              </div>
-
-              <div className="update-settings-notes-wrap">
-                <span className="update-settings-notes-label">{t("更新日志")}</span>
-                <div className="update-settings-notes">
-                  {update.body || t("此版本未附带更新说明，可在 GitHub Releases 中查看完整变更记录。")}
-                </div>
-              </div>
-
-              {snapshot.downloadCancelled && snapshot.status === "available" && (
-                <p className="section-desc" role="status">
-                  {t("已取消下载。您可以随时重试安装。")}
-                </p>
-              )}
-
-              {(snapshot.status === "downloading" || snapshot.status === "cancelling") && progress && (
-                <div className="update-settings-progress-wrap">
-                  <div className="update-settings-progress-meta">
-                    <span>
-                      {snapshot.status === "cancelling"
-                        ? t("正在取消下载…")
-                        : progress.percent !== null
-                          ? t("正在下载更新… {0}%", progress.percent)
-                          : t("正在下载更新…")}
-                    </span>
-                    <span className="update-settings-progress-bytes">
-                      {progress.totalBytes
-                        ? `${formatUpdaterBytes(progress.downloadedBytes)} / ${formatUpdaterBytes(progress.totalBytes)}`
-                        : formatUpdaterBytes(progress.downloadedBytes)}
-                    </span>
-                  </div>
-                  <div
-                    className="update-settings-progress-track"
-                    role="progressbar"
-                    aria-label={t("更新下载进度")}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={progress.percent ?? undefined}
-                  >
-                    <div
-                      className={`update-settings-progress-fill${
-                        progress.percent === null ? " is-indeterminate" : ""
-                      }`}
-                      style={progress.percent !== null ? { width: `${progress.percent}%` } : undefined}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {snapshot.status === "installing" && (
-                <div className="update-settings-status-row" role="status">
-                  <Loader2 size={15} className="update-settings-spin" aria-hidden="true" />
-                  <div className="update-settings-status-body">
-                    <p>
-                      {snapshot.platform === "windows"
-                        ? t("正在启动 Windows 安装程序，Pi^n 将自动关闭并重启…")
-                        : t("正在安装更新并准备重启，请勿关闭 Pi^n…")}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              <div className="update-settings-actions">
-                {snapshot.status === "downloading" || snapshot.status === "cancelling" ? (
-                  <button
-                    type="button"
-                    className="update-settings-secondary-btn"
-                    disabled={disabled || !snapshot.canCancelDownload}
-                    onClick={cancelDownload}
-                  >
-                    <X size={13} aria-hidden="true" />
-                    <span>
-                      {snapshot.status === "cancelling" ? t("正在取消…") : t("取消下载")}
-                    </span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="update-settings-primary-btn"
-                    disabled={disabled || busy}
-                    onClick={() => void installAndRestart()}
-                  >
-                    <Download size={13} aria-hidden="true" />
-                    <span>
-                      {snapshot.downloadCancelled || snapshot.error
-                        ? t("重试安装并重启")
-                        : t("安装并重启")}
-                    </span>
-                  </button>
-                )}
-              </div>
+        {error && !installed && (
+          <div className={`settings-path-box update-settings-alert ${error.kind === "unsigned-unavailable" ? "is-warning" : "is-error"}`} role="alert">
+            {error.kind === "unsigned-unavailable" ? <Info size={15} aria-hidden="true" /> : <AlertTriangle size={15} aria-hidden="true" />}
+            <div className="update-settings-status-body">
+              <strong>{localizedUpdaterErrorTitle(error)}</strong>
+              <p>{localizedUpdaterErrorBody(error)}</p>
+              {error.kind !== "unsigned-unavailable" && <p className="update-settings-error-detail">{error.rawMessage}</p>}
             </div>
-          )}
+          </div>
+        )}
 
-          {snapshot.status === "idle" && (
-            <p className="section-desc">
-              {t("点击「检查更新」获取最新版本。")}
-            </p>
-          )}
-        </>
-      )}
-
-      <p className="update-settings-footnote">
-        {t("全部发布版本与更新日志均可在 GitHub Releases 查看：")}{" "}
-        <a href={UPDATER_RELEASES_URL} target="_blank" rel="noopener noreferrer">
-          GitHub Releases
-        </a>
-      </p>
+        {update && !installed && (
+          <>
+            <div className="settings-path-box" data-testid="updater-available-panel">
+              <div className="settings-path-meta" role="status">
+                <strong>{t("发现新版本 Pi^n {0}", formatVersion(update.version))}</strong>
+                {formattedDate && <span className="settings-path-label">{t("发布于 {0}", formattedDate)}</span>}
+                {snapshot.downloadCancelled && <span className="settings-path-label">{t("已取消下载。您可以随时重试安装。")}</span>}
+                {downloading && progress && <DownloadProgress progress={progress} cancelling={status === "cancelling"} />}
+                {status === "installing" && (
+                  <span className="settings-path-label">
+                    {snapshot.platform === "windows"
+                      ? t("正在启动 Windows 安装程序，Pi^n 将自动关闭并重启…")
+                      : t("正在安装更新并准备重启，请勿关闭 Pi^n…")}
+                  </span>
+                )}
+              </div>
+              {downloading ? (
+                <button type="button" className="secondary" disabled={disabled || !snapshot.canCancelDownload}
+                  aria-busy={status === "cancelling"} onClick={cancelDownload}>
+                  <X size={13} aria-hidden="true" />{t("取消下载")}
+                </button>
+              ) : (
+                <button type="button" className="primary" disabled={disabled || busy} onClick={() => void installAndRestart()}>
+                  {status === "installing"
+                    ? <Loader2 size={13} className="update-settings-spin" aria-hidden="true" />
+                    : <Download size={13} aria-hidden="true" />}
+                  {snapshot.downloadCancelled || error ? t("重试安装并重启") : t("安装并重启")}
+                </button>
+              )}
+            </div>
+            <div className="update-settings-notes">
+              <h5>{t("更新日志")}</h5>
+              {update.body ? (
+                <MarkdownRenderer content={update.body} />
+              ) : (
+                <p>{t("此版本未附带更新说明，可在 GitHub Releases 中查看完整变更记录。")}</p>
+              )}
+            </div>
+          </>
+        )}
+      </div>
     </section>
   );
 };

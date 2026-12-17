@@ -129,9 +129,10 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = React.memo(({
             type="button"
             className="floating-update-btn"
             disabled={!snapshot.canCancelDownload}
+            aria-busy={snapshot.status === "cancelling"}
             onClick={onCancelDownload}
           >
-            <span>{snapshot.status === "cancelling" ? t("正在取消…") : t("取消下载")}</span>
+            <span>{t("取消下载")}</span>
           </button>
         )}
         {snapshot.status === "ready-to-restart" && (

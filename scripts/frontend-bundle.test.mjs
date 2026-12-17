@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { fixtureSummaries, fixtureFileChanges, fixtureExecutionPage } from "./fixtures/current-api.mjs";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -350,8 +350,18 @@ async function assertTerminalStyles(dock) {
   assert.equal(await input.evaluate(el => getComputedStyle(el).opacity), "0");
 }
 
-test("terminal layout and hidden input styles survive a failed lazy stylesheet and a workspace switch", { timeout: 20_000 }, async () => {
+test("terminal layout and hidden input styles survive desktop CSP, a failed lazy stylesheet and a workspace switch", { timeout: 20_000 }, async () => {
   const { context, page, errors } = await setupPage({ twoProjects: true });
+  // Tauri adds a style nonce only when the built HTML contains a <style> tag.
+  // With a nonce, browsers ignore 'unsafe-inline' for runtime styles, including xterm's cell sizing.
+  const { app } = JSON.parse(await readFile(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+  await page.route(`${origin}/`, async route => {
+    const response = await route.fetch();
+    const html = await response.text();
+    const body = html.replace(/<style\b/gi, '<style nonce="terminaltest"');
+    const csp = body === html ? app.security.csp : app.security.csp.replace("style-src", "style-src 'nonce-terminaltest'");
+    await route.fulfill({ response, body, headers: { ...response.headers(), "Content-Security-Policy": csp } });
+  });
   await page.route("**/api/terminal_create", route => route.fulfill({ json: { result: { sessionId: "shell", shell: "sh", cwd: "/mock/lazy-project" } } }));
   await page.route("**/api/terminal_read", route => route.fulfill({ json: { result: { chunks: [], cursor: 0, more: false, exited: false } } }));
   try {
@@ -363,6 +373,8 @@ test("terminal layout and hidden input styles survive a failed lazy stylesheet a
     await page.getByTestId("composer-tools").click();
     await page.getByTestId("composer-terminal-action").click();
     await assertTerminalStyles(dock);
+    assert.equal(await dock.locator(".workspace-terminal-card").evaluate(el => el.offsetWidth === el.parentElement.clientWidth), true);
+    assert.match(await dock.locator(".xterm-rows").evaluate(el => getComputedStyle(el).fontFamily), /mono|menlo|consolas/i);
     await page.locator("button.project-workspace-item", { hasText: "Other" }).click();
     await dock.waitFor({ state: "hidden" });
     assert.equal(await dock.evaluate(el => el.hidden), true);

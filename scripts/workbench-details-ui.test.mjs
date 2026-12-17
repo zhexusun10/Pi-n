@@ -660,8 +660,8 @@ test("working indicator and footer controls follow the message stream bottom ins
     branchStatus = { ...branchStatus, commit: '5678abcd' };
     await refresh.click();
     await menu.getByText('5678abcd', { exact: true }).waitFor();
-    const refreshing = menu.getByRole('menuitem', { name: '刷新中…', exact: true });
-    assert.equal(await refreshing.getAttribute('aria-disabled'), 'true');
+    assert.equal(await refresh.getAttribute('aria-busy'), 'true');
+    assert.equal(await refresh.getAttribute('aria-disabled'), 'true');
     assert.equal(await pull.count(), 0, 'local status is visible while the remote fetch is still pending');
     fetchReply.resolve();
     await pull.waitFor();

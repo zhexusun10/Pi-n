@@ -16,7 +16,7 @@
   --sidebar-padding-left: calc(var(--sidebar-label-inset) - var(--sidebar-heading-inset));
   /* The 16px Add icon extends 2px beyond the centered 12px status slot. */
   --sidebar-padding-right: calc(var(--sidebar-padding-left) + 2px);
-  --sidebar-footer-inset: 4px;
+  --sidebar-footer-inset: 6px;
   /* Center the 26px Add button over the card's 12px status slot. */
   --sidebar-action-inset: calc(var(--sidebar-heading-inset) - 7px);
   --sidebar-brand-gap: 13px;

@@ -740,7 +740,7 @@
   gap: 4px;
   padding-inline-end: var(--sidebar-action-inset);
   margin-top: auto;
-  padding-top: calc(var(--sidebar-footer-inset) + 1px);
+  padding-top: var(--sidebar-footer-inset);
   flex-shrink: 0;
   animation: sidebarItemFadeIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) backwards;
   animation-delay: 90ms;
@@ -753,13 +753,13 @@
   justify-content: flex-start;
   gap: 8px;
   flex: 1;
-  padding: 8px calc(var(--sidebar-heading-inset) - var(--border-width));
+  padding: 7px calc(var(--sidebar-heading-inset) - var(--border-width));
   border-radius: var(--sidebar-card-radius);
   border: var(--border-width) solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font-size: 13px;
-  line-height: 18px;
+  line-height: 19px;
   font-weight: var(--font-weight-medium);
   cursor: pointer;
   transition:

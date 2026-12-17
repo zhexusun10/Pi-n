@@ -179,7 +179,6 @@ export class AutostartController {
       this.emit({
         status: "loading",
         loading: true,
-        error: null,
       });
 
       try {
