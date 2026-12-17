@@ -215,6 +215,14 @@ fn preview_target(roots: &[PathBuf], raw: &str) -> ApiResult<(String, PathBuf)> 
     let target = match resolve_open_file_target(roots, &name) {
         Ok(target) => target,
         Err(missing) if raw == name && !name.contains('/') => {
+            // Prose links often omit the Markdown extension. Prefer the root
+            // document to an unrelated nested file, but never shadow an exact hit.
+            if matches!(raw, "README" | "CHANGELOG") {
+                let markdown = format!("{raw}.md");
+                if let Ok(target) = resolve_open_file_target(roots, &markdown) {
+                    return Ok((markdown, target));
+                }
+            }
             // Bare names in prose are useful only when unambiguous. Reuse the
             // project file picker, but never trust its results as read targets.
             let Some(root) = roots.iter().find(|root| root.is_dir()) else {

@@ -647,6 +647,20 @@ fn workspace_file_preview_reads_scoped_text_without_opening_or_escaping_the_run(
             serde_json::json!({"path":"src/lib.rs", "content":"first\nsecond\n"})
         );
     }
+    write_open_file(&source, "README.md", "source readme");
+    write_open_file(&worktree, "README.zh-CN.md", "translation");
+    write_open_file(&worktree, "docs/README.md", "nested");
+    assert_eq!(
+        read("README").unwrap(),
+        serde_json::json!({"path":"README.md", "content":"source readme"})
+    );
+    write_open_file(&worktree, "README.md", "workspace readme");
+    assert_eq!(read("README").unwrap()["content"], "workspace readme");
+    write_open_file(&worktree, "README", "exact");
+    assert_eq!(read("README").unwrap()["content"], "exact");
+    write_open_file(&worktree, "CHANGELOG.md", "changes");
+    assert_eq!(read("CHANGELOG").unwrap()["path"], "CHANGELOG.md");
+    assert!(read("docs/README").is_err());
     assert_eq!(read("src/中文 guide.md").unwrap()["content"], "hello");
     assert!(read("src/file.bin").unwrap()["content"].is_null());
     write_open_file(&worktree, "other/lib.rs", "ambiguous");

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Clicking `README` or `CHANGELOG` in a reply now previews the corresponding root `.md` file when the exact filename is absent.
+
 ## [2.8.0] - 2026-12-17
 
 ### Added
