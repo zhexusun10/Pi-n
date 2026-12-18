@@ -26,6 +26,7 @@ interface ResultDetails {
   truncation?: { truncated?: boolean };
   backgroundStatus?: unknown;
   bashStatus?: unknown;
+  exitCode?: unknown;
   jobId?: unknown;
 }
 
@@ -47,8 +48,11 @@ export function toolResultStatus(
     if (!failed && details?.backgroundStatus === "launched") return "background";
     if (!failed && toolName === "bash" && !details?.backgroundStatus) {
       if (details?.bashStatus === "background") return "background";
-      if (!details?.bashStatus && ((typeof details?.jobId === "string" && details.jobId.length > 0) ||
-          (text.startsWith("Started background bash job ") && text.includes("\nFull output: ")))) return "background";
+      // Native Bash (including Code Mode) can echo receipt text without a bashStatus.
+      if (!details?.bashStatus && typeof details?.exitCode !== "number") {
+        if (typeof details?.jobId === "string" && details.jobId.length > 0) return "background";
+        if (text.startsWith("Started background bash job ") && text.includes("\nFull output: ")) return "background";
+      }
     }
   }
   return failed ? "error" : "success";

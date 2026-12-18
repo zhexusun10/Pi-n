@@ -2,14 +2,20 @@
 //! stops to earlier receipts without copying private entries to the UI.
 use super::*;
 
+struct Launch {
+    call: String,
+    display: String,
+    tool: &'static str,
+}
+
 #[derive(Default)]
 pub(super) struct BackgroundCalls<'a> {
-    launched: HashMap<String, (String, &'static str)>,
+    launched: HashMap<String, Launch>,
     early_stops: HashMap<String, &'a str>,
 }
 
 impl<'a> BackgroundCalls<'a> {
-    pub(super) fn receipt(&mut self, msg: &Value) -> Option<Value> {
+    pub(super) fn receipt(&mut self, msg: &Value, display: &str) -> Option<Value> {
         let tool = match msg["toolName"].as_str() {
             Some("bash") => "bash",
             Some("codemode") if msg["details"]["backgroundStatus"] == "launched" => "codemode",
@@ -20,7 +26,16 @@ impl<'a> BackgroundCalls<'a> {
         if msg["isError"] == true || job.is_empty() || call.is_empty() {
             return None;
         }
-        self.launched.insert(job.into(), (call.into(), tool));
+        // Validate hidden frames with Pi's original ID, but settle this
+        // receipt's display row even after a later turn reuses the ID.
+        self.launched.insert(
+            job.into(),
+            Launch {
+                call: call.into(),
+                display: display.into(),
+                tool,
+            },
+        );
         let stop = self.early_stops.remove(job)?;
         self.completion(stop)
     }
@@ -37,7 +52,7 @@ impl<'a> BackgroundCalls<'a> {
             &entry["details"]
         };
         let job = data["jobId"].as_str()?;
-        let Some((call, tool)) = self.launched.get(job) else {
+        let Some(Launch { call, tool, .. }) = self.launched.get(job) else {
             // A stop appends synchronously, even while the launch receipt
             // is still in a tool_result hook. Show it after that receipt.
             if stopped {
@@ -57,6 +72,7 @@ impl<'a> BackgroundCalls<'a> {
             legacy_result(&entry, job)?
         } else {
             if frame["type"] != "pi_n_bash_result"
+                || (!frame["jobId"].is_null() && frame["jobId"] != job)
                 || frame["toolCallId"] != *call
                 || frame["toolName"].as_str().unwrap_or("bash") != *tool
             {
@@ -66,7 +82,7 @@ impl<'a> BackgroundCalls<'a> {
         };
         end["type"] = "tool_execution_end".into();
         end["toolName"] = (*tool).into();
-        end["toolCallId"] = self.launched.remove(job)?.0.into();
+        end["toolCallId"] = self.launched.remove(job)?.display.into();
         if end["toolName"] == "codemode" {
             let script = if stopped {
                 &frame["result"]["details"]

@@ -122,6 +122,7 @@ pub(super) fn release_if_idle(
 }
 
 struct BackgroundJob {
+    job_id: Option<String>,
     tool: &'static str,
     done: bool,
 }
@@ -157,7 +158,8 @@ impl BackgroundJobs {
         // Older Bash frames omit the tool name. The launch owns the identity
         // even when a late receipt or shutdown races completion.
         let tool = if event["toolName"] == "codemode" { "codemode" } else { "bash" };
-        self.reported.insert(id.to_owned(), BackgroundJob { tool, done: false });
+        let job_id = event["jobId"].as_str().map(str::to_owned);
+        self.reported.insert(id.to_owned(), BackgroundJob { tool, job_id, done: false });
         Some((id, tool))
     }
 
@@ -165,8 +167,14 @@ impl BackgroundJobs {
         self.reported.contains_key(id)
     }
 
-    pub(super) fn finish(&mut self, id: &str) -> Option<&'static str> {
+    pub(super) fn finish(&mut self, id: &str, job_id: Option<&str>) -> Option<&'static str> {
         let job = self.reported.get_mut(id)?;
+        // Both IDs belong to the launch. A stale or mismatched terminal
+        // frame must not consume this job or close its file observation.
+        // Legacy launch/result pairs have no job ID on either frame.
+        if job.job_id.as_deref() != job_id {
+            return None;
+        }
         (!std::mem::replace(&mut job.done, true)).then_some(job.tool)
     }
 
@@ -177,7 +185,9 @@ impl BackgroundJobs {
     pub(super) fn is_intermediate(&mut self, event: &Value) -> bool {
         if event["type"] == "tool_execution_start" {
             if let Some(id) = event["toolCallId"].as_str() {
-                self.reported.remove(id);
+                if self.reported.get(id).is_some_and(|job| job.done) {
+                    self.reported.remove(id);
+                }
             }
             return false;
         }

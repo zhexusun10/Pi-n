@@ -495,6 +495,7 @@ fn compact_result_details(
             && match source.and_then(|d| d["bashStatus"].as_str()) {
                 Some("background") => true,
                 Some(_) => false,
+                None if details.contains_key("exitCode") => false,
                 None => source.and_then(|d| d["jobId"].as_str()).is_some_and(|id| !id.is_empty())
                     || (text.starts_with("Started background bash job ") && text.contains("\nFull output: ")),
             };
@@ -2249,18 +2250,22 @@ mod tests {
                 ]}}}),
             json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"echo",
                 "result":{"details":{"bashStatus":"completed","exitCode":0}, "content":receipt}}),
+            json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"script/1",
+                "parentToolCallId":"script", "result":{"details":{"exitCode":0}, "content":receipt}}),
         ];
         let raw = events.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n";
         for projection in [TranscriptProjection::Summary, TranscriptProjection::CardShell] {
             let compacted = compact_transcript_chunk_with_options(&raw, 0, false, projection, true);
             let rows: Vec<Value> = compacted.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-            assert_eq!(rows.len(), 7);
+            assert_eq!(rows.len(), 8);
             assert_eq!(rows[4]["result"]["details"]["backgroundStatus"], "launched");
             assert_eq!(rows[5]["result"]["details"]["backgroundStatus"], "stopped");
             assert_eq!(rows[5]["result"]["details"]["piNCalls"]["failed"], 1);
             assert_eq!(rows[5]["result"]["details"]["piNCalls"]["issues"][0]["error"], "cancelled");
             assert_eq!(rows[6]["result"]["details"]["bashStatus"], "completed");
             assert!(rows[6]["result"]["details"]["backgroundStatus"].is_null());
+            assert_eq!(rows[7]["result"]["details"]["exitCode"], 0);
+            assert!(rows[7]["result"]["details"]["backgroundStatus"].is_null());
             assert_eq!(rows[0]["result"]["details"]["backgroundStatus"], "launched");
             assert_eq!(rows[1]["result"]["details"]["backgroundStatus"], "failed");
             assert_eq!(rows[1]["result"]["details"]["exitCode"], 7);

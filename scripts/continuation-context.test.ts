@@ -50,7 +50,7 @@ test('cold context distinguishes lost and stopped jobs on the active branch with
   manager.appendCustomMessageEntry('codemode-background-result', 'other branch', false, { jobId: 'lost' });
   manager.branch(branch);
   const bash = receipt('bash', 'bash');
-  const completed = receipt('completed');
+  const completed = { ...receipt('completed'), toolCallId: lost.toolCallId };
   const stopped = receipt('stopped');
   const cancelled = receipt('cancelled', 'bash');
   const legacy = receipt('legacy', 'bash');
@@ -59,7 +59,10 @@ test('cold context distinguishes lost and stopped jobs on the active branch with
   } });
   for (const launch of [bash, completed, stopped, cancelled, legacy]) manager.appendMessage(launch);
   manager.appendCustomMessageEntry('codemode-background-result', 'success', false, { jobId: 'completed', piNJobResult: {
-    type: 'pi_n_bash_result', toolName: 'codemode', toolCallId: completed.toolCallId,
+    type: 'pi_n_bash_result', jobId: 'completed', toolName: 'codemode', toolCallId: completed.toolCallId,
+  } });
+  manager.appendCustomMessageEntry('codemode-background-result', 'stale', false, { jobId: 'lost', piNJobResult: {
+    type: 'pi_n_bash_result', jobId: 'completed', toolName: 'codemode', toolCallId: completed.toolCallId,
   } });
   manager.appendCustomMessageEntry('bash-background-result', 'failed', false, { jobId: 'legacy' });
   manager.appendCustomEntry('pi-n:background-stop', { jobId: 'stopped', piNJobResult: {

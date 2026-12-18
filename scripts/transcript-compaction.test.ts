@@ -139,6 +139,38 @@ test("background Code Mode joins out-of-order descendants across steers and olde
   }
 });
 
+test("background Bash returns to its original turn when older pages supply the launch", () => {
+  const call = { toolName: "bash", toolCallId: "job" };
+  const args = { command: "echo late", background: false };
+  const start = { type: "tool_execution_start", ...call, args };
+  const promoted = { type: "pi_n_bash_backgrounded", toolCallId: "job" };
+  const receipt = { type: "message", message: { role: "toolResult", ...call,
+    details: { bashStatus: "background", jobId: "abc" }, content: "started" } };
+  const steer = { type: "message_start", message: { role: "user", content: "continue" } };
+  const end = { type: "tool_execution_end", ...call, piNBodyOmitted: true, piNRawRange: [500, 900],
+    result: { details: { bashStatus: "completed", exitCode: 0 } } };
+  const options = { showUserTurns: true, skipFirstUser: false };
+  for (const launch of [[start, promoted], [{ ...start, args: { ...args, background: true } }], [receipt]]) {
+    const events = [...launch, steer, { type: "agent_settled" }, end];
+    const lines = events.map(event => JSON.stringify(event));
+    const state = freshState();
+    const pending = new Map();
+    const offset = (index: number) => Buffer.byteLength(events.slice(0, index).map(line).join(""));
+    state.byteOffset = offset(launch.length);
+    state.leadingFragment = true;
+    let rows = parseTranscriptChunkLines(lines.slice(launch.length), [], pending, state, options).currentItems;
+    for (let index = launch.length - 1; index >= 0; index--) {
+      rows = parsePrependedTranscriptChunk([lines[index]], offset(index), rows, pending, state, options);
+      assert.deepEqual(rows.map(row => row.role ?? row.toolName), ["bash", "user"]);
+    }
+    assert.equal(rows[0].status, "success");
+    assert.equal(rows[0].exitCode, 0);
+    assert.deepEqual(rows[0].rawResultRange, [500, 900]);
+    if (launch[0] !== receipt) assert.equal(rows[0].args?.command, args.command);
+    assert.equal(pending.size, 0);
+  }
+});
+
 test("background Code Mode paged replay preserves turn and process boundaries without settling newer calls", () => {
   const script = { toolName: "codemode", toolCallId: "script" };
   const child = { toolName: "read", toolCallId: "script/1", parentToolCallId: "script" };

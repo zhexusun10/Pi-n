@@ -504,9 +504,12 @@ for (const tool of ["Bash", "Code Mode"]) test(`background ${tool} launch receip
   if (bash) {
     const rpcReceipt = { ...receipt, result: { ...receipt.result, details: { bashStatus: "background", jobId: "abc" } } };
     assert.equal(parse([start, rpcReceipt])[0].status, "background");
-    const echoed = { ...receipt, result: { ...receipt.result, details: { bashStatus: "completed" as const, exitCode: 0 } } };
-    for (const [item] of [parse([start, echoed]), live([start, echoed])]) {
-      assert.equal(item.status, "success", "terminal Bash metadata wins over receipt-like output");
+    for (const details of [{ bashStatus: "completed" as const, exitCode: 0 }, { exitCode: 0 }, {}]) {
+      const echoed = { ...receipt, result: { ...receipt.result, details } };
+      for (const [item] of [parse([start, echoed]), live([start, echoed])]) {
+        assert.equal(item.status, "exitCode" in details ? "success" : "background",
+          "only legacy output without terminal metadata can be a text-only launch");
+      }
     }
   } else {
     const child = { toolName: "read", toolCallId: "async/1", parentToolCallId: "async" };

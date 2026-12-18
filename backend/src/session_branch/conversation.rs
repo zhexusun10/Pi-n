@@ -5,6 +5,7 @@ use crate::model::{BranchPoint, ImageAttachment};
 use serde::Deserialize;
 
 mod background;
+mod call_ids;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -32,6 +33,8 @@ struct Entry<'a> {
 #[serde(rename_all = "camelCase")]
 struct Message<'a> {
     role: &'a str,
+    #[serde(borrow)]
+    tool_call_id: Option<std::borrow::Cow<'a, str>>,
     timestamp: Option<u64>,
     stop_reason: Option<&'a str>,
 }
@@ -178,6 +181,7 @@ impl Prefix<'_> {
         let mut history = History::default();
         let mut opening = true;
         let mut calls = background::BackgroundCalls::default();
+        let mut ids = call_ids::DisplayIds::default();
         for (entry, raw) in &self.entries {
             let user = entry.message.as_ref().filter(|msg| msg.role == "user");
             let mut line = std::borrow::Cow::Borrowed(*raw);
@@ -220,13 +224,25 @@ impl Prefix<'_> {
                 line = std::borrow::Cow::Owned(display.to_string());
             }
             let mut background_end = None;
-            if entry.message.as_ref().is_some_and(|msg| msg.role == "toolResult")
-                && (line.contains("\"image\"") || line.contains("\"jobId\""))
-            {
-                let mut display: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-                background_end = calls.receipt(&display["message"]);
-                if crate::engine::project_session_read_image(&mut display["message"], root, run) {
-                    line = std::borrow::Cow::Owned(display.to_string());
+            if let Some(message) = &entry.message {
+                if message.role == "assistant" {
+                    ids.assistant(&mut line)?;
+                } else if message.role == "toolResult" {
+                    let raw_id = message.tool_call_id.as_deref().unwrap_or_default();
+                    let id = ids.result(raw_id);
+                    if id != raw_id || line.contains("\"image\"") || line.contains("\"jobId\"") {
+                        let mut display: Value =
+                            serde_json::from_str(&line).map_err(|e| e.to_string())?;
+                        let msg = &mut display["message"];
+                        background_end = calls.receipt(msg, &id);
+                        if id != raw_id {
+                            call_ids::remap_result(msg, raw_id, &id);
+                        }
+                        if crate::engine::project_session_read_image(msg, root, run) || id != raw_id
+                        {
+                            line = std::borrow::Cow::Owned(display.to_string());
+                        }
+                    }
                 }
             } else if matches!(entry.kind, "custom_message" | "custom") {
                 background_end = calls.completion(raw);

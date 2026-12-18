@@ -283,7 +283,10 @@ impl PlannerTools<'_> {
             && self.input.request.revision_run_id.is_some()
             && event["type"] == "tool_execution_start"
         {
-            let Some(tool_call_id) = event["toolCallId"].as_str() else {
+            // File snapshots are consumed by the native extension. Its provider
+            // ID can differ from the unique ID used by the execution log.
+            let Some(tool_call_id) = event["piNNativeToolCallId"].as_str()
+                .or_else(|| event["toolCallId"].as_str()) else {
                 return;
             };
             let snapshot = match event["toolName"].as_str() {

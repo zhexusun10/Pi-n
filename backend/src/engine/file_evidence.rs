@@ -145,7 +145,7 @@ mod tests {
                 log.push_str(&format!("{receipt}\n{echo}\n"));
             }
             fs::write(dir.path().join("late.txt"), "OK\n").unwrap();
-            assert_eq!(jobs.finish("call"), Some("bash"));
+            assert_eq!(jobs.finish("call", None), Some("bash"));
             bridge.finish_background("call");
             bridge.insert_result(&mut done);
             log.push_str(&format!("{done}\n"));

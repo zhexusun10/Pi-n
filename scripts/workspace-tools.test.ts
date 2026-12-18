@@ -10,7 +10,8 @@ import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsMana
 import workspacePolicy from '../engine/prompt-extension.ts';
 import { registerWorkspaceTools, workspacePathMapper } from '../engine/workspace-tools.ts';
 import { registerToolFileEvidence } from '../engine/tool-file-evidence.ts';
-import { backgroundScriptContext, type ExtensionAPI } from '../engine/pi-compat.ts';
+import { NestedToolCallRunner } from '../pi/packages/coding-agent/src/core/nested-tool-calls.ts';
+import { backgroundScriptContext, installQueueIdentity, type ExtensionAPI } from '../engine/pi-compat.ts';
 import { createWorkspacePaths } from '../engine/workspace-paths.mjs';
 import { isCaseInsensitive } from '../engine/path-identity.mjs';
 
@@ -52,7 +53,8 @@ test('Direct tool evidence waits for boundary acknowledgements', async () => {
   await after;
 });
 
-test('Direct tool evidence maps background script children and finishes them independently', async () => {
+test('Direct tool evidence maps background script children and finishes them independently', async t => {
+  t.after(installQueueIdentity());
   const hooks = directEvidenceHooks();
   const requests: { phase: string; id: string; args?: unknown }[] = [];
   const ctx = {
@@ -61,17 +63,22 @@ test('Direct tool evidence maps background script children and finishes them ind
       requests.push(JSON.parse(message));
       return true;
     } },
-    async executeTool(toolName: string, input: unknown) {
-      // Pi resets its native counter when the outer launch receipt arrives.
-      const call = { toolName, input, toolCallId: 'script/1', parentToolCallId: 'script' };
+    executeTool: (name: string, args: unknown) => runner.execute('script', name, args),
+  };
+  const runner = new NestedToolCallRunner({
+    getTools: () => [], isSequential: () => false, emit: async () => {},
+    async runToolCall(toolCall, parentToolCallId) {
+      const call = { toolName: toolCall.name, input: toolCall.arguments, toolCallId: toolCall.id, parentToolCallId };
       await hooks.get('tool_call')!(call, ctx);
       await hooks.get('tool_result')!(call, ctx);
-      return { toolCall: { id: call.toolCallId } };
+      return { toolCall, result: { content: [], details: {} }, isError: false };
     },
-  };
+  });
   const script = backgroundScriptContext(ctx as unknown as Parameters<typeof backgroundScriptContext>[0], 'script');
   await script.executeTool('bash', { command: 'echo one > one' });
+  assert.deepEqual(runner.takeRecord('script')?.calls?.calls.map(call => call.id), ['script/1']);
   await script.executeTool('write', { path: 'two', content: 'private body' });
+  runner.clear(); // agent_end must not reset the background script's counter.
   await script.executeTool('edit', { path: 'three' });
   assert.deepEqual(requests.map(({ phase, id }) => [phase, id]), [
     ['begin', 'script/1'], ['finish', 'script/1'],

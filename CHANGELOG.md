@@ -29,11 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed a Node.js 22 loading error that disabled Bash timeouts and background jobs.
 - ACP Direct checks that `/timeout` is available before running it. ACP rejects unsupported `/bg` and `/timeout` requests locally without sending them to a model.
+- ACP Compile keeps Bash commands and Code Mode scripts in the foreground during planning and review.
 - Idle Planner commands use the same project trust settings as the active Planner.
 - **Code Mode only** includes connected MCP tools in the first script prompt and hides their direct declarations.
 - Code Mode shows caught connection errors and truncated output. Loading earlier pages keeps nested calls with their script and preserves their status across follow-ups and restarts.
 - Background Code Mode counts tool usage when calls finish during launch or the script is stopped before launch completes.
+- Background jobs keep their own results, nested calls and file changes when a provider reuses a call ID. Nested calls continue numbering after launch, and Direct forks keep overlapping jobs separate.
 - Bash commands moved to the background stay visible until completion. Reload cancels each job once. When escaping the output would truncate a notification, Piⁿ keeps the full log.
+- Loading older history keeps background Bash commands in their original turn. Commands with a recorded exit code keep their final status even when they print a background launch message.
 - Direct forks preserve background Bash and Code Mode results available at the selected reply. The agent recognizes stopped jobs immediately and can distinguish them from interrupted jobs after a restart.
 - Resuming a legacy Code Mode session preserves its Bash timeout, including in Compile and ACP.
 - With the timeout plugin enabled, Bash uses the current session’s project trust decision for shell settings, including in ACP.

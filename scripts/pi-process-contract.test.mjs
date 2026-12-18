@@ -532,6 +532,9 @@ test('background codemode keeps native Bash, supports /bg stop and wakes idle Di
       const finish = join(directory, 'finish');
       rmSync(finish, { force: true });
       let stopId, settled = 0;
+      // A cold sandbox can still be loading when the launch receipt arrives.
+      // To exercise cancellation of a running child, wait for that child too.
+      const bashStarted = Promise.withResolvers();
       const sessionDir = join(directory, role + '-session');
       mkdirSync(sessionDir);
       const args = ['--session-dir', sessionDir];
@@ -541,6 +544,7 @@ test('background codemode keeps native Bash, supports /bg stop and wakes idle Di
           if (event.type === 'extension_ui_request' && event.title === 'pi-n:tool-file-evidence:v1') {
             send({ type: 'extension_ui_response', id: event.id, confirmed: true });
           }
+          if (event.type === 'tool_execution_start' && event.parentToolCallId === 'cancel' && event.toolName === 'bash') bashStarted.resolve();
           if (event.type === 'tool_execution_end' && event.toolCallId === 'cancel') stopId = event.result.details?.jobId;
           if (event.type === 'agent_settled' && ++settled === 1 && stopId) {
             send({ type: 'get_commands', id: 'commands' });
@@ -550,7 +554,7 @@ test('background codemode keeps native Bash, supports /bg stop and wakes idle Di
           // Change the timer after launch, before letting the next nested call run.
           if (event.id === 'commands' && timeoutEnabled) send({ type: 'prompt', id: 'timer', message: '/timeout 0.1s' });
           else if (event.id === 'commands' || event.id === 'timer') send({ type: 'prompt', id: 'list', message: '/bg' });
-          if (event.id === 'list') send({ type: 'prompt', id: 'stop', message: `/bg stop ${stopId}` });
+          if (event.id === 'list') void bashStarted.promise.then(() => send({ type: 'prompt', id: 'stop', message: `/bg stop ${stopId}` }));
           if (event.id === 'stop') writeFileSync(finish, '');
         });
       assert.deepEqual(serverErrors, []);
@@ -1334,4 +1338,56 @@ test('Provider/Auth IPC returns a catalog after input EOF without exposing crede
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('RPC keeps overlapping scripts, Bash evidence and results separate when the provider repeats an ID', { timeout: 30000 }, async () => {
+  const respond = requests => {
+    const index = requests.length;
+    if (index > 3) return { content: 'done' };
+    const script = index < 3;
+    const args = script ? { code: `// @options: {"background":true,"timeout_ms":15000}
+      await tools.bash({command:"until test -f gate${index}; do sleep 0.05; done"});
+      return (await tools.bash({command:"printf child${index}"})).output` } : { command: 'printf foreground' };
+    return { tool_calls: [{ index: 0, id: 'same', type: 'function',
+      function: { name: script ? 'codemode' : 'bash', arguments: JSON.stringify(args) } }] };
+  };
+  await withProviderAudit('reused-ids', respond, async ({ agent, directory, run, requests }) => {
+    writeFileSync(join(agent, 'extensions.json'), JSON.stringify({ overrides: {}, codeMode: 'on' }));
+    const sessions = join(directory, 'sessions');
+    mkdirSync(sessions);
+    let settled = 0;
+    const events = await run('node', ['--session-dir', sessions], 'Run both scripts', 'serial', (event, send) => {
+      if (event.title === 'pi-n:tool-file-evidence:v1') send({ type: 'extension_ui_response', id: event.id, confirmed: true });
+      if (event.type !== 'agent_settled' || ++settled > 2) return;
+      writeFileSync(join(directory, 'gate' + (3 - settled)), '');
+      return true;
+    });
+    const roots = events.filter(e => e.type === 'tool_execution_start' && !e.parentToolCallId).map(e => e.toolCallId);
+    assert.equal(roots.length, 3);
+    assert.equal(new Set(roots).size, 3);
+    assert.equal(roots[0], 'same');
+    const deltas = events.filter(e => e.type === 'message_update').map(e => e.assistantMessageEvent);
+    assert.deepEqual(deltas.filter(d => d.type === 'toolcall_start').map(d => d.id), roots);
+    assert.deepEqual(deltas.filter(d => d.type === 'toolcall_end').map(d => d.toolCall.id), roots);
+    assert.deepEqual(events.filter(e => e.type === 'message_end' && e.message.role === 'toolResult').map(e => e.message.toolCallId), roots);
+    const jobs = events.filter(e => e.type === 'pi_n_bash_jobs' && e.jobId);
+    const results = events.filter(e => e.type === 'pi_n_bash_result');
+    assert.deepEqual(jobs.map(e => e.toolCallId), roots.slice(0, 2));
+    assert.deepEqual(results.map(e => e.jobId), [jobs[1].jobId, jobs[0].jobId]);
+    assert.deepEqual(results.map(e => e.toolCallId), [roots[1], roots[0]]);
+    for (const result of results) {
+      const id = result.toolCallId;
+      const ids = [id + '/1', id + '/2'];
+      assert.deepEqual(result.result.details.calls.map(c => c.id), ids);
+      assert.deepEqual(events.filter(e => e.type === 'tool_execution_end' && e.parentToolCallId === id).map(e => e.toolCallId), ids);
+    }
+    const samples = events.filter(e => e.title === 'pi-n:tool-file-evidence:v1').map(e => JSON.parse(e.message));
+    for (const phase of ['begin', 'finish']) {
+      assert.deepEqual(samples.filter(s => s.phase === phase).map(s => s.id).sort(),
+        [roots[2], ...roots.slice(0, 2).flatMap(id => [id + '/1', id + '/2'])].sort());
+    }
+    const stored = readSessionEntries(sessions).filter(e => e.message?.role === 'toolResult').map(e => e.message.toolCallId);
+    assert.deepEqual(stored, ['same', 'same', 'same']);
+    assert.deepEqual(requests[3].messages.filter(m => m.role === 'tool').map(m => m.tool_call_id), stored);
+  });
 });

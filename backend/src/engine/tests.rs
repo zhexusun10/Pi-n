@@ -1682,6 +1682,22 @@ sys.exit(3)  # Windows fail-fast teardown cannot be represented portably; any no
 }
 
 #[test]
+fn background_jobs_match_execution_and_job_before_settling() {
+    use serde_json::json;
+    let mut jobs = host::BackgroundJobs::default();
+    for (call, job, tool) in [("same", "a", "bash"), ("second", "b", "codemode")] {
+        let launch = json!({"pending": 2, "toolCallId":call, "toolName":tool, "jobId":job});
+        assert_eq!(jobs.update(&launch), Some((call, tool)));
+    }
+    assert!(jobs.finish("same", Some("b")).is_none());
+    assert!(jobs.finish("second", None).is_none());
+    assert_eq!(jobs.finish("second", Some("b")), Some("codemode"));
+    assert!(jobs.finish("second", Some("b")).is_none());
+    assert_eq!(jobs.interrupted().collect::<Vec<_>>(), vec![("same", "bash")]);
+    assert_eq!(jobs.finish("same", Some("a")), Some("bash"));
+}
+
+#[test]
 fn background_codemode_owns_only_the_script_and_ignores_late_receipts() {
     use serde_json::json;
     let mut jobs = host::BackgroundJobs::default();
@@ -1698,9 +1714,9 @@ fn background_codemode_owns_only_the_script_and_ignores_late_receipts() {
         "toolCallId":"inner","parentToolCallId":"outer"})));
     assert!(jobs.is_intermediate(&json!({"type":"message_end","message":{
         "role":"custom","customType":"codemode-background-result","display":false}})));
-    assert_eq!(jobs.finish("outer"), Some("codemode"));
+    assert_eq!(jobs.finish("outer", None), Some("codemode"));
     assert!(jobs.is_intermediate(&receipt));
-    assert!(jobs.finish("outer").is_none());
+    assert!(jobs.finish("outer", None).is_none());
 }
 
 #[test]
@@ -1710,10 +1726,10 @@ fn background_bash_ignores_duplicate_completions_and_late_receipts() {
     let receipt = serde_json::json!({"type":"tool_execution_end","toolName":"bash","toolCallId":"slow"});
     assert_eq!(jobs.update(&launch), Some(("slow", "bash")));
     assert_eq!(jobs.interrupted().collect::<Vec<_>>(), vec![("slow", "bash")]);
-    assert!(jobs.finish("unrelated").is_none());
-    assert_eq!(jobs.finish("slow"), Some("bash"));
+    assert!(jobs.finish("unrelated", None).is_none());
+    assert_eq!(jobs.finish("slow", None), Some("bash"));
     assert_eq!(jobs.update(&launch), None);
-    assert!(jobs.finish("slow").is_none());
+    assert!(jobs.finish("slow", None).is_none());
     assert!(jobs.is_intermediate(&receipt));
     assert!(jobs.interrupted().next().is_none());
     assert!(!jobs.is_intermediate(&serde_json::json!({"type":"tool_execution_start","toolCallId":"slow"})));

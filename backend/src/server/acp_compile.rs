@@ -59,7 +59,9 @@ fn open_service(trust_project: bool) -> Result<Arc<Service>, String> {
         return Err("Expected a private ACP Compile directory".into());
     }
     crate::engine::set_compile_prewarm_enabled(false);
-    crate::engine::TRUST_NODE_PROJECT.store(trust_project, Ordering::Relaxed);
+    crate::engine::ACP_COMPILE
+        .set(crate::engine::AcpCompilePolicy { trust_node_project: trust_project })
+        .map_err(|_| "ACP Compile is already initialized")?;
     let mut runtime = Runtime::open(&root)?;
     crate::native::check_retired_leases(&root)?;
     runtime.review_output = Some(planner_output);

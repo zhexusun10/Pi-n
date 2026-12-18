@@ -107,9 +107,12 @@ static PLANNING_PREWARM_SELECTION: prewarm::Selection = prewarm::Selection::new(
 #[cfg(not(feature = "fixture"))]
 static COMPILE_PREWARM_ENABLED: Mutex<bool> = Mutex::new(true);
 
-// Only an isolated ACP process can opt out of trusting Node project resources.
-// Graph approval and Pi's --approve (project configuration) are independent.
-pub(crate) static TRUST_NODE_PROJECT: AtomicBool = AtomicBool::new(true);
+// One ACP process owns one Compile request, including follow-up review turns.
+// Workbench never installs this policy. Graph approval is separate from trust.
+pub(crate) struct AcpCompilePolicy {
+    pub trust_node_project: bool,
+}
+pub(crate) static ACP_COMPILE: OnceLock<AcpCompilePolicy> = OnceLock::new();
 
 #[cfg(not(feature = "fixture"))]
 pub(crate) fn set_compile_prewarm_enabled(enabled: bool) {
@@ -1164,7 +1167,7 @@ fn run_pi_with_timeout(
         command.arg("--print");
     }
     if request.role == PiRole::NodeAgent {
-        command.arg(if TRUST_NODE_PROJECT.load(Ordering::Relaxed) {
+        command.arg(if ACP_COMPILE.get().is_none_or(|acp| acp.trust_node_project) {
             "--approve"
         } else {
             "--no-approve"
@@ -1305,6 +1308,9 @@ fn run_pi_with_timeout(
         command.env_remove("PI_N_ISOLATE_PARALLEL_NODES");
     }
     if request.role == PiRole::Planner {
+        // ACP has no /bg controls or job display. Keep both Bash and scripts
+        // in the foreground, including during the driver's post-task review.
+        command.env("PI_N_ACP_COMPILE", ACP_COMPILE.get().is_some().to_string());
         command.env(
             "PI_N_FEEDBACK_ENABLED",
             config.feedback_enabled.to_string(),
@@ -1814,7 +1820,7 @@ fn run_turn(
     let mut exited_at = None;
     let mut timed_out = false;
     let mut turn = host::TurnState::default();
-    let allow_background = rpc_agent && (request.role == PiRole::Planner
+    let allow_background = rpc_agent && ACP_COMPILE.get().is_none() && (request.role == PiRole::Planner
         || (request.role == PiRole::NodeAgent && request_agent_kind(request) == Some("serial")));
     let mut background = host::BackgroundJobs::default();
     // A model retry can recover its own error but cannot restore another
@@ -2139,7 +2145,7 @@ fn run_turn(
                     // has closed its pipes (including an intentional /bg stop).
                     if event["type"] == "pi_n_bash_result" {
                         let Some(id) = event["toolCallId"].as_str() else { continue };
-                        let Some(tool) = background.finish(id) else { continue };
+                        let Some(tool) = background.finish(id, event["jobId"].as_str()) else { continue };
                         if let Some(bridge) = file_evidence.as_mut().filter(|_| tool == "bash") {
                             bridge.finish_background(id);
                         }

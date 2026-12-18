@@ -1082,16 +1082,22 @@ test('background codemode meters calls crossing or following the receipt without
   const bridge = createBashTimeoutBridge('direct');
   const release = Promise.withResolvers<void>();
   const delivered = Promise.withResolvers<void>();
+  // A cold sandbox can take longer to start than the launch window.
+  // Hold the receipt until one call finished and one is actually running.
+  const second = Promise.withResolvers<void>();
   let calls = 0;
   const harness = await createHarness({
     initialActiveToolNames: ['codemode', 'metered'],
     extensionFactories: [
       pi => createCodemodeExtension()(withBackgroundCodemode(pi, bridge, false)),
+      pi => { pi.on('tool_result', async event => {
+        if (event.toolName === 'codemode') await second.promise;
+      }); },
       pi => pi.registerTool({
         name: 'metered', label: 'Metered', description: 'Test usage', parameters: obj({}),
         async execute() {
           const count = ++calls;
-          if (count === 2) await release.promise;
+          if (count === 2) { second.resolve(); await release.promise; }
           const usage = { ...fauxAssistantMessage('').usage, input: count, totalTokens: count };
           return { content: [{ type: 'text', text: 'ok' }], details: {}, usage };
         },
@@ -1118,6 +1124,27 @@ test('background codemode meters calls crossing or following the receipt without
   const late = session.sessionManager.getBranch().flatMap(entry =>
     entry.type === 'usage' && entry.kind === 'codemode' ? [entry.usage.totalTokens] : []);
   assert.deepEqual(late, [2, 3]);
+});
+
+test('resumed tool calls reserve saved IDs and nested suffixes without changing provider messages', async () => {
+  const { ToolCallIds } = await import('../engine/tool-call-identity.ts');
+  const { fauxAssistantMessage, fauxToolCall } = await import('../pi/packages/ai/src/index.ts');
+  const manager = SessionManager.inMemory();
+  const reply = (...ids: string[]) => fauxAssistantMessage(
+    ids.map(id => fauxToolCall('bash', { command: 'true' }, { id })), { stopReason: 'toolUse' });
+  manager.appendMessage(reply('earlier'));
+  const ids = new ToolCallIds(manager);
+  const event = { type: 'message_end' as const, message: reply('earlier', 'provider/1', 'fresh') };
+  const mapped = ids.project(event);
+  assert.equal(ids.project(event), mapped, 'all subscribers see the same mapping');
+  assert.ok(mapped.type === 'message_end' && mapped.message.role === 'assistant');
+  const roots = mapped.message.content.flatMap(part => part.type === 'toolCall' ? [part.id] : []);
+  assert.notEqual(roots[0], 'earlier');
+  assert.notEqual(roots[1], 'provider/1');
+  assert.equal(roots[2], 'fresh');
+  assert.equal(ids.binding('provider/1/2').id, roots[1] + '/2');
+  assert.deepEqual(event.message.content.flatMap(part => part.type === 'toolCall' ? [part.id] : []),
+    ['earlier', 'provider/1', 'fresh']);
 });
 
 test('background codemode keeps reused call IDs separate while an extension holds the receipt', { timeout: 15000 }, async t => {
@@ -1159,6 +1186,8 @@ test('background codemode keeps reused call IDs separate while an extension hold
   });
   t.after(() => harness.cleanup());
   const { session } = harness;
+  const starts: { toolCallId: string; parentToolCallId?: string }[] = [];
+  session.subscribe(event => { if (event.type === 'tool_execution_start') starts.push(event); });
   await session.bindExtensions({ mode: 'rpc' });
   session.sendCustomMessage = async () => { delivered[deliveries++].resolve(); };
   const first = '// @options: {"background":true}\nawait tools.metered({});';
@@ -1170,6 +1199,14 @@ test('background codemode keeps reused call IDs separate while an extension hold
     await session.prompt('meter', { source: 'rpc' });
   }
   assert.equal(deliveries, 2);
+  const parents = starts.filter(e => !e.parentToolCallId).map(e => e.toolCallId);
+  assert.equal(parents.length, 2);
+  assert.equal(parents[0], 'same');
+  assert.notEqual(parents[0], parents[1]);
+  assert.deepEqual(parents.map(parent => starts.filter(e => e.parentToolCallId === parent).map(e => e.toolCallId)),
+    [['same/1'], [parents[1] + '/1', parents[1] + '/2']]);
+  const raw = session.messages.filter(m => m.role === 'toolResult');
+  assert.deepEqual(raw.map(m => m.toolCallId), ['same', 'same'], 'Pi retains the original provider IDs');
   const late = session.sessionManager.getBranch().flatMap(entry =>
     entry.type === 'usage' && entry.kind === 'codemode' ? [entry.usage.totalTokens] : []);
   assert.deepEqual(late, [1, 2, 3]);

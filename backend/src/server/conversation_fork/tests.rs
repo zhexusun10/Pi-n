@@ -300,6 +300,112 @@ fn fork_background_scripts_keep_stops_and_caught_errors_without_private_payloads
 }
 
 #[test]
+fn fork_reused_tool_ids_keep_background_results_and_children_on_their_own_rows() {
+    let (_temp, runtime, path) = source();
+    let call = |id: &str, parent: &str, tool: &str| {
+        line(
+            json!({"type":"message","id":id,"parentId":parent,"message":{
+            "role":"assistant","stopReason":"toolUse","content":[
+                {"type":"toolCall","name":tool,"id":"same","arguments":{"id":"same"}}
+            ]}}),
+        )
+    };
+    let receipt = |id: &str, parent: &str| {
+        line(
+            json!({"type":"message","id":id,"parentId":parent,"message":{
+            "role":"toolResult","toolName":"codemode","toolCallId":"same",
+            "details":{"backgroundStatus":"launched","jobId":id},
+            "nestedCalls":{"complete":true,"calls":[
+                {"id":"same/1","name":"read","status":"ok","arguments":{"path":"same/1"}},
+                {"id":"same/1/2","name":"bash","status":"ok"}
+            ]}}}),
+        )
+    };
+    let frame = |id: &str, status: &str| {
+        json!({"jobId":id,"piNJobResult":{
+            "type":"pi_n_bash_result","jobId":id,"toolName":"codemode","toolCallId":"same",
+            "result":{"content":[{"type":"text","text":id}],
+                "details":{"backgroundStatus":status,"truncation":{"truncated":false}}}
+        }})
+    };
+    let mut stale = frame("first", "failed");
+    stale["piNJobResult"]["jobId"] = "second".into();
+    let added = call("a3", "a2", "codemode")
+        + &receipt("first", "a3")
+        + &call("a4", "first", "codemode")
+        + &line(json!({"type":"custom","customType":"pi-n:background-stop",
+            "id":"stop","parentId":"a4","data":frame("second","stopped")}))
+        + &receipt("second", "stop")
+        + &call("a5", "second", "bash")
+        + &line(
+            json!({"type":"message","id":"fg","parentId":"a5","message":{
+            "role":"toolResult","toolName":"bash","toolCallId":"same","content":[]}}),
+        )
+        + &line(
+            json!({"type":"custom_message","customType":"codemode-background-result",
+            "id":"stale","parentId":"fg","display":false,"details":stale}),
+        )
+        + &line(
+            json!({"type":"custom_message","customType":"codemode-background-result",
+            "id":"done","parentId":"stale","display":false,"details":frame("first","completed")}),
+        )
+        + &reply("a6", "done", 30, "Done");
+    fs::write(&path, fs::read_to_string(&path).unwrap() + &added).unwrap();
+    let fork = import(&runtime, None).unwrap();
+    let child = runtime.open_run(&fork.run_id).unwrap();
+    let (session, _) = session_export::main_session_file(&child.root, &child.state)
+        .unwrap()
+        .unwrap();
+    assert!(fs::read_to_string(session).unwrap().ends_with(&added));
+    let page = runtime
+        .store
+        .execution_log_page(&fork.run_id, &child.state.executions[0].id, 0, 10000)
+        .unwrap();
+    let compact = crate::compact_transcript::compact_transcript_chunk(&page.content, 0, false);
+    for output in [&page.content, &compact] {
+        let rows: Vec<Value> = output
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect();
+        let calls: Vec<_> = rows
+            .iter()
+            .filter_map(|r| r["message"]["content"].get(0)?.get("id")?.as_str())
+            .collect();
+        assert_eq!(calls.len(), 3, "{output}");
+        assert_eq!(calls[0], "same");
+        assert_ne!(calls[1], calls[0]);
+        assert_ne!(calls[2], calls[0]);
+        assert_ne!(calls[2], calls[1]);
+        let results: Vec<_> = rows
+            .iter()
+            .map(|r| &r["message"])
+            .filter(|msg| msg["role"] == "toolResult")
+            .collect();
+        assert_eq!(results.len(), 3);
+        for (i, msg) in results.iter().enumerate() {
+            assert_eq!(msg["toolCallId"], calls[i]);
+        }
+        let nested = &results[1]["nestedCalls"]["calls"];
+        assert_eq!(nested[0]["id"], format!("{}/1", calls[1]));
+        assert_eq!(nested[0]["arguments"]["path"], "same/1");
+        assert_eq!(nested[1]["id"], format!("{}/1/2", calls[1]));
+        let ends: Vec<_> = rows
+            .iter()
+            .filter(|r| r["type"] == "tool_execution_end")
+            .collect();
+        assert_eq!(ends.len(), 2);
+        assert_eq!(ends[0]["toolCallId"], calls[1]);
+        assert_eq!(ends[0]["result"]["details"]["backgroundStatus"], "stopped");
+        assert_eq!(ends[1]["toolCallId"], calls[0]);
+        assert_eq!(ends[1]["isError"], false);
+        assert_eq!(
+            ends[1]["result"]["details"]["backgroundStatus"],
+            "completed"
+        );
+    }
+}
+
+#[test]
 fn fork_read_image_keeps_session_bytes_and_owns_its_display_snapshot() {
     let (_temp, runtime, path) = source();
     let bytes = b"\x89PNG\r\n\x1a\nimage";

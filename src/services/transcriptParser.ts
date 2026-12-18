@@ -207,8 +207,8 @@ export function parseTranscriptChunkLines(
           ...(bodyOmitted ? { bodyOmitted: true } : { bodyOmitted: undefined }),
         };
         const tailIndex = tailItems.indexOf(existingInTail);
-        // Concurrent children can finish in reverse order. When an older
-        // page supplies their starts, restore the order of the original log.
+        // Concurrent children can finish in reverse order and background jobs
+        // can finish after a steer. Restore the original launch position.
         if (argsMeta?.restoreStart) {
           tailItems.splice(tailIndex, 1);
           currentItems.push(updated);
@@ -303,18 +303,16 @@ export function parseTranscriptChunkLines(
     const resolvedToolName = toolNameUpdate(matched.toolName, toolName);
     const status = toolResultStatus(resolvedToolName, result?.details, resultText, failed);
     // An earlier launch can meet a newer final result in the retained tail,
-    // or already moved into this page by its start. Restore the script's
+    // or already moved into this page by its start. Restore the job's
     // position without rewinding its status, summary or hydration range.
     if (status === "background" && matched.result !== undefined) {
-      if (resolvedToolName === "codemode") {
-        const restored = { ...matched, backgroundScript: true,
-          codeModeChildren: matched.codeModeChildren ?? resultMeta?.codeModeChildren };
-        if (inTail && tailItems) {
-          tailItems.splice(tailItems.indexOf(matched), 1);
-          currentItems.push(restored);
-        } else if (resultMeta?.codeModeChildren) {
-          currentItems[currentItems.indexOf(matched)] = restored;
-        }
+      const restored = resolvedToolName === "codemode" ? { ...matched, backgroundScript: true,
+        codeModeChildren: matched.codeModeChildren ?? resultMeta?.codeModeChildren } : matched;
+      if (inTail && tailItems) {
+        tailItems.splice(tailItems.indexOf(matched), 1);
+        currentItems.push(restored);
+      } else if (resultMeta?.codeModeChildren) {
+        currentItems[currentItems.indexOf(matched)] = restored;
       }
       return;
     }
@@ -583,7 +581,7 @@ export function parseTranscriptChunkLines(
       }
 
       if (event.type === "pi_n_bash_backgrounded") {
-        if (event.toolCallId) addToolCall(event.toolCallId, "bash", {}, "running", false, undefined, "backgrounded");
+        if (event.toolCallId) addToolCall(event.toolCallId, "bash", {}, "running", false, undefined, "backgrounded", { restoreStart: true });
         continue;
       }
 
@@ -603,7 +601,7 @@ export function parseTranscriptChunkLines(
         resetThinkingTags();
         addToolCall(event.toolCallId, event.toolName || "tool", event.args || {}, "running", !!event.argsTruncated, undefined, "executing", {
           parentToolCallId: event.parentToolCallId,
-          restoreStart: Boolean(event.parentToolCallId || event.toolName === "codemode"),
+          restoreStart: Boolean(event.parentToolCallId || event.toolName === "codemode" || event.toolName === "bash"),
           rawArgsRange: parseRawRange(event.piNRawRange),
           argsOmitted: Boolean(event.piNBodyOmitted),
         });

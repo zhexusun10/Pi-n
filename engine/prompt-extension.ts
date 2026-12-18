@@ -8,7 +8,7 @@ import { managedLaunch, managedBashOptions, managedBashCommand } from './launch-
 import {
   createBashToolDefinition,
   createLocalBashOperations,
-  scriptToolCallId,
+  executionToolCallId,
   stoppedBackgroundJobs,
   type BashOperations,
   type BashTimeoutBridge,
@@ -54,7 +54,7 @@ function undeliveredJobs(manager: ExtensionContext['sessionManager']) {
     if (!stop && (entry.type !== 'custom_message' || entry.display !== false)) continue;
     const data = (entry.type === 'custom' ? entry.data : entry.details) as {
       jobId?: string;
-      piNJobResult?: { type: string; toolName?: string; toolCallId: string;
+      piNJobResult?: { type: string; jobId?: string; toolName?: string; toolCallId: string;
         result?: { details?: { backgroundStatus?: string; bashStatus?: string } } };
     } | undefined;
     if (!data?.jobId) continue;
@@ -63,7 +63,7 @@ function undeliveredJobs(manager: ExtensionContext['sessionManager']) {
     const frame = data.piNJobResult;
     // Older deliveries have just the hidden message and its job ID.
     if ((stop || frame) && (frame?.type !== 'pi_n_bash_result' || frame.toolCallId !== job.toolCallId ||
-        (frame.toolName ?? 'bash') !== job.toolName)) continue;
+        (frame.jobId !== undefined && frame.jobId !== data.jobId) || (frame.toolName ?? 'bash') !== job.toolName)) continue;
     // Unlike a hidden delivery, a stop is metadata only. The model never
     // sees it, so its launch receipt must no longer promise a wake-up.
     if (stop) {
@@ -363,7 +363,7 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
             const oldest = toolCallExitCodes.keys().next().value;
             if (oldest !== undefined) toolCallExitCodes.delete(oldest);
           }
-          toolCallExitCodes.set(scriptToolCallId(toolCallId), { exitCode, command: rawCmd, truncated: isTruncated });
+          toolCallExitCodes.set(executionToolCallId(ctx?.sessionManager, toolCallId), { exitCode, command: rawCmd, truncated: isTruncated });
 
           if (execError) {
             if (execError instanceof Error && activePaths) execError.message = view(execError.message);
@@ -385,9 +385,9 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
     registerBashTool(bashTimeoutBridge?.getPolicy());
     bashTimeoutBridge?.setBashHost(registerBashTool);
 
-    pi.on("tool_result", async event => {
+    pi.on("tool_result", async (event, ctx) => {
       if (event.toolName !== "bash") return;
-      const id = scriptToolCallId(event.toolCallId);
+      const id = executionToolCallId(ctx?.sessionManager, event.toolCallId);
       const recorded = toolCallExitCodes.get(id);
       if (recorded) toolCallExitCodes.delete(id);
       // Strictly preserve null when unknown; NEVER guess 0 without provenance

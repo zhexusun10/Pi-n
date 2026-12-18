@@ -26,21 +26,21 @@ function host(role, cwd, env, nodeArgs = []) {
   createInterface({ input: child.stdout }).on('line', line => {
     try { events.push(JSON.parse(line)); } catch { diagnostics += line; }
   });
-  const wait = async (predicate, label = role) => {
+  const wait = async (predicate, label = role, timeout = 30_000) => {
     const start = Date.now();
-    while (Date.now() - start < 30000) {
+    while (Date.now() - start < timeout) {
       if (spawnError) throw spawnError;
       const value = predicate();
       if (value) return value;
       if (child.exitCode !== null || child.signalCode !== null) throw new Error(`${label} exited: ${diagnostics}`);
       await delay(10);
     }
-    throw new Error(`${label} timed out: ${diagnostics}`);
+    throw new Error(`${label} timed out after ${timeout} ms: ${diagnostics}`);
   };
-  const request = async message => {
+  const request = async (message, timeout) => {
     const id = randomUUID();
     child.stdin.write(`${JSON.stringify({ ...message, id })}\n`);
-    return wait(() => events.find(event => event.id === id && event.type === 'response'), message.type);
+    return wait(() => events.find(event => event.id === id && event.type === 'response'), message.type, timeout);
   };
   const stop = async () => {
     if (child.exitCode === null && child.signalCode === null) {
@@ -134,7 +134,7 @@ test('Direct prepares transport code before binding without requiring a model or
   }
 });
 
-test('prepared host loads the latest Pi overlay from the task binding', { timeout: 45000 }, async () => {
+test('prepared host loads the latest Pi overlay from the task binding', { timeout: cachePrimingTimeout + 15_000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pi-n-prepared-overlay-'));
   const source = join(directory, 'source');
   const agent = join(directory, 'agent');
@@ -149,7 +149,9 @@ test('prepared host loads the latest Pi overlay from the task binding', { timeou
   delete env.PI_N_UPSTREAM_PI_MODELS;
   const value = host('planner', source, env);
   try {
-    assert.equal((await value.request({ type: 'pi_n_prepare', role: 'planner' })).success, true);
+    // This host must populate and flush an empty compile cache before replying.
+    const prepared = await value.request({ type: 'pi_n_prepare', role: 'planner' }, cachePrimingTimeout);
+    assert.equal(prepared.success, true, prepared.error);
     const compiled = await readdir(join(cache, 'compile'), { recursive: true });
     assert.ok(compiled.some(name => /(?:^|[/\\])[0-9a-f]{8,}$/i.test(name)), 'ready must publish compiled code while the prepared host is still alive');
     // This file and its binding only appear after the process is prepared.

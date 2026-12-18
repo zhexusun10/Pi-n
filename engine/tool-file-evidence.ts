@@ -1,4 +1,4 @@
-import { isBackgroundScriptCall, scriptToolCallId, type ExtensionAPI } from './pi-compat.ts';
+import { isBackgroundScriptCall, executionToolCallId, type ExtensionAPI } from './pi-compat.ts';
 type EvidenceUI = { confirm(title: string, message: string, options: { signal: AbortSignal }): Promise<boolean> };
 
 // The pinned Pi RPC transport exposes an awaitable request/response through
@@ -36,7 +36,7 @@ export function registerToolFileEvidence(pi: ExtensionAPI) {
     const args = event.toolName === 'bash'
       ? { command: event.input.command, background: script || ('background' in event.input && event.input.background === true) }
       : { path: 'path' in event.input ? event.input.path : undefined, background: script || undefined };
-    const id = scriptToolCallId(event.toolCallId);
+    const id = executionToolCallId(ctx?.sessionManager, event.toolCallId);
     const request = JSON.stringify({ phase: 'begin', id, tool: event.toolName, args, skipReadOnly: true });
     if (request.length <= MAX_REQUEST_CHARS) {
       const needsFinish = await observe(ctx.ui, request);
@@ -45,7 +45,7 @@ export function registerToolFileEvidence(pi: ExtensionAPI) {
     }
   });
   pi.on('tool_result', async (event, ctx) => {
-    const id = scriptToolCallId(event.toolCallId);
+    const id = executionToolCallId(ctx?.sessionManager, event.toolCallId);
     if (ctx.mode !== 'rpc' || !pending.delete(id)) return;
     // Only a launch receipt defers the second sample to the RPC owner.
     // Fast background commands return inline and still finish here.

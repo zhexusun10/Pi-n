@@ -108,24 +108,37 @@ export async function fixture() {
       res.end('data: [DONE]\n\n');
       return;
     }
-    const planner = body.tools?.some(tool => tool.function.name === 'edit_graph');
+    const scripted = body.tools?.some(tool => tool.function.name === 'codemode');
+    const planner = body.tools?.some(tool => tool.function.name === 'edit_graph') ||
+      (scripted && messages.some(m => m.role === 'system' && JSON.stringify(m.content).includes('edit_graph(')));
     const planning = planner && user.includes('compile-proof');
     const reviewing = planner && user.includes('All nodes are completed');
     const node = !planner && user.includes('NODE_ACTION');
     const writing = user.includes('write-proof');
     const mcp = user.includes('mcp-proof');
-    if (planning && result.role !== 'tool') {
+    const script = code => ({ name: 'codemode', arguments: JSON.stringify({ code }) });
+    if (scripted && planner && result.role !== 'tool' && (reviewing || user.includes('background-probe'))) {
+      // Reuse the planning call ID on review. The native graph snapshot must
+      // still reach the second child after the usual background launch window.
+      const code = reviewing
+        ? 'await tools.bash({command:"sleep 0.7"}); return await tools.read_graph({node_id:"proof"})'
+        : '// @options: {"background":true}\nreturn await tools.read_graph({})';
+      emit({ tool_calls: [{ id: reviewing ? 'graph' : 'probe', index: 0, type: 'function', function: script(code) }] });
+      emit({}, 'tool_calls');
+    } else if (planning && result.role !== 'tool') {
       const nodes = [{ id: 'proof', task: user.includes('hold-node') ? 'NODE_ACTION hold-open' : 'NODE_ACTION' }];
       // Providers can start a tool block before streaming visible text. The
       // original content index must survive redaction until message_end.
-      emit({ tool_calls: [{ id: `graph-${requests.length}`, index: 0, type: 'function',
-        function: { name: 'edit_graph', arguments: JSON.stringify({ nodes }) } }] });
+      emit({ tool_calls: [{ id: scripted ? 'graph' : `graph-${requests.length}`, index: 0, type: 'function',
+        function: scripted ? script(`return await tools.edit_graph(${JSON.stringify({ nodes })})`)
+          : { name: 'edit_graph', arguments: JSON.stringify({ nodes }) } }] });
       emit({ content: 'Planner:starting' });
       emit({}, 'tool_calls');
     } else if (node && result.role !== 'tool') {
       emit({ content: 'private node stream' });
       emit({ tool_calls: [{ id: `node-${requests.length}`, index: 0, type: 'function',
-        function: { name: 'write', arguments: JSON.stringify({ path: 'compiled.txt', content: 'Executed by Runtime\n' }) } }] });
+        function: scripted ? script('return await tools.bash({command:"printf compiled > compiled.txt"})')
+          : { name: 'write', arguments: JSON.stringify({ path: 'compiled.txt', content: 'Executed by Runtime\n' }) } }] });
       emit({}, 'tool_calls');
     } else if (planner || node) {
       emit({ content: node ? 'private node result' : 'Planner:' });
