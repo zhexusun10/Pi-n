@@ -5,6 +5,7 @@ import { CardReveal } from "./CardReveal";
 import { useCardAppear } from "../services/cardAnimations";
 import {
   Terminal,
+  CodeXml,
   FileText,
   FileCode,
   FileEdit,
@@ -28,7 +29,13 @@ import { truncateToolText } from "../services/toolOutput";
 import { syncOverscrollContainment } from "../services/transcriptScroll";
 import { observeElementResize } from "../services/sharedResizeObserver";
 
-interface ToolCallCardProps {
+export interface NestedCardProps {
+  getChildExpanded?: (id: string) => boolean | undefined;
+  onChildExpandedChange?: (child: TranscriptItem, expanded: boolean, card?: HTMLElement) => void;
+  onChildResize?: (expanded: boolean, card?: HTMLElement) => void;
+}
+
+interface ToolCallCardProps extends NestedCardProps {
   item: TranscriptItem;
   defaultExpanded?: boolean;
   expanded?: boolean;
@@ -59,7 +66,8 @@ function webSearchSummary(args: Record<string, any>): string {
 }
 
 export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
-  ({ item, defaultExpanded = false, expanded, animateAppear: directAnimateAppear, onExpandedChange }) => {
+  ({ item, defaultExpanded = false, expanded, animateAppear: directAnimateAppear, onExpandedChange,
+    getChildExpanded, onChildExpandedChange, onChildResize }) => {
     const [isCopied, setIsCopied] = useState(false);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const mountedRef = useRef(true);
@@ -86,6 +94,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
       const sync = () => {
         const current = new Set(card.querySelectorAll<HTMLElement>(selector));
         for (const node of current) {
+          if (node.closest(".tool-call-card") !== card) continue;
           if (!observed.has(node)) {
             observed.set(node, observeElementResize(node, () => syncOverscrollContainment(node)));
           }
@@ -120,6 +129,10 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
 
     const toolName = item.toolName || "tool";
     const args = item.args || {};
+    // Pi reports nested calls before validation. Keep malformed values in the
+    // JSON viewer without passing an arbitrary object to React as a child.
+    const command = typeof args.command === "string" ? args.command : "";
+    const path = typeof args.path === "string" ? args.path : "";
     const status = item.status || "success";
     // Also protect direct/live card callers that do not use the JSONL parser.
     const resultPreview = useMemo(() => (item.result ? truncateToolText(item.result) : { text: "", truncated: false }), [item.result]);
@@ -167,32 +180,41 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
     // Select icon & title based on tool type
     const getToolMeta = () => {
       switch (toolName) {
+        case "codemode": {
+          const count = item.nestedTools?.length ?? 0;
+          return {
+            icon: <CodeXml size={14} className="tool-icon default" />,
+            badge: "Code Mode",
+            summary: !count ? "JavaScript" : count === 1 ? t("调用 1 个工具") : t("调用 {0} 个工具", count),
+            type: "codemode",
+          };
+        }
         case "bash":
           return {
             icon: <Terminal size={14} className="tool-icon bash" />,
             badge: "bash",
-            summary: args.command ? `> ${args.command}` : t("执行系统终端命令"),
+            summary: command ? `> ${command}` : t("执行系统终端命令"),
             type: "terminal",
           };
         case "read":
           return {
             icon: <FileText size={14} className="tool-icon read" />,
             badge: "read",
-            summary: args.path || t("读取工作区文件"),
+            summary: path || t("读取工作区文件"),
             type: "file",
           };
         case "write":
           return {
             icon: <FileCode size={14} className="tool-icon write" />,
             badge: "write",
-            summary: args.path || t("写入或创建文件"),
+            summary: path || t("写入或创建文件"),
             type: "file",
           };
         case "edit":
           return {
             icon: <FileEdit size={14} className="tool-icon edit" />,
             badge: "edit",
-            summary: args.path || t("代码编辑与修改"),
+            summary: path || t("代码编辑与修改"),
             type: "file",
           };
         case "read_graph":
@@ -290,6 +312,9 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
             </div>
 
             <div className="tool-header-right">
+              {(item.parentToolCallId || toolName === "codemode") && typeof item.durationMs === "number" && (
+                <span className="tool-header-duration">{formatToolDuration(item.durationMs)}</span>
+              )}
               {status === "running" && (
                 <span className="tool-status running">
                   <Loader2 size={12} className="spin" />
@@ -340,7 +365,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
 
           <CollapsibleCardBody expanded={isExpanded}>{() => (
             <div className="tool-call-body">
-              {toolName === "bash" && (
+              {toolName === "bash" && !(item.parentToolCallId && item.result === undefined && status !== "running") && (
                 <div className="tool-meta-bar">
                   {exitCode !== null && (
                     <div className="tool-meta-item">
@@ -357,14 +382,19 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
                 </div>
               )}
 
-              {args.command && (
+              {command && (
                 <div className="tool-command-section">
                   <div className="section-label">{t("命令 (Command)")}</div>
-                  <pre className="tool-command-code">{args.command}</pre>
+                  <pre className="tool-command-code">{command}</pre>
                 </div>
               )}
 
-              {Object.keys(args).length > 0 && (
+              {toolName === "codemode" && typeof args.code === "string" ? (
+                <div className="tool-command-section">
+                  <div className="section-label">JavaScript</div>
+                  <pre className="tool-command-code">{truncateToolText(args.code).text}</pre>
+                </div>
+              ) : Object.keys(args).length > 0 && (
                 <div className="tool-args-section">
                   <div className="section-label">{t("参数 (Arguments)")}</div>
                   <pre className="tool-args-code">
@@ -372,6 +402,15 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
                   </pre>
                 </div>
               )}
+
+              {item.nestedTools?.map(child => (
+                <ToolCallCard key={child.id} item={child} animateAppear={false}
+                  defaultExpanded={getChildExpanded?.(child.id)}
+                  onExpandedChange={(next, card) => {
+                    onChildExpandedChange?.(child, next, card);
+                    onChildResize?.(next, card);
+                  }} />
+              ))}
 
               {item.hydrating && item.bodyOmitted && (
                 <div className="tool-result-section">
@@ -382,6 +421,9 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
                 </div>
               )}
 
+              {item.parentToolCallId && item.result === undefined && status === "success" && (
+                <div className="section-label">{t("历史记录未保留此调用的输出。")}</div>
+              )}
               {item.result !== undefined && item.result !== null && !(item.hydrating && item.resultOmitted) && (
                 <div className="tool-result-section">
                   <div className="section-label">

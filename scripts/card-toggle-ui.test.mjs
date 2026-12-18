@@ -1487,3 +1487,51 @@ test("footer expand and collapse keep multi-summary cards free of reversals, fin
     );
   } finally { await context.close(); }
 });
+
+test("Code Mode expands a single script card and retains nested tool results through live updates", async () => {
+  const { page, context } = await fixture();
+  try {
+    await page.evaluate(() => window.changesAudit.setPlannerItems([
+      { id: "script", type: "tool_call", toolName: "codemode", toolCallId: "script", status: "running",
+        args: { code: "return await tools.bash({command:'pwd'})" } },
+      { id: "inner", type: "tool_call", toolName: "bash", parentToolCallId: "script", toolCallId: "inner",
+        args: { command: "pwd" }, status: "running" },
+    ]));
+    await page.getByTestId("activity-summary-trigger").first().click();
+    const script = page.locator(".tool-call-card.codemode");
+    await script.locator("> .tool-call-header").click();
+    await script.locator(".tool-call-card.terminal .tool-call-header").click();
+    await page.evaluate(() => window.changesAudit.setPlannerItems(items => items.map(item => ({
+      ...item, result: item.id === "inner" ? "/project" : "done", status: "success", durationMs: 300,
+    }))));
+    await script.locator(".tool-call-card.terminal .tool-result-code").filter({ hasText: "/project" }).waitFor();
+    assert.equal(await page.locator(".tool-call-card.terminal").count(), 1);
+    assert.equal(await script.locator(".tool-header-duration").count(), 2);
+    assert.equal(await script.locator(".tool-command-code").first().textContent(), "return await tools.bash({command:'pwd'})");
+  } finally { await context.close(); }
+});
+
+test("Code Mode renders failed calls even if the script supplied non-string command and path arguments", async () => {
+  const { page, context } = await fixture();
+  try {
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.evaluate(() => window.changesAudit.setPlannerItems([
+      { id: "script", type: "tool_call", toolName: "codemode", toolCallId: "script", status: "success" },
+      { id: "script/1", type: "tool_call", toolName: "read", parentToolCallId: "script", toolCallId: "script/1",
+        args: { path: { invalid: true } }, result: "invalid path", status: "error" },
+      { id: "script/2", type: "tool_call", toolName: "bash", parentToolCallId: "script", toolCallId: "script/2",
+        args: { command: { invalid: true } }, result: "invalid command", status: "error" },
+    ]));
+    await page.getByTestId("activity-summary-trigger").first().click();
+    const script = page.locator(".tool-call-card.codemode");
+    await script.locator("> .tool-call-header").click();
+    for (const type of ["file", "terminal"]) {
+      const child = script.locator(`.tool-call-card.${type}`);
+      await child.locator(".tool-call-header").click({ timeout: 3000 });
+      await child.locator(".tool-result-code").filter({ hasText: "invalid" }).waitFor({ timeout: 3000 });
+      assert.match(await child.locator(".tool-args-code").textContent(), /"invalid": true/);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});

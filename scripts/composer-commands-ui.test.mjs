@@ -468,6 +468,59 @@ test("web search login completes from a slash query or partial extension argumen
   } finally { await page.close(); }
 });
 
+test('missing timeout commands explain the Code Mode restriction and never become prompts', async () => {
+  const page = await browser.newPage({ locale: 'en-US' });
+  try {
+    const executions = [];
+    const released = [];
+    let available = false;
+    let fail = false;
+    await page.route('**/api/*', async route => {
+      const request = route.request();
+      const body = request.postDataJSON();
+      let result = [];
+      if (request.url().endsWith('/pi_extensions')) {
+        available = true;
+        result = { globalDirectory: '/pi', extensions: [], codeMode: 'off' };
+      }
+      if (request.url().endsWith('/extension_command')) {
+        if (body.operation === 'catalog') {
+          if (fail) return route.fulfill({ status: 400, json: { error: 'unavailable' } });
+          const instance = body.draftId ?? (available ? 'home:new' : 'home:old');
+          result = { instance, draftId: instance, commands: instance === 'home:new' ? [{ name: 'timeout', source: 'extension' }] : [] };
+        }
+        if (body.operation === 'release') released.push(body.instance);
+        if (body.operation === 'execute') executions.push(body.text);
+        if (body.operation === 'poll') result = { events: [], status: 'complete' };
+      }
+      await route.fulfill({ json: { result } });
+    });
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__commands`);
+    const composer = page.locator('textarea').first();
+    const alert = page.locator('.prompt-command-popover[role="alert"]');
+    for (const command of ['/bg', '/timeout']) {
+      await composer.fill(command);
+      await composer.press('Escape');
+      await composer.press('Enter');
+      await expect(alert).toContainText(command);
+      await expect(alert).toContainText('pi-simple-timeout');
+      await expect(alert).toContainText('Code Mode');
+    }
+    fail = true;
+    await composer.fill('/timeout 45s');
+    await composer.press('Enter');
+    await expect(alert).toContainText(/Could not load extension commands/);
+    assert.deepEqual(executions, []);
+    fail = false;
+    await page.getByRole('button', { name: 'Disable fixture extension' }).click();
+    await expect.poll(() => released).toEqual(['home:old']);
+    await composer.press('Enter');
+    await expect(composer).toHaveValue('');
+    assert.deepEqual(executions, ['/timeout 45s']);
+    assert.deepEqual(JSON.parse(await page.locator('output').textContent()).calls, []);
+  } finally { await page.close(); }
+});
+
 test('background Bash commands never fall back to another job registry while working', async () => {
   const page = await browser.newPage();
   try {
@@ -873,7 +926,7 @@ test('home menu browsing never binds an ordinary message to a disposable process
 });
 
 test("extension catalogs show loading and retry, refresh selections and reject stale results", { timeout: 30_000 }, async () => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: 'zh-CN' });
   try {
     const reads = [];
     page.setDefaultTimeout(5_000);

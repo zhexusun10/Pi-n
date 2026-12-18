@@ -7,8 +7,21 @@ import { CONFIG_DIR_NAME, loadMcpConfig, mcpNamespace, validateMcpServerConfig,
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+// Apply the session's policy to a copy after merging all trusted overrides.
+export function withoutCodemode(config: McpServerEntry['config']): McpServerEntry['config'] {
+  const result = { ...config };
+  if (!result.exposure || result.exposure === 'codemode') result.exposure = 'deferred';
+  if (result.toolExposure) {
+    result.toolExposure = { ...result.toolExposure };
+    for (const [name, exposure] of Object.entries(result.toolExposure)) {
+      if (exposure === 'codemode') result.toolExposure[name] = 'deferred';
+    }
+  }
+  return result;
+}
+
 export function loadPiNMcpConfig(options: {
-  globalDir: string; agentDir: string; cwd: string; projectTrusted: boolean; mcpAutoCodemode?: boolean;
+  globalDir: string; agentDir: string; cwd: string; projectTrusted: boolean; disableCodemode?: boolean;
 }, onAccepted?: (entry: McpServerEntry) => void): LoadedMcpConfig {
   const servers = new Map<string, McpServerEntry>();
   const errors: string[] = [];
@@ -64,13 +77,9 @@ export function loadPiNMcpConfig(options: {
       }
     }
   }
-  // Pi already activates Code Mode for one enabled server by default. An
-  // explicit mcp.json policy takes precedence over the Pi^n Settings default.
-  if (autoEnableCodemode === undefined && options.mcpAutoCodemode === false) {
+  if (options.disableCodemode) {
     autoEnableCodemode = false;
-    for (const entry of servers.values()) {
-      if (entry.config.exposure === undefined) entry.config = { ...entry.config, exposure: 'deferred' };
-    }
+    for (const entry of servers.values()) entry.config = withoutCodemode(entry.config);
   }
   return {
     servers: [...servers.values()], errors,

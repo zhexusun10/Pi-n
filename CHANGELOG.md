@@ -9,12 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Settings → Harness** offers Off, Auto (default), Always on and Code Mode only. Active Code Mode sessions use Pi’s native Bash and skip `pi-simple-timeout`, including its default timeout and background jobs. Your plugin preference stays saved.
+- Expand a Code Mode card to inspect its nested tools, durations and available results in live conversations and history. Recorded file changes still appear in activity summaries.
+- Code Mode scripts receive structured search results and fetched pages directly from `pi-better-web-search`. Pi^n pins [the plugin commit](https://github.com/zhexusun10/pi-better-web-search/commit/61290115c5a0a6093de7c626d5388b79cb007ef7) pending its next npm release.
 - The sidebar’s Settings button now matches the height of workspace and conversation cards, with slightly more space around it.
 - **Software Update** in Settings now groups version details and install controls with Markdown release notes.
 - Refreshing updates, storage usage and MCP servers keeps the previous results visible. Settings, Git menus and file previews keep button labels in place during short operations.
 
 ### Fixed
 
+- Planner and Graph workspaces preserve structured results from Bash, image tools, MCP and extensions when mapping paths for Code Mode scripts.
+- In Auto mode, switching Code Mode during a session refreshes the Bash instructions and preserves the session’s background job setting when the timeout plugin resumes.
 - The 15-minute window for recovering a cached planning result after a disconnect now starts when planning finishes.
 - Hooks retry missed turn notifications when conversation history is temporarily unreadable during startup.
 - Project file suggestions respect Git ignore rules even when Git returns an empty list.

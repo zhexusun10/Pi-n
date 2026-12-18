@@ -21,6 +21,7 @@ export function findToolCallIndex(items: readonly TranscriptItem[], toolCallId?:
 
 export interface ToolCallUpdate {
   toolCallId?: string;
+  parentToolCallId?: string;
   toolName?: string;
   args?: Record<string, any>;
   argsTruncated?: boolean;
@@ -54,6 +55,7 @@ export function upsertToolCall(items: TranscriptItem[], update: ToolCallUpdate, 
   const item: TranscriptItem = {
     ...(existing ?? { id: id || `tool_${createUuid()}`, type: "tool_call", status: "running", timestamp: Date.now() }),
     toolCallId: id || existing?.toolCallId,
+    ...(update.parentToolCallId ? { parentToolCallId: update.parentToolCallId } : {}),
     toolName: toolNameUpdate(existing?.toolName, update.toolName),
     args: update.args && Object.keys(update.args).length ? update.args : existing?.args || {},
     argsTruncated: existing?.argsTruncated || update.argsTruncated || undefined,

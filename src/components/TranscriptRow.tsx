@@ -54,7 +54,8 @@ export const TranscriptRow = memo(function TranscriptRow({ item, streamingText =
   // and text uses the shared chat bubble classes.
   if (item.type === "divider") return <div className="transcript-divider" role="separator" aria-hidden="true" />;
   if (item.type === "activity_summary") return <ActivitySummaryRow item={item} expanded={expanded} transitionPhase={cardsTransition} showNotices={showNotices} getChildExpanded={getChildExpanded} onExpandedChange={expand} onChildResize={onChildResize} onChildExpandedChange={onChildExpandedChange} />;
-  if (item.type === "tool_call") return <ToolCallCard item={item} expanded={expanded} onExpandedChange={expand} />;
+  if (item.type === "tool_call") return <ToolCallCard item={item} expanded={expanded} onExpandedChange={expand}
+    getChildExpanded={getChildExpanded} onChildExpandedChange={onChildExpandedChange} onChildResize={onChildResize} />;
   if (item.type === "compaction") return <CompactedCard item={item} showCost={showNotices} expanded={expanded} onExpandedChange={expand} />;
   if (item.type === "notice") return <NoticeTransitionRow item={item} expanded={expanded} onExpandedChange={expand}
     transitionPhase={animateNotices ? cardsTransition : "idle"} />;

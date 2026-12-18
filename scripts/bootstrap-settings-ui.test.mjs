@@ -376,8 +376,9 @@ test('Integrations adds T3 only on click and offers a single executable in deskt
   } finally { await context.close(); }
 });
 
-test("Harness navigation opens the persisted MCP Code Mode switch", async () => {
-  let enabled = true;
+test("Harness offers four Code Mode options and persists the selection across Settings reopens", async () => {
+  let codeMode;
+  const writes = [];
   const refresh = Promise.withResolvers();
   let reads = 0;
   const { context, page } = await app(async (route, command, body) => {
@@ -392,17 +393,19 @@ test("Harness navigation opens the persisted MCP Code Mode switch", async () => 
     }
     if (body.operation === "set_enabled") {
       assert.equal(body.id, "pi-n:mcp-auto-codemode");
-      enabled = body.enabled;
+      writes.push([body.codeMode, body.enabled]);
+      codeMode = body.codeMode;
     }
-    await route.fulfill({ json: { result: { extensions: [], mcpAutoCodemode: enabled } } });
+    await route.fulfill({ json: { result: { extensions: [], mcpAutoCodemode: true, codeMode } } });
     return true;
   });
   try {
     await openSettings(page);
     await page.getByRole("navigation").getByRole("button", { name: "Harness", exact: true }).click();
-    const toggle = page.getByRole("region", { name: "Harness settings" })
-      .getByRole("checkbox", { name: /Automatically enable Code Mode for MCP/ });
-    assert.ok(await toggle.isChecked());
+    const harness = page.getByRole("region", { name: "Harness settings" });
+    const field = harness.getByRole("combobox", { name: "Code Mode" });
+    assert.equal(await field.innerText(), "Auto");
+    assert.match(await harness.innerText(), /pi-simple-timeout/);
     const row = page.locator(".project-mcp-servers li").filter({ hasText: "docs" });
     await row.waitFor();
     assert.match(await row.innerText(), /Global Pi → Project/);
@@ -415,12 +418,20 @@ test("Harness navigation opens the persisted MCP Code Mode switch", async () => 
     refresh.resolve();
     await until(() => reload.isEnabled());
     assert.equal(await page.getByRole("checkbox", { name: /^Limit Bash output\b/ }).count(), 0);
-    await toggle.uncheck();
-    await until(() => !enabled && toggle.isEnabled());
+    const modes = ["Off", "Auto", "Always on", "Code Mode only"];
+    for (const label of modes) {
+      await field.click();
+      const menu = page.getByRole("listbox", { name: "Code Mode" });
+      assert.deepEqual(await menu.getByRole("option").allInnerTexts(), modes);
+      await menu.getByRole("option", { name: label, exact: true }).click();
+      await until(async () => await field.isEnabled() && await field.innerText() === label);
+      assert.equal((await harness.innerText()).includes("pi-simple-timeout"), label !== "Off");
+    }
+    assert.deepEqual(writes, [["off", false], ["auto", true], ["on", true], ["only", true]]);
     await page.locator(".settings-modal").getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     await openSettings(page);
-    assert.equal(await toggle.isChecked(), false);
+    assert.equal(await field.innerText(), "Code Mode only");
   } finally { refresh.resolve(); await context.close(); }
 });
 

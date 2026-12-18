@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseTranscriptChunkLines, type ParseTranscriptChunkState } from "../src/services/transcriptParser.ts";
 import { laterToolPhase, toolNameUpdate } from "../src/services/toolCallUpdates.ts";
+import { visibleTranscriptRows } from "../src/services/transcriptLayout.ts";
+import { summarizeActivityGroup } from "../src/services/activitySummary.ts";
 import type { TranscriptItem } from "../src/types.ts";
 
 const update = (type: string, contentIndex: number, extra = {}) => ({
@@ -9,15 +11,18 @@ const update = (type: string, contentIndex: number, extra = {}) => ({
 });
 const start = () => ({ type: "message_start", message: { role: "assistant", content: [] } });
 
-function parse(events: unknown[]) {
+function parseItems(events: unknown[]) {
   const state: ParseTranscriptChunkState = {
     source: "output", byteOffset: 0, leadingFragment: false, inTagThinking: false,
     inFinalResponse: false, finalResponseSuppressed: false, seenFirstUser: false,
     pendingUserStart: false, assistantStartIndex: 0, userMessageStarts: new Set(), compacting: false,
   };
   return parseTranscriptChunkLines(events.map(event => JSON.stringify(event)), [], new Map(), state,
-    { showUserTurns: false, skipFirstUser: false }).currentItems
-    .map(({ id: _id, timestamp: _timestamp, ...item }) => item);
+    { showUserTurns: false, skipFirstUser: false }).currentItems;
+}
+
+function parse(events: unknown[]) {
+  return parseItems(events).map(({ id: _id, timestamp: _timestamp, ...item }) => item);
 }
 
 test("a retained tool row advances phases without losing its real name", () => {
@@ -161,4 +166,67 @@ test("message_end backfills subsumed tail deltas onto the existing assistant tex
   assert.equal(textItems[0].id, previousText.id);
   assert.equal(textItems[0].content, fullMarkdown);
   assert.deepEqual(chunk2.currentItems.map(item => item.type), ["thinking", "text", "tool_call"]);
+});
+
+test("Code Mode groups live executions with replayed calls without losing evidence, ranges or revisions", () => {
+  const script = { toolName: "codemode", toolCallId: "script" };
+  const child = { toolName: "write", toolCallId: "script/1", parentToolCallId: "script" };
+  const result = { role: "toolResult", ...script, nestedCalls: { complete: true, calls: [
+    { id: "script/1", name: "write", arguments: { path: "a.ts" }, status: "ok", durationMs: 102 },
+    { id: "script/2", name: "read", arguments: { path: "b.ts" }, status: "error", error: "missing" },
+  ] } };
+  const events = [
+    { type: "tool_execution_start", ...script },
+    { type: "tool_execution_start", ...child, args: { path: "a.ts" } },
+    { type: "tool_execution_update", ...child },
+    { type: "tool_execution_end", ...child, durationMs: 100, piNBodyOmitted: true, piNRawRange: [130, 210],
+      piNFileChanges: [{ path: "src/a.ts", status: "added" }] },
+    { type: "tool_execution_end", ...script, result: { content: "done" } },
+    { type: "message_end", message: result },
+  ];
+  const live = parseItems(events.slice(0, 2));
+  assert.equal(visibleTranscriptRows(live).rows[0].nestedTools?.[0].status, "running");
+  const raw = parseItems(events);
+  const { rows, starts } = visibleTranscriptRows(raw, new Map([["next", raw.length]]));
+  assert.equal(rows.length, 1);
+  assert.equal(starts.get("next"), 1);
+  assert.equal(rows[0].result, "done");
+  assert.deepEqual(rows[0].nestedTools?.map(item => item.toolName), ["write", "read"]);
+  const write = rows[0].nestedTools![0];
+  assert.equal(write.durationMs, 100);
+  assert.equal(write.createdFile, true);
+  assert.equal(write.fileChanges?.[0].path, "src/a.ts");
+  assert.deepEqual(write.rawResultRange, [130, 210]);
+  assert.equal(rows[0].nestedTools![1].result, "missing");
+  assert.equal(raw.length, 2, "rendering must not mutate raw rows");
+  const summary = visibleTranscriptRows(raw, undefined, { collapseCards: true }).rows[0];
+  assert.equal(summary.summaryItems?.length, 1);
+  assert.match(summarizeActivityGroup(summary.summaryItems!, key => key).text, /新建/);
+
+  const replay = visibleTranscriptRows(parseItems([{ type: "message", message: result }])).rows;
+  assert.equal(replay.length, 1);
+  assert.deepEqual(replay[0].nestedTools?.map(item => item.status), ["success", "error"]);
+  assert.equal(replay[0].nestedTools?.[0].createdFile, undefined, "replay must not infer a creation");
+  assert.equal(visibleTranscriptRows(raw.slice(1)).rows.length, 1, "orphaned calls stay visible");
+  assert.equal(visibleTranscriptRows(live, new Map([["next", 1]])).rows.length, 2, "no grouping across revisions");
+});
+
+test("Code Mode keeps the recorded duration when nested validation fails before execution", () => {
+  const script = { toolCallId: "code", toolName: "codemode" };
+  const child = { toolCallId: "code/1", parentToolCallId: "code", toolName: "read", isError: true };
+  const result = { content: [{ type: "text", text: "invalid path details" }] };
+  const parent = { role: "toolResult", ...script, nestedCalls: { complete: true, calls: [
+    { id: "code/1", name: "read", status: "error", error: "invalid path", durationMs: 4 },
+  ] } };
+  for (const event of [
+    { type: "tool_execution_end", ...child, result },
+    { type: "message", message: { role: "toolResult", ...child, ...result } },
+  ]) {
+    const { rows } = visibleTranscriptRows(parseItems([event, { type: "message_end", message: parent }]));
+    assert.equal(rows.length, 1);
+    const call = rows[0].nestedTools![0];
+    assert.equal(call.durationMs, 4);
+    assert.equal(call.status, "error");
+    assert.equal(call.result, "invalid path details");
+  }
 });

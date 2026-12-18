@@ -1,4 +1,5 @@
 import type { TranscriptItem } from "../types";
+import { nestedToolGroups } from "./nestedTools";
 import { isActivitySummaryError } from "./activitySummary";
 
 export interface ActivitySummaryAnchor {
@@ -238,12 +239,15 @@ export function visibleTranscriptRows(
   options?: { collapseCards?: boolean; live?: boolean; pendingReply?: boolean; canPrepend?: boolean; showNotices?: boolean; animateNotices?: boolean },
 ) {
   const showNotices = options?.animateNotices || (options?.showNotices ?? !options?.collapseCards);
+  const { children, parents } = nestedToolGroups(rows, starts);
   const hidden = (item: TranscriptItem) =>
+    children.has(item) ||
     (item.type === "notice" && !showNotices) ||
     (item.type === "text" && item.role === "assistant" &&
       !item.content?.trim() && !item.images?.length && !item.files?.length);
   const first = rows.findIndex(hidden);
   let visible = first < 0 ? rows : rows.filter(item => !hidden(item));
+  if (parents.size) visible = visible.map(row => parents.get(row) ?? row);
   let visibleStarts = starts;
   if (first >= 0) {
     const indices = Array.from({ length: first + 1 }, (_, index) => index);

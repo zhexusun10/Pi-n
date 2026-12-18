@@ -7,7 +7,7 @@
 //!   diagnostics, lifecycle markers, minimal tool metadata, and exact raw byte
 //!   ranges (`piNRawRange`) for targeted on-demand hydration.
 //! - `CardShell` (`projection="cards"`, expanded settled cards): strips streaming
-//!   noise (`tool_execution_update`, `thinking_delta`, `toolcall_delta`,
+//!   noise (cumulative tool progress, `thinking_delta`, `toolcall_delta`,
 //!   `message_update.partial`, and streaming deltas subsumed by `message_end`),
 //!   keeps small cards (`<= CARD_SHELL_INLINE_BYTES`) inline, and projects large
 //!   tool/thinking bodies as lightweight shells with header flags and exact
@@ -825,6 +825,57 @@ fn project_file_activity(
     }
 }
 
+// A Pi session may contain only the parent result. Keep the nested call
+// receipts for replay without copying file bodies or arbitrary tool payloads.
+// Match Pi's record count limit and also cap the entire display snapshot.
+fn project_nested_calls(msg: &Map<String, Value>, out: &mut Map<String, Value>) {
+    let Some(snapshot) = msg.get("nestedCalls") else {
+        return;
+    };
+    let Some(calls) = snapshot["calls"].as_array() else {
+        return;
+    };
+    let mut records = Vec::new();
+    let mut remaining = DISPLAY_TOOL_PREVIEW_BYTES;
+    for call in calls.iter().take(256) {
+        let (Some(id), Some(name), Some(status)) = (
+            call["id"].as_str(),
+            call["name"].as_str(),
+            call["status"].as_str(),
+        ) else {
+            continue;
+        };
+        if !matches!(status, "ok" | "error" | "unfinished") {
+            continue;
+        }
+        let mut record = json!({"id": id, "name": name, "status": status});
+        if let Some(ms) = call["durationMs"].as_u64() {
+            record["durationMs"] = ms.into();
+        }
+        if let Some(error) = call["error"].as_str() {
+            record["error"] = truncate_inline(error, MAX_COMPACT_ARG_CHARS).0.into();
+        }
+        let (args, omitted) = compact_args_for(call.get("arguments"), TranscriptProjection::Summary);
+        if args.as_object().is_some_and(|args| !args.is_empty()) {
+            record["arguments"] = args;
+        }
+        if omitted || call.get("argumentsBytes").is_some() {
+            record["argsTruncated"] = true.into();
+        }
+        let bytes = record.to_string().len() + 1;
+        if bytes > remaining {
+            break;
+        }
+        remaining -= bytes;
+        records.push(record);
+    }
+    let complete = snapshot["complete"] == true && records.len() == calls.len();
+    let mut summary = Map::new();
+    summary.insert("calls".into(), Value::Array(records));
+    summary.insert("complete".into(), Value::Bool(complete));
+    out.insert("nestedCalls".into(), Value::Object(summary));
+}
+
 fn compact_tool_result_message(
     msg: &Map<String, Value>,
     projection: TranscriptProjection,
@@ -832,7 +883,8 @@ fn compact_tool_result_message(
 ) -> Value {
     let mut out = Map::new();
     out.insert("role".into(), Value::String("toolResult".into()));
-    for key in ["toolCallId", "toolName", "isError", "durationMs"] {
+    project_nested_calls(msg, &mut out);
+    for key in ["toolCallId", "parentToolCallId", "toolName", "isError", "durationMs"] {
         if let Some(val) = msg.get(key) {
             out.insert(key.into(), val.clone());
         }
@@ -1126,10 +1178,14 @@ fn is_fast_droppable_json_line(trimmed: &str) -> bool {
     // snapshots. Account for both `"type"`-first fixtures and serde_json's
     // alphabetical key order (`piNReceivedAt` / `assistantMessageEvent` first,
     // `"type"` near the end).
-    if trimmed.starts_with(r#"{"type":"tool_execution_update""#)
+    if (trimmed.starts_with(r#"{"type":"tool_execution_update""#)
         || trimmed.starts_with(r#"{"type": "tool_execution_update""#)
-        || trimmed.ends_with(r#","type":"tool_execution_update"}"#)
-        || trimmed.ends_with(r#","type":"turn_end"}"#)
+        || trimmed.ends_with(r#","type":"tool_execution_update"}"#))
+        && !trimmed.contains(r#""parentToolCallId""#)
+    {
+        return true;
+    }
+    if trimmed.ends_with(r#","type":"turn_end"}"#)
         || trimmed.ends_with(r#","type":"agent_end"}"#)
         || trimmed.ends_with(r#","type":"agent_end","willRetry":false}"#)
         || trimmed.ends_with(r#","type":"agent_end","willRetry":true}"#)
@@ -1172,7 +1228,9 @@ fn compact_json_line(
     };
     let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
     match kind {
-        "tool_execution_update" => CompactLineResult::Drop,
+        // A bounded tail may begin mid-script. Keep the child's identity,
+        // never the cumulative partial result.
+        "tool_execution_update" if !obj.contains_key("parentToolCallId") => CompactLineResult::Drop,
         "message_update" => {
             let Some((mut val, update_kind)) = compact_message_update(obj, projection, raw_range) else {
                 return CompactLineResult::Drop;
@@ -1188,22 +1246,24 @@ fn compact_json_line(
                 Err(_) => CompactLineResult::Drop,
             }
         }
-        "tool_execution_start" => {
+        "tool_execution_start" | "tool_execution_update" => {
             let mut out = Map::new();
-            out.insert("type".into(), Value::String("tool_execution_start".into()));
-            for key in ["toolCallId", "toolName"] {
+            out.insert("type".into(), Value::String(kind.into()));
+            for key in ["toolCallId", "parentToolCallId", "toolName"] {
                 if let Some(val) = obj.get(key) {
                     out.insert(key.into(), val.clone());
                 }
             }
-            let (args, omitted) = compact_args_for(obj.get("args"), projection);
-            out.insert("args".into(), args);
-            if omitted {
-                out.insert("piNBodyOmitted".into(), Value::Bool(true));
-                out.insert(
-                    "piNRawRange".into(),
-                    json!([raw_line_start as u64, raw_line_end as u64]),
-                );
+            if kind == "tool_execution_start" {
+                let (args, omitted) = compact_args_for(obj.get("args"), projection);
+                out.insert("args".into(), args);
+                if omitted {
+                    out.insert("piNBodyOmitted".into(), Value::Bool(true));
+                    out.insert(
+                        "piNRawRange".into(),
+                        json!([raw_line_start as u64, raw_line_end as u64]),
+                    );
+                }
             }
             serde_json::to_string(&Value::Object(out))
                 .map(CompactLineResult::Emit)
@@ -1212,7 +1272,7 @@ fn compact_json_line(
         "tool_execution_end" => {
             let mut out = Map::new();
             out.insert("type".into(), Value::String("tool_execution_end".into()));
-            for key in ["toolCallId", "toolName", "isError", "durationMs"] {
+            for key in ["toolCallId", "parentToolCallId", "toolName", "isError", "durationMs"] {
                 if let Some(val) = obj.get(key) {
                     out.insert(key.into(), val.clone());
                 }
@@ -1802,7 +1862,7 @@ pub fn hydrate_raw_slice(raw: &str, base_offset: usize) -> String {
             "tool_execution_start" => {
                 let mut next = Map::new();
                 next.insert("type".into(), Value::String("tool_execution_start".into()));
-                for key in ["toolCallId", "toolName"] {
+                for key in ["toolCallId", "parentToolCallId", "toolName"] {
                     if let Some(val) = obj.get(key) {
                         next.insert(key.into(), val.clone());
                     }
@@ -1823,7 +1883,7 @@ pub fn hydrate_raw_slice(raw: &str, base_offset: usize) -> String {
             "tool_execution_end" => {
                 let mut next = Map::new();
                 next.insert("type".into(), Value::String("tool_execution_end".into()));
-                for key in ["toolCallId", "toolName", "isError", "durationMs"] {
+                for key in ["toolCallId", "parentToolCallId", "toolName", "isError", "durationMs"] {
                     if let Some(val) = obj.get(key) {
                         next.insert(key.into(), val.clone());
                     }
@@ -1953,7 +2013,8 @@ pub fn hydrate_raw_slice(raw: &str, base_offset: usize) -> String {
                     "toolResult" => {
                         let mut msg_next = Map::new();
                         msg_next.insert("role".into(), Value::String("toolResult".into()));
-                        for key in ["toolCallId", "toolName", "isError", "durationMs", "details"] {
+                        project_nested_calls(msg, &mut msg_next);
+                        for key in ["toolCallId", "parentToolCallId", "toolName", "isError", "durationMs", "details"] {
                             if let Some(val) = msg.get(key) {
                                 msg_next.insert(key.into(), val.clone());
                             }
@@ -1988,6 +2049,54 @@ pub fn hydrate_raw_slice(raw: &str, base_offset: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_tools_keep_parent_ids_and_bounded_session_receipts() {
+        let events = [
+            json!({"type":"tool_execution_start", "toolName":"write", "toolCallId":"c/1",
+                "parentToolCallId":"c", "args":{"path":"note.md","content":"body".repeat(5000)}}),
+            json!({"type":"tool_execution_update", "toolName":"write", "toolCallId":"c/1",
+                "parentToolCallId":"c", "partialResult":{"content":"progress"}}),
+            json!({"type":"tool_execution_end", "toolName":"write", "toolCallId":"c/1",
+                "parentToolCallId":"c", "result":{"details":{"piNCreatedFile":true}}}),
+            json!({"type":"message", "message":{"role":"toolResult", "toolCallId":"c",
+                "toolName":"codemode", "nestedCalls":{"complete":true, "calls":[
+                    {"id":"c/1","name":"write","status":"ok","durationMs":42,
+                        "arguments":{"path":"note.md","content":"private body"}},
+                    {"id":"c/2","name":"bash","status":"error","error":"failed",
+                        "arguments":{"command":"false"},"result":"private result"}
+                ]}}}),
+        ];
+        let raw = events.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n";
+        for projection in [TranscriptProjection::Summary, TranscriptProjection::CardShell] {
+            let compact = compact_transcript_chunk_with_options(&raw, 0, false, projection, true);
+            assert!(!compact.contains("body") && !compact.contains("private") && !compact.contains("progress"));
+            let rows: Vec<Value> = compact.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            assert_eq!(rows.len(), 4);
+            for event in &rows[..3] {
+                assert_eq!(event["parentToolCallId"], "c");
+                assert_eq!(event["toolCallId"], "c/1");
+            }
+            assert_eq!(rows[2]["result"]["details"]["piNCreatedFile"], true);
+            let snapshot = &rows[3]["message"]["nestedCalls"];
+            assert_eq!(snapshot["calls"][0]["arguments"], json!({"path":"note.md"}));
+            assert_eq!(snapshot["calls"][0]["argsTruncated"], true);
+            assert_eq!(snapshot["calls"][0]["durationMs"], 42);
+            assert_eq!(snapshot["calls"][1]["error"], "failed");
+        }
+        let hydrated = hydrate_raw_slice(&raw, 0);
+        assert_eq!(hydrated.matches("parentToolCallId").count(), 2);
+        assert!(hydrated.contains("nestedCalls"));
+        assert!(!hydrated.contains("private"));
+
+        let mut message = events[3].clone();
+        let call = json!({"id":"c/1", "name":"read", "status":"ok"});
+        message["message"]["nestedCalls"]["calls"] = Value::Array(vec![call; 300]);
+        let compact = compact_transcript_chunk(&message.to_string(), 0, false);
+        let row: Value = serde_json::from_str(&compact).unwrap();
+        assert_eq!(row["message"]["nestedCalls"]["complete"], false);
+        assert_eq!(row["message"]["nestedCalls"]["calls"].as_array().unwrap().len(), 256);
+    }
 
     #[test]
     fn strips_tool_results_thinking_and_updates_while_keeping_text_and_metadata() {

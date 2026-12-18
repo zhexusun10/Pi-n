@@ -176,7 +176,7 @@
 
 ## 内置插件
 
-打开 **Settings → 扩展** 管理内置插件，其中五款默认启用。**Settings → Harness** 可配置 MCP Code Mode。启用 `pi-simple-timeout` 时，前后台 `bash` 命令只向模型返回输出末尾的 **20 KiB 或 2,000 行**（以先达到的限制为准），截断时附上完整日志路径。
+打开 **Settings → 扩展** 管理内置插件，其中五款默认启用。**Settings → Harness** 提供四档 Code Mode 设置，分别为关闭、自动（默认）、始终开启和仅 Code Mode。启用 Code Mode 的会话使用 Pi 原生 Bash，自动停用 `pi-simple-timeout`，不提供该插件的默认超时和后台任务。启用 `pi-simple-timeout` 时，前后台 `bash` 命令只向模型返回输出末尾的 **20 KiB 或 2,000 行**（以先达到的限制为准），截断时附上完整日志路径。
 
 <p align="center">
   <picture>

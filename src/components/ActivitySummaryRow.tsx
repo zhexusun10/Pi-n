@@ -19,7 +19,7 @@ import {
 import type { TranscriptItem } from "../types";
 import { summarizeActivityGroup, type ActivitySummaryIcon } from "../services/activitySummary";
 import { CollapsibleCardBody } from "./CollapsibleCardBody";
-import { ToolCallCard } from "./ToolCallCard";
+import { ToolCallCard, type NestedCardProps } from "./ToolCallCard";
 import { ThinkingCard } from "./ThinkingCard";
 import { CompactedCard } from "./CompactedCard";
 import { TranscriptErrorCard } from "./TranscriptErrorCard";
@@ -161,7 +161,8 @@ const SummaryChildCard = memo(function SummaryChildCard({
   showNotices = false,
   revealNoticeSeparately = false,
   onExpandedChange,
-}: {
+  getChildExpanded, onChildExpandedChange, onChildResize,
+}: NestedCardProps & {
   item: TranscriptItem;
   expanded?: boolean;
   defaultThinkingExpanded?: boolean;
@@ -179,7 +180,8 @@ const SummaryChildCard = memo(function SummaryChildCard({
       : <TranscriptNoticeCard item={item} expanded={expanded} onExpandedChange={expand} animateAppear={false} />;
   }
   if (item.type === "tool_call") {
-    return <ToolCallCard item={item} expanded={expanded} onExpandedChange={expand} animateAppear={false} />;
+    return <ToolCallCard item={item} expanded={expanded} onExpandedChange={expand} animateAppear={false}
+      getChildExpanded={getChildExpanded} onChildExpandedChange={onChildExpandedChange} onChildResize={onChildResize} />;
   }
   if (item.type === "compaction") {
     return <CompactedCard item={item} showCost={showNotices} expanded={expanded} onExpandedChange={expand} animateAppear={false} />;
@@ -365,6 +367,7 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
           showNotices={showNotices}
           revealNoticeSeparately={child.type === "notice" && keepBodyExpanded}
           onExpandedChange={handleChildExpanded}
+          getChildExpanded={getChildExpanded} onChildExpandedChange={onChildExpandedChange} onChildResize={onChildResize}
         />
       ))}
     </div>;

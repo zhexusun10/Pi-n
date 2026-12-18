@@ -260,6 +260,12 @@ button.transcript-error-toggle {
   flex-shrink: 0;
 }
 
+.tool-header-duration {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
 .tool-status {
   display: inline-flex;
   align-items: center;

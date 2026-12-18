@@ -6,9 +6,14 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { isCaseInsensitive, pathKey, toHostInput } from './path-identity.mjs';
 import { fileURLToPath } from 'node:url';
 import { bundledGoalRail } from './goal.ts';
-import { parsePiArgs, DefaultPackageManager, SettingsManager, createBashTimeoutBridge, createMcpExtension, composerCommandsExtension, loadBundledSimpleTimeout, loadBundledWebSearch, type InlineExtension } from './pi-compat.ts';
+import {
+  parsePiArgs, DefaultPackageManager, SettingsManager, createBashTimeoutBridge, createBashToolDefinition,
+  createCodemodeExtension, createMcpExtension, composerCommandsExtension, loadBundledSimpleTimeout, loadBundledWebSearch,
+  timeoutStartupContext,
+  type BashTimeoutBridge, type ExtensionAPI, type ExtensionContext, type InlineExtension, type SessionStartEvent,
+} from './pi-compat.ts';
 import { fastId, readExtensionPreferences } from './extension-preferences.mjs';
-import { loadPiNMcpConfig } from './mcp-config.ts';
+import { loadPiNMcpConfig, withoutCodemode } from './mcp-config.ts';
 import { hasConfiguredDedicatedSearchApiInDir, publicConsentInDir } from './search-credentials.mjs';
 import workspacePolicy, { createWorkspacePolicy } from './prompt-extension.ts';
 
@@ -139,7 +144,12 @@ export function skillKey(resource: { path: string; metadata?: { packageRoot?: st
   const key = `file:${basename(cleanPath)}`;
   return keyCase(key, resource.path);
 }
+type CodeMode = 'off' | 'auto' | 'on' | 'only';
+function isCodeMode(value: unknown): value is CodeMode {
+  return value === 'off' || value === 'auto' || value === 'on' || value === 'only';
+}
 interface ExtensionState {
+  codeMode?: CodeMode;
   overrides: Record<string, boolean>;
   fastScope?: 'session' | 'global';
   webSearch?: { keenablePublic?: boolean };
@@ -165,7 +175,11 @@ function readExtensionState(directory: string): ExtensionState {
   if (fastScope !== undefined && fastScope !== 'session' && fastScope !== 'global') {
     throw new Error('Invalid Pi^n Fast scope');
   }
-  return { overrides: value, fastScope, webSearch };
+  if (parsed.codeMode !== undefined && !isCodeMode(parsed.codeMode)) throw new Error('Invalid Pi^n Code Mode');
+  return { overrides: value, fastScope, webSearch, codeMode: parsed.codeMode };
+}
+function resolveCodeMode(state: ExtensionState): CodeMode {
+  return state.codeMode ?? (getOverride(state.overrides, mcpAutoCodemodeId) === false ? 'off' : 'auto');
 }
 function writeExtensionState(directory: string, persisted: ExtensionState) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -183,9 +197,6 @@ export function setPublicSearchConsent(directory: string, keenablePublic: boolea
   writeExtensionState(directory, { ...readExtensionState(directory), webSearch: { keenablePublic } });
 }
 
-function overrides(directory: string): Record<string, boolean> {
-  return readExtensionState(directory).overrides;
-}
 async function resolveGlobal() {
   const agentDir = globalAgentDir();
   const path = join(agentDir, 'settings.json');
@@ -225,10 +236,12 @@ export async function extensionCatalog(directory: string) {
       path: resource.path, enabled: getOverride(state, id) === true, bundled: false, required: false });
   }
   const globalDirectory = globalAgentDir();
+  const codeMode = resolveCodeMode(persisted);
   const webSearchEnabled = getOverride(state, webSearchId) ?? bundledDefault(webSearchId);
   return {
     globalDirectory,
-    mcpAutoCodemode: getOverride(state, mcpAutoCodemodeId) ?? true,
+    codeMode,
+    mcpAutoCodemode: codeMode !== 'off',
     extensions,
     webSearch: {
       keenablePublic: webSearchEnabled && publicConsentInDir(directory, persisted.webSearch?.keenablePublic),
@@ -240,12 +253,15 @@ export async function setExtensionEnabled(
   directory: string,
   id: string,
   enabled: boolean,
-  options?: { keenablePublic?: boolean; fastScope?: ExtensionState['fastScope'] },
+  options?: { keenablePublic?: boolean; fastScope?: ExtensionState['fastScope']; codeMode?: CodeMode },
 ) {
   if (id === trimId) throw new Error('Bundled pi-trim is required and cannot be changed');
   const catalog = await extensionCatalog(directory);
   if (id !== mcpAutoCodemodeId && !catalog.extensions.some(extension => extension.id === id)) throw new Error('Unknown Pi extension');
   const persisted = readExtensionState(directory);
+  if (options?.codeMode !== undefined && (id !== mcpAutoCodemodeId || !isCodeMode(options.codeMode)
+    || enabled !== (options.codeMode !== 'off'))) throw new Error('Invalid Pi^n Code Mode');
+  if (id === mcpAutoCodemodeId) persisted.codeMode = options?.codeMode ?? (enabled ? 'auto' : 'off');
   persisted.overrides[id] = enabled;
   if (id === fastId) {
     // Configure can save a scope before Add. A plain Remove clears the global default.
@@ -262,7 +278,7 @@ export async function setExtensionEnabled(
 
 // Only the two pinned adapters have a separate import and factory boundary.
 // Consume the prepared module once: /reload must get fresh module-local state.
-async function prepareBundled(name: string, load: typeof loadBundledWebSearch): Promise<InlineExtension> {
+async function prepareBundled(name: string, load: typeof loadBundledWebSearch): Promise<Exclude<InlineExtension, Function>> {
   let first: Awaited<ReturnType<typeof load>> | undefined = await load();
   return { name, factory: async pi => {
     const factory = first;
@@ -271,18 +287,95 @@ async function prepareBundled(name: string, load: typeof loadBundledWebSearch): 
   } };
 }
 
+// Pi resolves resumed tools and MCP discovery at session_start. Run after MCP
+// so an active Code Mode never installs timeout's Bash override or commands.
+// A prepared import is just a hint and has no session state until mounted.
+function timeoutExtension(bridge: BashTimeoutBridge, prepared?: (pi: ExtensionAPI) => void | Promise<void>): InlineExtension {
+  return { name: simpleTimeoutName, factory(pi) {
+    const starts = new Set<(event: SessionStartEvent, ctx: ExtensionContext) => unknown>();
+    let sessionStart: SessionStartEvent | undefined;
+    let installed = false;
+    let suspended = false;
+    // The same bridge survives /reload; do not reuse the old plugin's job owner.
+    pi.on('session_shutdown', () => bridge.reset());
+    const active = () => pi.getActiveTools().includes('codemode');
+    const suspend = (ctx: ExtensionContext) => {
+      if (!installed || suspended || !active()) return;
+      // An extension or /mcp can activate Code Mode after startup. Keep the
+      // old job owner alive for completion and cleanup, but restore native Bash.
+      suspended = true;
+      if (bridge.hasBashHost()) bridge.setPolicy(undefined);
+      else {
+        const settings = pi.getSettings();
+        pi.registerTool({
+          ...createBashToolDefinition(ctx.cwd, {
+            commandPrefix: settings.shellCommandPrefix, shellPath: settings.shellPath,
+          }),
+          defaultActive: false,
+        });
+      }
+    };
+    bridge.suspendForCodeMode = suspend;
+    const startTimeout = async (event: SessionStartEvent, ctx: ExtensionContext) => {
+      if (!installed) {
+        // Pi snapshots the current event's handlers before dispatch. Collect
+        // the plugin's start handlers and deliver this same event exactly once.
+        const pluginApi: ExtensionAPI = {
+          ...pi,
+          on: new Proxy(pi.on, {
+            apply(register, _, [name, handler]) {
+              if (name !== 'session_start') return Reflect.apply(register, pi, [name, handler]);
+              starts.add(handler);
+              return () => starts.delete(handler);
+            },
+          }),
+          registerCommand(name, command) {
+            pi.registerCommand(name, { ...command, async handler(args, ctx) {
+              if ((suspended || active()) && !(name === 'bg' && /^(?:stop\s|$)/.test(args.trim()))) {
+                ctx.ui.notify('pi-simple-timeout is disabled while Code Mode is active.', 'warning');
+                return;
+              }
+              return command.handler(args, ctx);
+            } });
+          },
+        };
+        const factory = prepared ?? await loadBundledSimpleTimeout(bridge);
+        await factory(pluginApi);
+        installed = true;
+      }
+      const startup = bridge.allowBackground ? timeoutStartupContext(ctx) : ctx;
+      for (const start of starts) await start(event, startup);
+      suspended = false;
+    };
+    pi.on('session_start', (event, ctx) => {
+      sessionStart = event;
+      return active() ? suspend(ctx) : startTimeout(event, ctx);
+    });
+    pi.on('before_agent_start', (_event, ctx) => {
+      if (active()) return suspend(ctx);
+      // A session can leave Code Mode without a reload. Reuse the existing
+      // job owner, or mount the plugin now if Code Mode was active at startup.
+      if (sessionStart && (suspended || !installed)) return startTimeout(sessionStart, ctx);
+    });
+  } };
+}
+
 export async function prepareHostExtensions(directory: string, role: string) {
   // Preferences here are only hints. Malformed settings or failed imports are
   // handled on the ordinary binding path, not cached as permanent failures.
-  let state: Record<string, boolean>;
-  try { state = overrides(directory); } catch { return undefined; }
+  let preferences: ExtensionState;
+  try { preferences = readExtensionState(directory); } catch { return undefined; }
+  const state = preferences.overrides;
+  const mode = resolveCodeMode(preferences);
   const enabled = (id: string) => getOverride(state, id) ?? bundledDefault(id);
   // Planner owns Bash even before tool registration. A node acquires it
   // through its workspace policy; Serial leaves Bash to the timeout adapter.
   const bridge = createBashTimeoutBridge(role);
   const [search, timeout] = await Promise.all([
     enabled(webSearchId) ? prepareBundled(webSearchExtension.name, loadBundledWebSearch).catch(() => undefined) : undefined,
-    enabled(simpleTimeoutId) ? prepareBundled(simpleTimeoutName, () => loadBundledSimpleTimeout(bridge)).catch(() => undefined) : undefined,
+    enabled(simpleTimeoutId) && mode !== 'on' && mode !== 'only'
+      ? prepareBundled(simpleTimeoutName, () => loadBundledSimpleTimeout(bridge))
+        .then(prepared => timeoutExtension(bridge, prepared.factory)).catch(() => undefined) : undefined,
   ]);
   return { role, search, timeout, bridge };
 }
@@ -296,11 +389,15 @@ export async function executionResources(args: string[], directory: string, role
   const mainCommands = !process.env.PI_N_AGENT_KIND && process.env.PI_N_COMMAND_PROJECT !== undefined;
   const boundRole = role === 'node' && (process.env.PI_N_AGENT_KIND === 'serial' || mainCommands) ? 'direct' : role;
   if (prepared?.role !== boundRole) prepared = undefined;
-  const state = overrides(directory);
+  const preferences = readExtensionState(directory);
+  const state = preferences.overrides;
+  // The Merger has a fixed allowlist and never mounts Pi's Code Mode or MCP extensions.
+  const codeMode = role === 'planner' || role === 'node' ? resolveCodeMode(preferences) : 'auto';
+  const forceCodeMode = codeMode === 'on' || codeMode === 'only';
   const discoverExtensions = !args.includes('--no-extensions') && !args.includes('-ne');
   const discoverSkills = !args.includes('--no-skills') && !args.includes('-ns');
   const simpleTimeoutAllowed = role === 'planner' || role === 'node' || role === 'merger';
-  const simpleTimeoutEnabled = simpleTimeoutAllowed && discoverExtensions && (getOverride(state, simpleTimeoutId) ?? bundledDefault(simpleTimeoutId));
+  const simpleTimeoutEnabled = simpleTimeoutAllowed && !forceCodeMode && discoverExtensions && (getOverride(state, simpleTimeoutId) ?? bundledDefault(simpleTimeoutId));
   // A home Planner installs the workspace bash tool only at Run admission.
   // Keep its timeout settings on the bridge even before that host exists.
   const bashTimeoutBridge = simpleTimeoutEnabled
@@ -416,23 +513,49 @@ export async function executionResources(args: string[], directory: string, role
     if (discoverExtensions && (getOverride(state, fastId) ?? bundledDefault(fastId))) {
       extensions.push(bundledFast);
     }
+    // In auto mode the built-in writes its tool list before MCP and timeout
+    // run. Restore native Bash first so the very first script gets the right
+    // schema after a late activation. Preserve the built-in's opt-out/replacement.
+    if (codeMode === 'auto' && bashTimeoutBridge && extensions.includes('builtin:codemode')) {
+      extensionFactories.push({ name: 'codemode', builtin: true, replaceable: true, factory: pi => {
+        pi.on('before_agent_start', (_event, ctx) => bashTimeoutBridge.suspendForCodeMode?.(ctx));
+        return createCodemodeExtension()(pi);
+      } });
+    }
+    // Explicit modes use Pi's implementation with a per-session override.
+    if (discoverExtensions && codeMode !== 'auto') {
+      const index = extensions.indexOf('builtin:codemode');
+      if (index >= 0) extensions.splice(index, 1);
+      if (forceCodeMode) {
+        extensionFactories.push({ name: 'pi-n-codemode', factory: async pi => {
+          const activate = () => {
+            const active = pi.getActiveTools();
+            if (!active.includes('codemode')) pi.setActiveTools([...active, 'codemode']);
+          };
+          pi.on('session_start', activate);
+          pi.on('before_agent_start', activate);
+          await createCodemodeExtension({ mode: codeMode })(pi);
+        } });
+      }
+    }
     // Keep credentials in Pi^n's dedicated agent directory; read global MCP
     // config fresh, then let dedicated/project entries win name collisions.
     if (extensions.includes('builtin:mcp')) {
       extensions.splice(extensions.indexOf('builtin:mcp'), 1);
-      extensionFactories.push({ name: 'pi-n-mcp', factory: createMcpExtension({
+      const mcp = createMcpExtension({
         loadConfig: ctx => loadPiNMcpConfig({
-          mcpAutoCodemode: getOverride(state, mcpAutoCodemodeId),
+          disableCodemode: codeMode === 'off',
           globalDir: globalAgentDir(), agentDir: directory, cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted(),
         }),
+      });
+      extensionFactories.push({ name: 'pi-n-mcp', factory: codeMode !== 'off' ? mcp : pi => mcp({
+        ...pi,
+        getMcpServers: () => pi.getMcpServers().map(server => ({ ...server, config: withoutCodemode(server.config) })),
       }) });
     }
   }
   if (simpleTimeoutEnabled && bashTimeoutBridge) {
-    extensionFactories.push(prepared?.timeout ?? {
-      name: simpleTimeoutName,
-      factory: async pi => { await (await loadBundledSimpleTimeout(bashTimeoutBridge))(pi); },
-    });
+    extensionFactories.push(prepared?.timeout ?? timeoutExtension(bashTimeoutBridge));
   }
   const continuityAllowed = role === 'planner' || role === 'node' || role === 'merger';
   if (continuityAllowed && discoverExtensions && (getOverride(state, continuityId) ?? bundledDefault(continuityId))) {
@@ -448,6 +571,7 @@ export async function executionResources(args: string[], directory: string, role
   // Pi applies the last --exclude-tools. Keep caller exclusions (including
   // Planner write restrictions) and filter the registry used by nested calls.
   const excluded = new Set([...(parsePiArgs(args).excludeTools ?? []), 'grep', 'find', 'ls']);
+  if (codeMode === 'off') excluded.add('codemode');
   const separator = args.indexOf('--');
   const optionsEnd = separator === -1 ? args.length : separator;
   return {

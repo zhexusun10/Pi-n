@@ -15,6 +15,7 @@ async function fixture(run: (paths: { own: string; global: string; key: (directo
   const changes: Record<string, string | undefined> = {
     PI_CODING_AGENT_DIR: own, PI_N_GLOBAL_PI_AGENT_DIR: global,
     PI_BETTER_WEB_SEARCH_AUTH: undefined, PI_N_ISOLATED_PI_SEARCH: undefined,
+    PI_BETTER_WEB_SEARCH_MAX_CHARS: '96000',
     PI_BETTER_WEB_SEARCH_SETTINGS: join(own, 'settings.json'), PI_BETTER_WEB_SEARCH_CACHE: join(own, 'cache.json'),
     EXA_API_KEY: 'fake-environment-key', PARALLEL_API_KEY: undefined, OCTEN_API_KEY: undefined,
     DEEPSEEK_API_KEY: undefined, PERPLEXITY_API_KEY: undefined, KEENABLE_API_KEY: undefined,
@@ -44,6 +45,7 @@ async function fixture(run: (paths: { own: string; global: string; key: (directo
     const execute = async () => {
       await hooks.get('session_start')({}, ctx);
       assert.ok(active.includes('web_search'));
+      assert.ok(tools.get('web_search').outputSchema?.properties.search);
       return tools.get('web_search').execute('isolated-search', { query: 'official documentation' }, undefined, undefined, ctx);
     };
     await run({ own, global, key, execute, sent });
@@ -57,7 +59,9 @@ async function fixture(run: (paths: { own: string; global: string; key: (directo
 test('bundled search inherits global Pi API keys, observes rotation and leaves source bytes unchanged', () => fixture(async ({ own, global, key, execute, sent }) => {
   const source = join(global, 'better-web-search-auth.json');
   const original = readFileSync(source, 'utf8');
-  assert.notEqual((await execute()).isError, true);
+  const result = await execute();
+  assert.notEqual(result.isError, true);
+  assert.equal(result.structuredContent.search.results[0].url, 'https://example.com');
   assert.equal(sent.at(-1), 'fake-inherited-key', 'saved Pi keys precede environment fallback');
   assert.equal(readFileSync(source, 'utf8'), original);
   key(global, 'fake-rotated-key');

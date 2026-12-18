@@ -301,6 +301,7 @@ export function applyPlannerToolExecutionStart(
 ): PlannerStreamState {
   const items = upsertToolCall(closeThinkingItems(prev.items), {
     toolCallId: pEvent.toolCallId,
+    parentToolCallId: pEvent.parentToolCallId,
     toolName: pEvent.toolName,
     args: pEvent.args,
     argsTruncated: !!pEvent.argsTruncated,
@@ -328,6 +329,7 @@ export function applyPlannerToolExecutionEnd(
     return {
       ...t,
       toolName,
+      ...(pEvent.parentToolCallId ? { parentToolCallId: pEvent.parentToolCallId } : {}),
       ...settledFileActivity(t, toolName, pEvent, pEvent.result?.details?.piNCreatedFile, isErr),
       result: resText,
       exitCode,

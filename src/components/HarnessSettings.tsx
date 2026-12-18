@@ -1,8 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { SettingsRefreshButton } from "./ui/SettingsRefreshButton";
+import { SettingsSelect } from "./ui/SettingsSelect";
 import { localizeError, t } from "../i18n";
-import { MCP_AUTO_CODEMODE_ID, piExtensions, type ProjectMcpCatalog } from "../services/piExtensions";
+import { catalogCodeMode, MCP_AUTO_CODEMODE_ID, piExtensions, type CodeMode, type ProjectMcpCatalog } from "../services/piExtensions";
 
 function ProjectMcpServers({ repository }: { repository: string }) {
   const [list, setList] = useState<ProjectMcpCatalog | null>(null);
@@ -50,33 +51,49 @@ export function HarnessSettings({ disabled, repository }: { disabled: boolean; r
     void piExtensions.catalog().catch(error => { if (active) setLoadError(String(error)); });
     return () => { active = false; };
   }, []);
-  const value = catalog?.mcpAutoCodemode;
+  const value = catalog && catalogCodeMode(catalog);
   const change = changes.get(MCP_AUTO_CODEMODE_ID);
+  const requested = change?.codeMode;
   const saving = !!change && !change.error;
-  const update = (enabled: boolean) => {
-    void piExtensions.setEnabled(MCP_AUTO_CODEMODE_ID, enabled).catch(() => {});
+  const mode = (saving && requested) || value || "auto";
+  const descriptions: Record<CodeMode, string> = {
+    off: t("关闭脚本调用。默认通过工具搜索发现 MCP 工具。"),
+    auto: t("按 Pi 和 mcp.json 的配置启用。默认有一个启用的 MCP 服务即可触发。"),
+    on: t("允许模型直接调用工具，也可以用 JavaScript 组合调用，无需 MCP 服务。"),
+    only: t("模型通过 JavaScript 脚本调用工具，隐藏可在脚本中调用的直接工具。"),
+  };
+  const update = (codeMode: CodeMode) => {
+    void piExtensions.setEnabled(MCP_AUTO_CODEMODE_ID, codeMode !== "off", { codeMode }).catch(() => {});
   };
   return <section className="settings-card" aria-labelledby="harness-settings-title">
     <div className="settings-card-title">
       <SlidersHorizontal size={16} /><h4 id="harness-settings-title">{t("Harness 设置")}</h4>
     </div>
     <p className="section-desc">{t("以下默认设置适用于 Direct 和 Compile 的新会话。")}</p>
-    <div className="settings-group-surface">
-      <label className="settings-toggle-row">
-        <span><strong>{t("为 MCP 自动启用 Code Mode")}</strong>
-          <small>{t("一个启用的 MCP 服务即可触发，模型可以在脚本中组合调用。关闭后默认使用工具搜索。mcp.json 中的显式配置优先。")}</small></span>
-        <input type="checkbox" disabled={disabled || saving || value === undefined}
-          checked={saving ? change.enabled : value ?? true} onChange={event => update(event.target.checked)} />
-      </label>
+    <div className="settings-group-surface" aria-busy={saving}>
+      <div className="settings-toggle-row settings-select-row">
+        <span><strong>Code Mode</strong>
+          <small>{descriptions[mode]}</small>
+          {mode !== "off" && <small>{t("启用 Code Mode 的会话会停用 pi-simple-timeout，使用 Pi 原生 Bash。")}</small>}
+        </span>
+        <SettingsSelect<CodeMode> label="Code Mode" value={mode} disabled={disabled || saving || !value}
+          options={[
+            { value: "off", label: t("关闭") },
+            { value: "auto", label: t("自动") },
+            { value: "on", label: t("始终开启") },
+            { value: "only", label: t("仅 Code Mode") },
+          ]}
+          onChange={update} />
+      </div>
       {change?.error && <p role="alert" className="settings-language-error">{localizeError(change.error)}{" "}
-        {change.retryable && <button type="button" className="secondary" disabled={disabled}
-          onClick={() => update(change.enabled)}>{t("重试")}</button>}
+        {change.retryable && requested && <button type="button" className="secondary" disabled={disabled}
+          onClick={() => update(requested)}>{t("重试")}</button>}
       </p>}
     </div>
     {!catalog && loadError && <p role="alert" className="settings-language-error">{localizeError(loadError)}{" "}
       <button type="button" className="secondary" disabled={disabled}
         onClick={() => void piExtensions.catalog(true).catch(error => setLoadError(String(error)))}>{t("重试")}</button>
     </p>}
-    {value !== undefined && <ProjectMcpServers key={repository} repository={repository} />}
+    {value && <ProjectMcpServers key={repository} repository={repository} />}
   </section>;
 }

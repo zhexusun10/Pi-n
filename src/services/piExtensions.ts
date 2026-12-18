@@ -3,6 +3,7 @@ import { ApiRequestError, jsonRequest, type ApiRequestOptions } from './apiClien
 import { createUuid } from '../lib/uuid';
 
 export const MCP_AUTO_CODEMODE_ID = 'pi-n:mcp-auto-codemode';
+export type CodeMode = 'off' | 'auto' | 'on' | 'only';
 
 export const FAST_ID = 'pi-n:fast';
 export type FastScope = 'session' | 'global';
@@ -30,9 +31,14 @@ export interface WebSearchExtensionStatus {
 export interface ExtensionCatalog {
   globalDirectory: string;
   extensions: PiExtension[];
+  codeMode?: CodeMode;
   mcpAutoCodemode?: boolean;
   webSearch?: WebSearchExtensionStatus;
   searchSettings?: WebSearchSettings;
+}
+export function catalogCodeMode(catalog: ExtensionCatalog): CodeMode | undefined {
+  if (catalog.codeMode !== undefined) return catalog.codeMode;
+  if (catalog.mcpAutoCodemode !== undefined) return catalog.mcpAutoCodemode ? 'auto' : 'off';
 }
 function call(operation: string, fields: Record<string, unknown> = {}, options: ApiRequestOptions<ExtensionCatalog> = {}) {
   return jsonRequest<ExtensionCatalog>('pi_extensions', { version: 1, operation, ...fields }, { timeoutMs: 15_000, ...options });
@@ -54,6 +60,7 @@ const selectionListeners = new Set<() => void>();
 export type ExtensionOptions = {
   keenablePublic?: boolean;
   fastScope?: FastScope;
+  codeMode?: CodeMode;
 };
 type SelectionChange = ExtensionOptions & {
   enabled: boolean;
@@ -79,15 +86,17 @@ function changeRow(id: string, change: SelectionChange) {
 
 const remember = (catalog: ExtensionCatalog, settled?: SelectionChange) => {
   cachedCatalog = catalog;
+  const codeMode = catalogCodeMode(catalog);
   const changes = new Map(settings.changes);
   for (const [id, change] of changes) {
     const row = catalog.extensions.find(item => item.id === id);
-    const enabled = id === MCP_AUTO_CODEMODE_ID ? catalog.mcpAutoCodemode : row?.enabled;
-    const matches = enabled === change.enabled && (change.fastScope === undefined || row?.fastScope === change.fastScope);
-    if (change === settled || (change.error && (enabled === undefined || matches))) changes.delete(id);
+    const resolved = id === MCP_AUTO_CODEMODE_ID
+      ? codeMode === undefined || codeMode === change.codeMode
+      : !row || (row.enabled === change.enabled && (change.fastScope === undefined || row.fastScope === change.fastScope));
+    if (change === settled || (change.error && resolved)) changes.delete(id);
   }
   publish(changes);
-  const fingerprint = JSON.stringify(catalog.extensions.map(({ id, path, enabled, fastScope }) => [id, path, enabled, fastScope]));
+  const fingerprint = JSON.stringify([codeMode, catalog.extensions.map(({ id, path, enabled, fastScope }) => [id, path, enabled, fastScope])]);
   if (fingerprint !== selectionFingerprint) {
     selectionFingerprint = fingerprint;
     selectionRevision++;
@@ -141,15 +150,15 @@ export const piExtensions = {
   setEnabled: (id: string, enabled: boolean, options?: ExtensionOptions) => {
     const previous = settings.changes.get(id);
     const retry = previous?.retryable && previous.enabled === enabled && previous.keenablePublic === options?.keenablePublic
-      && previous.fastScope === options?.fastScope ? previous : undefined;
+      && previous.fastScope === options?.fastScope && previous.codeMode === options?.codeMode ? previous : undefined;
     const operationKey = retry?.operationKey ?? `extension:${createUuid()}`;
-    const change = { enabled, keenablePublic: options?.keenablePublic, fastScope: options?.fastScope, operationKey };
+    const change = { enabled, keenablePublic: options?.keenablePublic, fastScope: options?.fastScope, codeMode: options?.codeMode, operationKey };
     changeRow(id, change);
     // The backend serializes edits to one settings file and returns the *whole*
     // catalog. Queue only the writes, not the user's clicks or their previews.
     const task = writeQueue.then(async () => {
       const value = await call('set_enabled', {
-        id, enabled, keenablePublic: change.keenablePublic, fastScope: change.fastScope,
+        id, enabled, keenablePublic: change.keenablePublic, fastScope: change.fastScope, codeMode: change.codeMode,
       }, { operationKey, operationId: retry?.operationId, revalidateReplay: (_, signal) => call('catalog', {}, { signal }) });
       catalogGeneration++;
       inFlightCatalog = null;

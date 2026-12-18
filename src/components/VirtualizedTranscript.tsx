@@ -942,7 +942,9 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
     if (!onHydrateItems) return;
     const needed: TranscriptItem[] = [];
     const consider = (item: TranscriptItem) => {
-      if (!item.bodyOmitted || item.hydrating || !expandedRows.current.get(item.id)) return;
+      if (!expandedRows.current.get(item.id)) return;
+      item.nestedTools?.forEach(consider);
+      if (!item.bodyOmitted || item.hydrating) return;
       const ranges = itemHydrationRanges(item);
       if (ranges.length === 0) return;
       const key = hydrationKeyForItem(item) ?? item.id;

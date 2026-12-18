@@ -12,6 +12,7 @@ import {
   resetNoticeCacheTracking,
   type NoticeTrackerState,
 } from "./transcriptNotices";
+import { recordedNestedTools } from "./nestedTools";
 import { toolOutputPreview, truncateToolArgs } from "./toolOutput";
 import { findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
@@ -168,11 +169,12 @@ export function parseTranscriptChunkLines(
     flaggedTruncated = false,
     contentIndex?: number,
     phase?: ToolCallPhase,
-    argsMeta?: { rawArgsRange?: [number, number]; argsOmitted?: boolean },
+    argsMeta?: { rawArgsRange?: [number, number]; argsOmitted?: boolean; parentToolCallId?: string },
   ) => {
     const boundedArgs = truncateToolArgs(args);
     args = boundedArgs.args;
     const argsTruncated = flaggedTruncated || boundedArgs.truncated;
+    const parent = argsMeta?.parentToolCallId ? { parentToolCallId: argsMeta.parentToolCallId } : {};
     const nextArgsOmitted = argsMeta?.argsOmitted;
     const nextRawArgsRange = argsMeta?.argsOmitted ? argsMeta.rawArgsRange : undefined;
     if (toolCallId && tailItems) {
@@ -185,7 +187,7 @@ export function parseTranscriptChunkLines(
         const rawArgsRange = nextRawArgsRange ?? existingInTail.rawArgsRange;
         const bodyOmitted = Boolean(argsOmitted || existingInTail.resultOmitted);
         const updated = {
-          ...existingInTail,
+          ...existingInTail, ...parent,
           toolName: toolNameUpdate(existingInTail.toolName, toolName),
           args: hasArgs ? args : existingInTail.args,
           argsTruncated: existingInTail.argsTruncated || argsTruncated || undefined,
@@ -215,7 +217,7 @@ export function parseTranscriptChunkLines(
     const rawArgsRange = nextRawArgsRange ?? existing?.rawArgsRange;
     const bodyOmitted = Boolean(argsOmitted || existing?.resultOmitted);
     const item = existing
-      ? { ...existing, toolName: toolNameUpdate(existing.toolName, toolName),
+      ? { ...existing, ...parent, toolName: toolNameUpdate(existing.toolName, toolName),
           toolCallId: toolCallId || existing.toolCallId, toolContentIndex: contentIndex ?? existing.toolContentIndex,
           toolPhase: nextPhase, args: hasArgs ? args : existing.args,
           argsTruncated: existing.argsTruncated || argsTruncated || undefined,
@@ -226,7 +228,7 @@ export function parseTranscriptChunkLines(
           ...(argsOmitted ? { argsOmitted: true } : { argsOmitted: undefined }),
           ...(bodyOmitted ? { bodyOmitted: true } : { bodyOmitted: undefined }) }
       : {
-          id: toolCallId || rowId("tool"),
+          ...parent, id: toolCallId || rowId("tool"),
           type: "tool_call" as const, toolName, toolCallId: toolCallId || undefined, toolContentIndex: contentIndex,
           toolPhase: phase, args, status, timestamp: Date.now(), argsTruncated: argsTruncated || undefined,
           ...(state.source ? { source: state.source } : {}),
@@ -255,6 +257,8 @@ export function parseTranscriptChunkLines(
       subcommandWarning?: boolean;
       interruptedOutput?: boolean;
       fileEvidence?: unknown;
+      parentToolCallId?: string;
+      nestedTools?: TranscriptItem[];
     },
   ) => {
     let matched: TranscriptItem | undefined;
@@ -287,6 +291,8 @@ export function parseTranscriptChunkLines(
     const bodyOmitted = Boolean(matched.argsOmitted || resultOmitted);
     const updated = {
       ...matched,
+      ...(resultMeta?.parentToolCallId ? { parentToolCallId: resultMeta.parentToolCallId } : {}),
+      ...(resultMeta?.nestedTools ? { nestedTools: resultMeta.nestedTools } : {}),
       toolName: resolvedToolName,
       result: resultText,
       ...settledFileActivity(matched, resolvedToolName, resultMeta?.fileEvidence, result?.details?.piNCreatedFile, failed),
@@ -355,6 +361,8 @@ export function parseTranscriptChunkLines(
         subcommandWarning: Boolean(message.piNSubcommandWarning),
         interruptedOutput: Boolean(message.piNInterrupted),
         fileEvidence: message,
+        parentToolCallId: message.parentToolCallId,
+        nestedTools: recordedNestedTools(message.toolCallId, message.nestedCalls),
       });
       return;
     }
@@ -541,7 +549,9 @@ export function parseTranscriptChunkLines(
       // still identifies its card even when the start is many megabytes earlier.
       // Do not accumulate cumulative partialResult snapshots as transcript rows.
       if (event.type === "tool_execution_update") {
-        addToolCall(event.toolCallId, event.toolName || "tool", event.args || {}, "running", !!event.argsTruncated, undefined, "executing");
+        addToolCall(event.toolCallId, event.toolName || "tool", event.args || {}, "running", !!event.argsTruncated, undefined, "executing", {
+          parentToolCallId: event.parentToolCallId,
+        });
         continue;
       }
 
@@ -552,6 +562,7 @@ export function parseTranscriptChunkLines(
         addToolCall(event.toolCallId, event.toolName || "tool", event.args || {}, "running", !!event.argsTruncated, undefined, "executing", {
           rawArgsRange: parseRawRange(event.piNRawRange),
           argsOmitted: Boolean(event.piNBodyOmitted),
+          parentToolCallId: event.parentToolCallId,
         });
         continue;
       }
@@ -559,6 +570,7 @@ export function parseTranscriptChunkLines(
       if (event.type === "tool_execution_end") {
         settleToolCall(event.toolCallId, event.toolName || "tool", event.result, !!event.isError, event.durationMs, {
           fileEvidence: event,
+          parentToolCallId: event.parentToolCallId,
           rawResultRange: parseRawRange(event.piNRawRange),
           resultOmitted: Boolean(event.piNBodyOmitted),
           truncated: Boolean(event.piNTruncated),
@@ -577,8 +589,16 @@ export function parseTranscriptChunkLines(
         const rawRange = parseRawRange(event.piNRawRange);
         // A toolResult can be the only surviving terminal record. Prefer an
         // actual execution_end when present; its result may carry more detail.
-        if (message?.role === "toolResult" && pendingTools.has(message.toolCallId)) {
-          pushSessionMessage(message, undefined, undefined, rawRange);
+        if (message?.role === "toolResult") {
+          const nestedTools = recordedNestedTools(message.toolCallId, message.nestedCalls);
+          if (pendingTools.has(message.toolCallId)) {
+            pushSessionMessage(message, undefined, undefined, rawRange);
+          } else if (nestedTools) {
+            // A cold tail may only include the parent's final call record.
+            const index = findToolCallIndex(currentItems, message.toolCallId);
+            if (index < 0) pushSessionMessage(message, undefined, undefined, rawRange);
+            else currentItems[index] = { ...currentItems[index], nestedTools };
+          }
         }
         // Interrupt-and-send aborts the previous reply in this same stream.
         if (message?.role === "assistant" && message.stopReason === "error" && message.errorMessage) {

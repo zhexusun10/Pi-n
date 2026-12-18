@@ -256,3 +256,16 @@ test("Planner recovery switches only the current owner to its saved log", () => 
   run.send({ ...recovery, planningId: "late" });
   assert.equal(run.stream().recoveringPlanningId, "plan");
 });
+
+test("Planner preserves Code Mode nesting while applying graph edits independently", () => {
+  const run = request();
+  const script = { toolName: "codemode", toolCallId: "script" };
+  run.agent({ ...script, type: "tool_execution_start" });
+  run.agent({ type: "tool_execution_start", toolName: "edit_graph", toolCallId: "script/1", parentToolCallId: "script",
+    args: { nodes: [{ id: "task", task: "nested" }] } });
+  run.end("script/1");
+  run.agent({ ...script, type: "tool_execution_end" });
+  assert.equal(run.graph().nodes[0].task, "nested");
+  assert.equal(run.stream().tools[1].parentToolCallId, "script");
+  assert.equal(run.stream().tools[1].status, "success");
+});

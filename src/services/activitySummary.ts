@@ -96,7 +96,13 @@ export function summarizeActivityGroup(
   let singleTool: TranscriptItem | null = null;
   let totalTools = 0;
 
-  for (const item of items) {
+  // Code Mode's wrapper is one card, but the activity label still describes
+  // the actual commands and file changes, including their observed paths.
+  const activities = items.some(item => item.nestedTools?.length)
+    ? items.flatMap(item => item.nestedTools?.length ? item.nestedTools : [item])
+    : items;
+  if (activities !== items) isRunning = items.some(item => item.status === "running");
+  for (const item of activities) {
     if (item.status === "running") isRunning = true;
 
     if (item.type === "tool_call") {
