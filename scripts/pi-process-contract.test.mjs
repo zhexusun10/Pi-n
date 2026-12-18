@@ -269,6 +269,8 @@ async function withProviderAudit(provider, respond, check) {
       cwd: directory, stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, PI_CODING_AGENT_DIR: agent, PI_N_GLOBAL_PI_AGENT_DIR: global,
         TMPDIR: directory, TEMP: directory, TMP: directory, PI_TIMEOUT_SETTINGS: join(agent, 'pi-timeout.json'),
+        PI_BETTER_WEB_SEARCH_AUTH: join(agent, 'better-web-search-auth.json'),
+        PI_BETTER_WEB_SEARCH_SETTINGS: join(agent, 'better-web-search-settings.json'),
         PI_N_ISOLATED_PI_MODELS: '1', PI_N_MODE: role, PI_N_AGENT_KIND: agentKind, PI_N_EXECUTION_KIND: 'source', PI_OFFLINE: '1' },
     });
     let stderr = '';
@@ -409,7 +411,7 @@ test('pi-trim transforms actual provider requests for every role without removin
   });
 });
 
-test('Direct MCP Code Mode filters child results and falls back to tool search when disabled', { timeout: 75000 }, async () => {
+test('Direct and Compile expose web search up front while MCP uses Code Mode or tool search', { timeout: 120000 }, async () => {
   const lookup = 'mcp__docs__lookup';
   const names = request => request.tools.map(tool => tool.function.name);
   const respond = requests => {
@@ -438,20 +440,38 @@ test('Direct MCP Code Mode filters child results and falls back to tool search w
       }
     `);
     const mcpServers = { docs: { command: process.execPath, args: [stub], description: 'Look up documents' } };
-    for (const mode of ['default', 'config-off', 'harness-off']) {
+    writeFileSync(join(agent, 'better-web-search-auth.json'), JSON.stringify({ version: 1, keys: { exa: 'test-only' } }));
+    // Even with no space for optional MCP declarations, active tools stay visible.
+    writeFileSync(join(agent, 'settings.json'), JSON.stringify({ codemode: { inlineBudget: 0 } }));
+    for (const [mode, role, kind] of [
+      ['default', 'node', 'serial'], ['config-off', 'node', 'serial'], ['harness-off', 'node', 'serial'],
+      ['only', 'planner'], ['on', 'node', 'node'], ['only', 'node', 'node'],
+    ]) {
       requests.length = 0;
       const autoEnableCodemode = mode === 'config-off' ? false : undefined;
       const overrides = mode === 'harness-off' ? { 'pi-n:mcp-auto-codemode': false } : {};
+      const codeMode = mode === 'on' || mode === 'only' ? mode : undefined;
+      const useScript = mode === 'default' || !!codeMode;
       writeFileSync(join(agent, 'mcp.json'), JSON.stringify({ mcpServers, autoEnableCodemode }));
-      writeFileSync(join(agent, 'extensions.json'), JSON.stringify({ overrides }));
-      const events = await run('node', ['--approve'], 'List the titles of documents 1 and 2.', 'serial');
+      writeFileSync(join(agent, 'extensions.json'), JSON.stringify({ overrides, codeMode }));
+      const args = role === 'planner' ? ['--no-approve', '--exclude-tools', 'write,edit',
+        '--system-prompt', join(root, 'backend/resources/prompts/planner.md'),
+        '--extension', join(root, 'backend/resources/planner.ts')] : ['--approve'];
+      const events = await run(role, args, 'List the titles of documents 1 and 2.', kind);
       assert.deepEqual(serverErrors, []);
       assert.equal(requests.length, 2, mode);
       const first = names(requests[0]);
-      assert.equal(first.includes('codemode'), mode === 'default', mode);
-      assert.equal(first.includes('tool_search'), mode !== 'default', mode);
+      assert.equal(first.includes('codemode'), useScript, mode);
+      assert.equal(first.includes('tool_search'), !useScript, mode);
       assert.ok(!first.includes(lookup), mode);
-      if (mode === 'default') {
+      // Search follows the same first-request policy as the built-in tools.
+      const system = requests[0].messages.filter(m => m.role === 'system').map(m => m.content).join('\n');
+      const roleTools = role === 'planner' ? ['read_graph', 'edit_graph'] : ['write', 'edit'];
+      for (const name of ['read', 'bash', 'web_search', ...roleTools]) {
+        assert.equal(first.includes(name), mode !== 'only', `${role} ${mode}: ${name}`);
+        if (mode === 'only') assert.ok(system.includes(`declare const tools: { ${name}(`), name);
+      }
+      if (useScript) {
         const children = events.filter(event => event.type === 'tool_execution_end' && event.toolName === lookup);
         assert.deepEqual(children.map(event => event.parentToolCallId), ['batch', 'batch']);
         assert.match(requests[1].messages.at(-1).content, /\[\s*"item 1",\s*"item 2"\s*\]/);
