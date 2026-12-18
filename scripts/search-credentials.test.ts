@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadBundledWebSearch } from '../engine/pi-compat.ts';
+import { createCodemodeExtension, loadBundledWebSearch } from '../engine/pi-compat.ts';
 import { webSearchSettings } from '../engine/web-search-settings.ts';
 import { withPiNSearchPreferences } from '../engine/search-credentials.mjs';
 
@@ -62,6 +62,9 @@ test('bundled search inherits global Pi API keys, observes rotation and leaves s
   const result = await execute();
   assert.notEqual(result.isError, true);
   assert.equal(result.structuredContent.search.results[0].url, 'https://example.com');
+  const preview = JSON.parse(result.content[0].text);
+  assert.ok(!('searchStatus' in preview));
+  assert.deepEqual(result.structuredContent, { ...preview, searchStatus: 'success' });
   assert.equal(sent.at(-1), 'fake-inherited-key', 'saved Pi keys precede environment fallback');
   assert.equal(readFileSync(source, 'utf8'), original);
   key(global, 'fake-rotated-key');
@@ -72,6 +75,54 @@ test('bundled search inherits global Pi API keys, observes rotation and leaves s
   assert.equal(sent.at(-1), 'fake-pi-n-key', 'Pi^n-saved keys override inherited keys');
   assert.equal(JSON.parse(readFileSync(source, 'utf8')).keys.exa, 'fake-rotated-key');
   assert.equal(process.env.EXA_API_KEY, 'fake-environment-key', 'inherited keys never enter process environment values');
+}));
+
+test('Code Mode reads bundled search results and distinguishes partial from complete failures', () => fixture(async () => {
+  const { createHarness, getMessageText, getToolResult } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage, fauxToolCall } = await import('../pi/packages/ai/src/index.ts');
+  process.env.PI_BETTER_WEB_SEARCH_MAX_CHARS = '1024';
+  globalThis.fetch = async (url, init) => {
+    if (String(url) === 'https://api.exa.ai/contents') {
+      return Response.json({ results: [{ url: 'https://example.com/', text: 'page' }] });
+    }
+    assert.equal(String(url), 'https://api.exa.ai/search');
+    const { query } = JSON.parse(String(init?.body));
+    if (query === 'invalid') return Response.json({ error: 'invalid input' }, { status: 400 });
+    // A successful provider response may contain its own error field.
+    return Response.json({ error: { source: 'provider' }, results: [{ score: 0.9, text: 'x'.repeat(2000) }] });
+  };
+  const harness = await createHarness({
+    extensionFactories: [createCodemodeExtension(), await loadBundledWebSearch()],
+    initialActiveToolNames: ['codemode'],
+  });
+  try {
+    await harness.session.bindExtensions({});
+    const code = `
+      const urls = ['https://example.com/'];
+      const hit = await tools.web_search({query: 'long'});
+      const page = await tools.web_search({urls});
+      const partial = await tools.web_search({query: 'invalid', urls});
+      let rejected = false;
+      try { await tools.web_search({query: 'invalid'}); } catch { rejected = true; }
+      return {
+        status: hit.searchStatus, source: hit.search.error.source, score: hit.search.results[0].score,
+        truncated: hit.truncated, hasStatus: 'searchStatus' in page, page: page.fetched[0].data.text,
+        partial: partial.searchStatus, retained: partial.fetched[0].data.text, rejected,
+      };
+    `;
+    harness.setResponses([
+      fauxAssistantMessage([fauxToolCall('codemode', { code })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('done'),
+    ]);
+    await harness.session.prompt('Check the search result');
+    const result = getToolResult(harness, 'codemode');
+    assert.equal(result.isError, false, getMessageText(result));
+    const output = getMessageText(result).split('Output:').at(-1)!;
+    assert.deepEqual(JSON.parse(output), {
+      status: 'success', source: 'provider', score: 0.9, truncated: true,
+      hasStatus: false, page: 'page', partial: 'failed', retained: 'page', rejected: true,
+    });
+  } finally { harness.cleanup(); }
 }));
 
 test('Settings changes affect runtime routing, expose only key sources and preserve unlocked preferences', () => fixture(async ({ own, global, execute, sent }) => {

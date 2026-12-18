@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Upgraded `pi-better-web-search` to 1.0.8. Code Mode scripts can read search results and fetched pages directly from `await tools.web_search(...)`, check `searchStatus` for partial failures and detect truncated output. Direct calls keep their text format.
 - **Settings → Harness** offers Off, Auto (default), Always on and Code Mode only. Active Code Mode sessions use Pi’s native Bash and skip `pi-simple-timeout`, including its default timeout and background jobs. Your plugin preference stays saved.
 - **Settings → Harness** previews each MCP server’s configured exposure for Direct, flags per-tool overrides and shows which file controls automatic activation in Auto mode.
 - Workbench groups Code Mode calls under their script. Expand a script to inspect its JavaScript, browse nested calls in batches of ten, filter for failed or cancelled calls and open individual results. The collapsed summary keeps the call count and flags handled failures.

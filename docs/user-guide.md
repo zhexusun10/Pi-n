@@ -32,7 +32,7 @@ With Code Mode active, Pi^n skips `pi-simple-timeout` for that session and keeps
 
 Expand a Code Mode card to inspect the script and its calls. When history contains only Pi’s summary, successful calls may have no saved output. Scripts can use the structured result from `tools.bash()` directly. Check `exit_code` for failed commands and `truncated` before relying on large outputs.
 
-The bundled search plugin returns an object from `await tools.web_search(...)`. Check `search.error` and `fetched[].error` for partial failures and `truncated` for missing data. Complete failures reject the call. The shape of the search results depends on the active provider.
+In Code Mode, `await tools.web_search(...)` returns an object. Read `searchStatus` to check whether a search succeeded (`"success"`) or failed while a page fetch succeeded (`"failed"`). A provider can include its own `search.error` even on success. Fetch-only calls omit `searchStatus`. Check `fetched[].error` for individual page failures and `truncated` for omitted data. Complete failures reject the call.
 
 ## Bundled Pi plugins
 

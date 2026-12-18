@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir, homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { bundledExtensions, bundledExtensionNames, missingBundledExtensions, searchSnapshot, verifyBundledExtensions } from './bundled-extensions.mjs';
+import { bundledExtensions, bundledExtensionNames, missingBundledExtensions, verifyBundledExtensions } from './bundled-extensions.mjs';
 import { assertSupportedNode, ensureDependencies, findCargoExecutable, rootDependenciesReady } from './ensure-deps.mjs';
 import { pathValue, prependPath } from './cargo.mjs';
 import { corePackages, dependencyManifest, dependencyProfileHashes, verifyPiDependencies } from './pi-dependencies.mjs';
@@ -116,21 +116,6 @@ test('root readiness checks dev tools and exact bundled releases without loading
     assert.equal(rootDependenciesReady(f.root), false);
     f.write(path, '');
   }
-});
-
-test('bundled search detects stale runtime files even with the same package version', t => {
-  const f = fixture(t);
-  const name = 'pi-better-web-search';
-  const project = JSON.parse(readFileSync(join(f.root, 'package.json'), 'utf8'));
-  project.dependencies[name] = searchSnapshot;
-  f.write('package.json', JSON.stringify(project));
-  const folder = `node_modules/${name}`;
-  for (const path of ['package.json', 'extensions/index.ts', 'lib/format.ts', 'lib/schema.ts', 'lib/truncate-json.ts']) {
-    f.write(`${folder}/${path}`, readFileSync(new URL(`../${folder}/${path}`, import.meta.url)));
-  }
-  assert.deepEqual(missingBundledExtensions(f.root), []);
-  f.write(`${folder}/lib/schema.ts`, 'throw new Error("outdated schema")');
-  assert.deepEqual(missingBundledExtensions(f.root), [name]);
 });
 
 for (const { name, entry } of bundledExtensions) {

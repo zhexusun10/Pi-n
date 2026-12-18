@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { searchSnapshot, verifyBundledExtensions } from './bundled-extensions.mjs';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { accessSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, existsSync, rmSync, symlinkSync } from 'node:fs';
@@ -509,12 +508,6 @@ for (const [name, entry] of [
     assert.deepEqual(installed.pi.extensions, [entry], 'Review the launcher if the upstream entrypoint changes');
     assert.deepEqual(Object.keys(installed.dependencies ?? {}), [], 'Graph copies bundled packages without peers; review new runtime dependencies before upgrading');
     assert.match(pinned.integrity, /^sha512-[A-Za-z0-9+/]{86}==$/);
-    if (name === 'pi-better-web-search' && spec === searchSnapshot) {
-      assert.match(spec, /^https:\/\/codeload\.github\.com\/zhexusun10\/pi-better-web-search\/tar\.gz\/[0-9a-f]{40}$/);
-      assert.equal(pinned.resolved, spec);
-      verifyBundledExtensions(fileURLToPath(new URL('../', import.meta.url)));
-      return;
-    }
     assert.equal(spec, installed.version, 'Registry updates must pin an exact release, not latest or a version range');
     assert.equal(pinned.resolved, `https://registry.npmjs.org/${name}/-/${name}-${installed.version}.tgz`);
   });
