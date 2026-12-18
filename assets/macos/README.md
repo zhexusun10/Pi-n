@@ -99,6 +99,12 @@ Collapse the cards to compare benchmark results with the SQL index and TypeScrip
 </p>
 <p align="center">
   <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="readme-harness-dark.webp">
+    <img src="readme-harness.webp" width="650" alt="The Code Mode menu in Harness settings shows Off, Auto (selected by default), Always on, and Code Mode only above the project’s MCP server list.">
+  </picture>
+</p>
+<p align="center">
+  <picture>
     <source media="(prefers-color-scheme: dark)" srcset="readme-composer-dark.webp">
     <img src="readme-composer.webp" width="650" alt="Compile hidden with attachment, terminal and Ambient Hook buttons enabled.">
   </picture>

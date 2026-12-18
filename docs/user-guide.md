@@ -24,7 +24,7 @@ Choose a default for new Direct and Compile sessions in **Settings → Harness**
 | Always on | Use JavaScript scripts alongside direct calls, even without MCP servers. |
 | Code Mode only | Call direct tools through JavaScript. Pi hides their separate declarations and lists them in the script instructions. |
 
-The Harness panel previews MCP settings for new Direct sessions without connecting to servers. In Auto mode, setting `autoEnableCodemode` to `false` in `mcp.json` defaults servers to tool search and preserves explicit `exposure` and `toolExposure` rules.
+The Harness panel previews MCP settings without connecting to servers. In Auto mode, setting `autoEnableCodemode` to `false` in `mcp.json` defaults servers to tool search and preserves explicit `exposure` and `toolExposure` rules.
 
 A previously enabled MCP switch maps to Auto. A disabled switch maps to Off. The explicit modes override automatic activation without editing `mcp.json` or Pi settings.
 

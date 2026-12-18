@@ -257,7 +257,7 @@ export const en: Record<string, string> = {
   "Pi-n 专用": "Pi-n",
   "当前项目": "Project",
   "已停用": "Disabled",
-  "当前项目的 MCP 服务（Direct 配置预览）": "Project MCP servers (Direct configuration preview)",
+  "当前项目的 MCP 服务": "Project MCP servers",
   "工具搜索": "Tool search",
   "已隐藏": "Hidden",
   "直接调用": "Direct call",

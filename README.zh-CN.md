@@ -118,6 +118,17 @@
 - **Prompt Cache 可观测性** — 展开 **会话信息** 查看上下文占用、缓存读写量和命中率。前台请求的命中率与后台缓存刷新开销分开统计。
 - **Steer / Queue** — 默认 **Steer** 在下一次模型调用前注入补充指令，**Queue** 等当前轮最终回复后再发送。`Option+S` / `Alt+S` 立即打断并发送，`Option+Q` / `Alt+Q` 撤回未读消息。可在 **Settings → UI** 切换默认行为。
 
+### Code Mode
+
+模型可以用一段 JavaScript [串联多次工具调用](docs/user-guide.md#code-mode)。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-harness-zh-dark.webp">
+    <img src="assets/macos/readme-harness-zh.webp" width="650" alt="Harness 设置中的 Code Mode 菜单，含关闭、自动（默认）、始终开启、仅 Code Mode 四个选项，下方列出当前项目的 MCP 服务。">
+  </picture>
+</p>
+
 ### 对话分支与侧栏分区
 
 从同一次 OAuth 竞态分析出发，主对话继续实现进程内的 `single-flight`，分支推演多实例部署下的并发控制。两条对话共享分叉点之前的上下文，之后各自独立演进。
@@ -176,7 +187,7 @@
 
 ## 内置插件
 
-打开 **Settings → 扩展** 管理内置插件，其中五款默认启用。在 [**Settings → Harness**](docs/user-guide.md#code-mode) 中可选择关闭、自动（默认）、始终开启或仅 Code Mode，也可预览新 Direct 会话的 MCP 配置，预览时不会连接服务。Code Mode 保留 Pi 原生 Bash 的输出格式，关闭 Bash 后台任务。启用 `pi-simple-timeout` 时，单条 Bash 命令沿用会话超时（初始 120 秒），显式指定的 `timeout` 优先。即使关闭了 `pi-simple-timeout`，Direct 和 Planner 中的模型也可以用 `// @options: {"background":true}` 让整个脚本在后台运行。用 `/bg` 查看任务，用 `/bg stop <id>` 停止任务。
+在 **设置 → 扩展** 中管理内置插件，默认启用五款。
 
 在 Code Mode 未激活且启用 `pi-simple-timeout` 时，前后台 `bash` 命令只向模型返回输出末尾的 **20 KiB 或 2,000 行**（以先达到的限制为准），截断时附上完整日志路径。
 

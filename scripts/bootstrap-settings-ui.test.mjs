@@ -450,6 +450,7 @@ test("Harness offers four Code Mode options and persists the selection across Se
     await openSettings(page);
     await page.getByRole("navigation").getByRole("button", { name: "Harness", exact: true }).click();
     const harness = page.getByRole("region", { name: "Harness settings" });
+    await harness.getByRole("heading", { name: "Project MCP servers", exact: true }).waitFor();
     const field = harness.getByRole("combobox", { name: "Code Mode" });
     assert.equal(await field.innerText(), "Auto");
     assert.match(await harness.innerText(), /With pi-simple-timeout enabled, use \/timeout/);

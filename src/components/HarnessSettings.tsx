@@ -28,7 +28,7 @@ function ProjectMcpServers({ repository, preference }: { repository: string; pre
   const modes = { codemode: "Code Mode", deferred: t("工具搜索"), direct: t("直接调用"), hidden: t("已隐藏") };
   return <div className="project-mcp-settings">
     <div className="settings-card-title">
-      <h5>{t("当前项目的 MCP 服务（Direct 配置预览）")}</h5>
+      <h5>{t("当前项目的 MCP 服务")}</h5>
       {repository && <SettingsRefreshButton label={t("刷新 MCP 服务清单")} busy={refreshing}
         onRefresh={() => setRevision(current => current + 1)} />}
     </div>

@@ -99,6 +99,12 @@
 </p>
 <p align="center">
   <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="readme-harness-zh-dark.webp">
+    <img src="readme-harness-zh.webp" width="650" alt="Harness 设置中的 Code Mode 菜单，含关闭、自动（默认）、始终开启、仅 Code Mode 四个选项，下方列出当前项目的 MCP 服务。">
+  </picture>
+</p>
+<p align="center">
+  <picture>
     <source media="(prefers-color-scheme: dark)" srcset="readme-composer-zh-dark.webp">
     <img src="readme-composer-zh.webp" width="650" alt="隐藏 Compile 模式，保留附件、终端和 Ambient Hook 按钮。">
   </picture>

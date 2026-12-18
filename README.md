@@ -118,6 +118,17 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 - **Prompt Cache Metrics** — Expand **Session details** for context usage, cache reads, writes, and hit rate. Background cache refresh costs are tracked separately from the foreground hit rate.
 - **Steer / Queue** — **Steer** (default) injects instructions before the next model call. **Queue** waits for the current final reply. Use `Option+S` / `Alt+S` to interrupt and send immediately, or `Option+Q` / `Alt+Q` to recall unread messages. Set the default in **Settings → UI**.
 
+### Code Mode
+
+The model can [chain tool calls](docs/user-guide.md#code-mode) using JavaScript.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-harness-dark.webp">
+    <img src="assets/macos/readme-harness.webp" width="650" alt="The Code Mode menu in Harness settings shows Off, Auto (selected by default), Always on, and Code Mode only above the project’s MCP server list.">
+  </picture>
+</p>
+
 ### Conversation Branches & Sidebar Sections
 
 Start with one diagnosis of an OAuth refresh race. Implement in-process `single-flight` in the original conversation and explore concurrency across replicas in a branch. Both inherit the same context up to the fork, then evolve independently.
@@ -176,7 +187,7 @@ In **Settings → UI**, switch between **Blue**, **Neutral**, or **Custom** Hex 
 
 ## Bundled Plugins
 
-Manage the five default plugins in **Settings → Extensions**. In [**Settings → Harness**](docs/user-guide.md#code-mode), choose Off, Auto (default), Always on or Code Mode only and preview the MCP configuration for new Direct sessions without connecting to any servers. Code Mode keeps Pi’s native Bash output and disables background Bash jobs. With `pi-simple-timeout` enabled, each Bash call uses the session timeout (initially 120 seconds) unless the model specifies its own. In Direct and Planner, the model can run a whole script in the background with `// @options: {"background":true}` even when `pi-simple-timeout` is disabled. Use `/bg` to list jobs and `/bg stop <id>` to stop one.
+Manage the five default plugins in **Settings → Extensions**.
 
 Outside Code Mode, when `pi-simple-timeout` is enabled, foreground and background `bash` commands show the last **20 KiB or 2,000 lines**, whichever limit is reached first. Truncated results include a path to the full log.
 

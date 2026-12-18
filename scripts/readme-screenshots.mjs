@@ -1116,6 +1116,7 @@ try {
     // -------------------------------------------------------------------------
     const extensionCatalog = {
       globalDirectory: paths.join(home, '.pi', 'agent'),
+      codeMode: 'auto',
       searchSettings: { providers: [], locked: null, publicAllowed: true, search: null, fetch: null },
       extensions: [
         {
@@ -1475,6 +1476,16 @@ try {
             : providerCatalog;
           break;
         case 'pi_extensions':
+          if (body.operation === 'mcp_catalog') {
+            result = {
+              autoEnableCodemode: true, errorCount: 0, needsManualDiscovery: false,
+              servers: [
+                { name: 'github', enabled: true, sources: ['global'], exposure: 'codemode' },
+                { name: 'project-docs', enabled: true, sources: ['project'], exposure: 'deferred' },
+              ],
+            };
+            break;
+          }
           result = body.operation === 'fast_status' ? { mode: 'fast' } : extensionCatalog;
           break;
         case 'composer_command':
@@ -1654,6 +1665,22 @@ try {
       return rect.top >= scroller.top && rect.bottom <= scroller.bottom;
     }), 'all enabled extensions must fit above the Settings footer');
     await capture('plugins', { target: enabled });
+
+    await page.getByRole('navigation').getByRole('button', { name: 'Harness', exact: true }).click();
+    const harness = page.locator('[aria-labelledby="harness-settings-title"]');
+    await harness.getByText('project-docs', { exact: true }).waitFor();
+    await harness.getByRole('combobox', { name: 'Code Mode' }).click();
+    const modes = page.getByRole('listbox', { name: 'Code Mode' });
+    await modes.waitFor();
+    assert.equal(await modes.getByRole('option').count(), 4);
+    // Include the portaled menu and leave a margin around the borderless section.
+    const clip = await harness.evaluate(section => {
+      const { x, y, width, height } = section.getBoundingClientRect();
+      return { x: x - 20, y: y + 2, width: width + 40, height: height - 5 };
+    });
+    await capture('harness', { clip });
+    await page.keyboard.press('Escape');
+
     // Stage a Direct-only layout without changing any of the workbench shots.
     await page.getByRole('button', { name: 'UI', exact: true }).click();
     const controls = page.locator('[aria-labelledby="ui-settings-title"] .settings-group-surface');
