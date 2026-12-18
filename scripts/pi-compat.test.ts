@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, relative, isAbsolute } from 'node:path';
 import { Agent } from '../pi/packages/agent/src/index.ts';
 import { InMemoryCredentialStore } from '../pi/packages/ai/src/auth/credential-store.ts';
+import { ForegroundBash } from '../engine/foreground-bash.ts';
 import { configureAgentDir } from '../engine/agent-dir.mjs';
 import { createPiNModelRuntime } from '../engine/pi-provider-compat.ts';
 import { loadExtensions } from '../pi/packages/coding-agent/src/core/extensions/loader.ts';
@@ -1039,6 +1040,83 @@ test('a prewarmed session restores its previous Bash timeout from the saved tool
     assert.match(title, /30s/, 'an idle command is visible before the next model turn');
   }
   assert.equal(existsSync(process.env.PI_TIMEOUT_SETTINGS), false, 'migration keeps the new-session default untouched');
+});
+
+test('foreground Bash chooses one delivery path when two steers race with exit', async () => {
+  const final = { content: [{ type: 'text' as const, text: 'final output' }], details: undefined };
+  const failure = new Error('command failed');
+  for (const failed of [false, true]) {
+    for (let turns = 0; turns <= 4; turns++) {
+      const launched: string[] = [];
+      const delivered: { id: string; text: string; lateStop: Promise<boolean> | undefined }[] = [];
+      const jobs: ForegroundBash = new ForegroundBash(id => launched.push(id), (id, text) => {
+        delivered.push({ id, text, lateStop: jobs.stop(id) });
+      });
+      const exit = Promise.withResolvers<typeof final>();
+      let runs = 0;
+      const result = jobs.run(() => { runs++; return exit.promise; }, 'call', { command: 'fixture' }, undefined, undefined, undefined!);
+      await new Promise(resolve => setImmediate(resolve));
+      if (failed) exit.reject(failure); else exit.resolve(final);
+      // Move the steer across the execution promise's adoption, result and cleanup callbacks.
+      for (let i = 0; i < turns; i++) await Promise.resolve();
+      jobs.steer();
+      jobs.steer();
+      const outcome = await result.catch((error: Error) => error);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(runs, 1);
+      if (outcome instanceof Error || !outcome.details?.jobId) {
+        assert.equal(outcome, failed ? failure : final);
+        assert.deepEqual(launched, []);
+        assert.deepEqual(delivered, []);
+      } else {
+        assert.deepEqual(launched, [outcome.details.jobId]);
+        assert.equal(delivered.length, 1, `missing or duplicate completion after ${turns} microtasks`);
+        assert.equal(delivered[0].id, outcome.details.jobId);
+        assert.equal(delivered[0].lateStop, undefined, 'a late stop cannot claim a completed command');
+        assert.ok(delivered[0].text.includes(failed ? failure.message : 'final output'));
+      }
+      assert.deepEqual(jobs.list(), []);
+    }
+  }
+});
+
+test('foreground Bash hands cancellation to the background job only when steer wins', async () => {
+  const launched: string[] = [];
+  const completed: string[] = [];
+  const jobs = new ForegroundBash(id => launched.push(id), id => completed.push(id));
+  async function start() {
+    const caller = new AbortController();
+    const started = Promise.withResolvers<AbortSignal>();
+    const result = jobs.run((_id, _params, signal) => {
+      started.resolve(signal!);
+      return new Promise((_resolve, reject) => signal!.addEventListener('abort', () => reject(new Error('stopped')), { once: true }));
+    }, 'call', { command: 'fixture' }, caller.signal, undefined, undefined!);
+    return { caller, result, signal: await started.promise };
+  }
+  const first = await start();
+  first.caller.abort();
+  jobs.steer();
+  await assert.rejects(first.result, /stopped/);
+  assert.deepEqual(launched, []);
+
+  const second = await start();
+  const third = await start();
+  jobs.steer();
+  jobs.steer();
+  second.caller.abort();
+  third.caller.abort();
+  assert.equal(second.signal.aborted, false);
+  assert.equal(third.signal.aborted, false);
+  const receipts = await Promise.all([second.result, third.result]);
+  assert.deepEqual(launched, receipts.map(receipt => receipt.details?.jobId));
+  assert.notEqual(launched[0], launched[1]);
+  assert.deepEqual(await Promise.all([jobs.stop(launched[0]), jobs.stop(launched[0])]), [true, false]);
+  assert.equal(second.signal.aborted, true);
+  assert.equal(third.signal.aborted, false);
+  await jobs.shutdown();
+  assert.equal(third.signal.aborted, true);
+  assert.deepEqual(jobs.list(), []);
+  assert.deepEqual(completed, []);
 });
 
 test('background Bash waits for compaction and the end of settlement before waking the original session', { timeout: 10_000 }, async t => {

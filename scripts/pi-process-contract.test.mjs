@@ -460,7 +460,9 @@ test('Direct MCP Code Mode filters child results and falls back to tool search w
   });
 });
 
-test('background Bash keeps /bg in the original RPC session and wakes idle Pi exactly once', { timeout: 45000 }, async () => {
+for (const steer of [false, true]) test(steer
+  ? 'a user steer backgrounds running Bash in the original RPC session and wakes idle Pi exactly once'
+  : 'background Bash keeps /bg in the original RPC session and wakes idle Pi exactly once', { timeout: 45000 }, async () => {
   const directory = mkdtempSync(join(tmpdir(), 'pi-n-background-bash-'));
   const agent = join(directory, 'agent');
   const timeoutFile = join(agent, 'pi-timeout.json');
@@ -473,12 +475,13 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
     requests.push(JSON.parse(Buffer.concat(chunks).toString()));
     const first = requests.length === 1;
     const delta = first ? { role: 'assistant', tool_calls: [
-      "printf 'inline-done Full output:'", `until test -f finish; do sleep 0.05; done; ${delayedCommand}`, 'exec sleep 30',
+      "printf 'inline-done Full output:'", 'exec sleep 30',
       // Exercise both truncation paths. The extension saves the first
       // foreground log, and Pi's native output accumulator saves the second.
       "printf '%030000d' 1", "printf '%060000d' 2",
+      `${steer ? 'printf ready; ' : ''}until test -f finish; do sleep 0.05; done; ${delayedCommand}`,
     ].map((command, index) => ({ index, id: `job-${index}`, type: 'function',
-      function: { name: 'bash', arguments: JSON.stringify({ command, background: index < 3, timeout: 15 }) } })) }
+      function: { name: 'bash', arguments: JSON.stringify({ command, background: index < 2 || (index === 4 && !steer), timeout: 15 }) } })) }
       : { role: 'assistant', content: requests.length === 2 ? 'waiting' : 'resumed' };
     const chunk = (delta, finish_reason) => JSON.stringify({ id: 'background', object: 'chat.completion.chunk', created: 1,
       model: 'local', choices: [{ index: 0, delta, finish_reason }] });
@@ -504,9 +507,10 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
           PI_N_GLOBAL_PI_AGENT_DIR: directory, PI_N_ISOLATED_PI_MODELS: '1', PI_N_MODE: role,
           PI_N_EXECUTION_KIND: 'source', PI_OFFLINE: '1', ...(role === 'node' ? { PI_N_AGENT_KIND: 'serial' } : {}) },
       });
-      let stderr = '', settled = 0;
+      let stderr = '', settled = 0, steered = false;
       const events = [];
-      const prompt = (id, message) => child.stdin.write(`${JSON.stringify({ type: 'prompt', id, message, ...(id === 'start' ? {} : { streamingBehavior: 'steer' }) })}\n`);
+      const input = (id, message) => JSON.stringify({ type: 'prompt', id, message, ...(id === 'start' ? {} : { streamingBehavior: 'steer' }) }) + '\n';
+      const prompt = (id, message) => child.stdin.write(input(id, message));
       child.stderr.on('data', value => { stderr += value; });
       child.stdin.on('error', () => {});
       createInterface({ input: child.stdout }).on('line', line => {
@@ -515,6 +519,13 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
         if (event.type === 'extension_ui_request' && event.title === 'pi-n:tool-file-evidence:v1') {
           child.stdin.write(JSON.stringify({ type: 'extension_ui_response', id: event.id, confirmed: true }) + '\n');
         }
+        if (!steered && event.type === 'tool_execution_update' && event.partialResult.content.some(block => block.text === 'ready')) {
+          steered = true;
+          prompt('inspect', '/bg');
+        }
+        if (event.type === 'response' && event.id === 'inspect') {
+          child.stdin.write(input('steer', 'Handle the new instruction') + input('steer-2', 'Also check the result'));
+        }
         if (event.type === 'agent_settled') {
           if (++settled === 1) prompt('timeout', role === 'node' ? '/timeout off' : '/timeout reset');
           else settleRpc(child, role);
@@ -522,7 +533,7 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
         if (event.type === 'response' && event.id === 'timeout') prompt('list', '/bg');
         if (event.type === 'extension_ui_request' && event.method === 'notify') {
           const stop = /^([a-f0-9]+): "exec sleep 30"/m.exec(event.message);
-          if (stop) prompt('stop', `/bg stop ${stop[1]}`);
+          if (settled && stop) prompt('stop', `/bg stop ${stop[1]}`);
         }
         if (event.type === 'response' && event.id === 'stop') writeFileSync(join(directory, 'finish'), '');
         if (event.type === 'extension_error' || event.success === false) stderr += line;
@@ -539,25 +550,25 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
       const evidence = events.filter(event => event.title === 'pi-n:tool-file-evidence:v1')
         .map(event => JSON.parse(event.message));
       assert.equal(evidence.filter(e => e.phase === 'begin').length, role === 'node' ? 5 : 0);
-      assert.deepEqual(evidence.filter(e => e.phase === 'finish').map(e => e.id).sort(), role === 'node' ? ['job-0', 'job-3', 'job-4'] : [],
+      assert.deepEqual(evidence.filter(e => e.phase === 'finish').map(e => e.id).sort(), role === 'node' ? ['job-0', 'job-2', 'job-3'] : [],
         'the inline and foreground commands finish their samples at tool_result');
-      assert.deepEqual(jobs.flatMap(event => event.toolCallId ?? []).sort(), ['job-1', 'job-2']);
+      assert.deepEqual(jobs.flatMap(event => event.toolCallId ?? []).sort(), ['job-1', 'job-4']);
       const inline = events.find(event => event.type === 'tool_execution_end' && event.toolCallId === 'job-0');
       assert.equal(inline.result.details.bashStatus, 'completed');
       assert.equal(inline.result.details.truncation.truncated, false);
       const results = events.filter(event => event.type === 'pi_n_bash_result');
       assert.equal(results.length, 2, 'only long jobs have a deferred display result');
       const [stopped, finished] = results;
-      assert.equal(stopped.toolCallId, 'job-2');
+      assert.equal(stopped.toolCallId, 'job-1');
       assert.equal(stopped.result.details.bashStatus, 'cancelled');
       assert.equal(stopped.isError, true);
-      assert.equal(finished.toolCallId, 'job-1');
+      assert.equal(finished.toolCallId, 'job-4');
       assert.equal(finished.result.details.exitCode, role === 'node' ? 7 : 0);
       assert.equal(finished.result.details.bashStatus, role === 'node' ? 'failed' : 'completed');
       assert.equal(finished.isError, role === 'node');
       assert.equal(finished.result.details.truncation.truncated, role === 'planner');
       assert.match(finished.result.content[0].text, /job-done <&> Full output:/);
-      assert.ok(finished.durationMs >= 500);
+      assert.ok(finished.durationMs >= (steer ? 0 : 500));
       assert.ok(events.indexOf(finished) < events.indexOf(jobs.at(-2)));
       const receipts = events.filter(event => event.type === 'tool_execution_end' && event.result?.details?.jobId);
       assert.equal(receipts.length, 2);
@@ -565,8 +576,9 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
       // The child has exited. Both the inline and deferred commands keep
       // their full logs, including the quiet job stopped via /bg.
       const logs = {
-        'job-0': 'inline-done Full output:', 'job-1': (role === 'planner' ? '1'.padStart(30000, '0') : '') + 'job-done <&> Full output:', 'job-2': '',
-        'job-3': '1'.padStart(30000, '0'), 'job-4': '2'.padStart(60000, '0'),
+        'job-0': 'inline-done Full output:', 'job-1': '',
+        'job-2': '1'.padStart(30000, '0'), 'job-3': '2'.padStart(60000, '0'),
+        ...steer ? {} : { 'job-4': (role === 'planner' ? '1'.padStart(30000, '0') : '') + 'job-done <&> Full output:' },
       };
       for (const [id, output] of Object.entries(logs)) {
         const event = events.find(e => e.type === 'tool_execution_end' && e.toolCallId === id);
@@ -575,7 +587,16 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
         assert.equal(dirname(path), sessionDir, `${role} ${id} should be deleted with the session`);
         assert.equal(readFileSync(path, 'utf8'), output);
       }
+      const completions = events.filter(event => event.type === 'message_end' && event.message.customType === 'bash-background-result');
+      const delayed = receipts.find(event => event.toolCallId === 'job-4');
+      assert.deepEqual(completions.map(event => event.message.details.jobId), [delayed.result.details.jobId]);
       assert.deepEqual(readdirSync(directory).filter(name => name.startsWith('pi-bash-')), []);
+      if (steer) {
+        const inspection = events.findIndex(event => event.type === 'response' && event.id === 'inspect');
+        const promotion = events.findIndex(event => event.type === 'tool_execution_end' &&
+          event.result?.content.some(block => block.text?.includes('because a new user instruction arrived.')));
+        assert.ok(inspection >= 0 && promotion > inspection, '/bg handled during execution keeps Bash in the foreground');
+      }
       assert.equal(settled, 2);
       assert.equal(requests.length, 3);
       assert.ok(events.some(event => event.type === 'response' && event.id === 'timeout' && event.success));
@@ -587,8 +608,14 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
       assert.ok(requests[1].messages.some(message => message.role === 'tool' && JSON.stringify(message.content).includes('inline-done')),
         'short commands return inline without acquiring a background lease');
       assert.match(JSON.stringify(requests[2].messages), /<background-result/);
+      if (steer) {
+        assert.ok(requests[1].messages.some(message => message.role === 'tool' && JSON.stringify(message.content)
+          .includes('The command moved to the background because a new user instruction arrived.')));
+        assert.ok(requests[1].messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes('Handle the new instruction')));
+        assert.ok(requests[1].messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes('Also check the result')));
+      }
       assert.ok(events.some(event => event.method === 'notify' && /Stopped background bash job/.test(event.message)));
-      assert.equal(events.filter(event => event.type === 'message_end' && event.message.role === 'user').length, 1);
+      assert.equal(events.filter(event => event.type === 'message_end' && event.message.role === 'user').length, steer ? 3 : 1);
     }
   } finally {
     server.closeAllConnections();

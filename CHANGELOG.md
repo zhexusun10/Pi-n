@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Workbench groups Code Mode calls under their script. Expand a script to inspect its JavaScript, browse nested calls in batches of ten, filter for failed or cancelled calls and open individual results. The collapsed summary keeps the call count and flags handled failures.
 - Deleting a conversation now removes its new background Bash logs and full output from truncated foreground commands. Shared sessions keep their logs until the last conversation is deleted. Older logs in the system temporary directory are left untouched.
 - File changes reuse Bash command analysis across repeated events. Simple read-only commands in Direct skip the second file check.
+- In Direct and Planner sessions with background jobs enabled, a user steer moves running foreground Bash commands to the background so the agent can handle the instruction immediately.
 - The sidebar’s Settings button now matches the height of workspace and conversation cards, with slightly more space around it.
 - **Software Update** in Settings now groups version details and install controls with Markdown release notes.
 - Refreshing updates, storage usage and MCP servers keeps the previous results visible. Settings, Git menus and file previews keep button labels in place during short operations.
