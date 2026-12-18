@@ -1,4 +1,5 @@
 import type { TranscriptItem } from "../types";
+import { groupCodeModeCalls } from "./codeModeGroups";
 import { isActivitySummaryError } from "./activitySummary";
 
 export interface ActivitySummaryAnchor {
@@ -72,7 +73,7 @@ function collapseTranscriptCards(rows: TranscriptItem[], starts: Map<string, num
     }
     const first = summaryCards[0];
     const last = summaryCards[summaryCards.length - 1];
-    const hasRunning = summaryCards.some(item => item.status === "running");
+    const hasRunning = summaryCards.some(item => item.status === "running" || item.codeModeChildren?.some(child => child.status === "running"));
     const hasError = summaryCards.some(item => isActivitySummaryError(item));
     const summaryOpen = end === rows.length && (live || hasRunning);
     // Only a leading settled group that can still grow at the front when older
@@ -300,9 +301,12 @@ export function visibleTranscriptRows(
         starts: new Map([...visibleStarts].map(([source, index]) => [source,
           index - collapsedRanges.reduce((removed, range) => removed + (range.end <= index ? range.end - range.start - 1 : 0), 0)])),
       };
+  // Project after hydration and turn detection. The flat parser rows still own
+  // their byte ranges and can accept late results or an older page.
+  const calls = groupCodeModeCalls(base.rows, base.starts);
   return options?.collapseCards
-    ? collapseTranscriptCards(base.rows, base.starts, Boolean(options.live), options.canPrepend ?? true, options.animateNotices)
-    : base;
+    ? collapseTranscriptCards(calls.rows, calls.starts, Boolean(options.live), options.canPrepend ?? true, options.animateNotices)
+    : calls;
 }
 
 export function estimateTranscriptRowHeight(id: string): number {

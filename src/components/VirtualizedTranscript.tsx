@@ -15,6 +15,7 @@ import { Terminal } from "lucide-react";
 import { shareJson } from "../services/structuralSharing";
 import { VirtualizedList } from "./VirtualizedList";
 import { TranscriptRow, type EditTranscriptUser } from "./TranscriptRow";
+import { CodeModeViews } from "./ToolCallCard";
 import { TranscriptStreamOrder } from "./TranscriptStreamOrder";
 import type { CardsTransitionPhase } from "./ActivitySummaryRow";
 import { markCardsPresented } from "../services/cardAnimations";
@@ -299,7 +300,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
   const itemHeightsRef = useRef<Map<string, number>>(new Map());
   const [, setScrollTop] = useState(0);
   const [heightVersion, setHeightVersion] = useState(0);
-  const [, setExpansionVersion] = useState(0);
+  const [expansionVersion, setExpansionVersion] = useState(0);
   const prevOffsetsRef = useRef<number[]>([0]);
 
   // Schedule a single heightVersion bump per microtask batch.
@@ -951,16 +952,23 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       attemptedHydrationRangesRef.current.set(key, signature);
       needed.push(item);
     };
+    const considerCard = (card: TranscriptItem) => {
+      consider(card);
+      // A nested result may arrive after the user opened its running call.
+      if (card.codeModeChildren && expandedRows.current.get(card.id)) {
+        for (const child of card.codeModeChildren) consider(child);
+      }
+    };
     for (const row of items) {
       if (row.type === "activity_summary") {
         if (!expandedRows.current.get(row.id)) continue;
-        for (const child of row.summaryItems ?? []) consider(child);
+        for (const child of row.summaryItems ?? []) considerCard(child);
       } else {
-        consider(row);
+        considerCard(row);
       }
     }
     if (needed.length > 0) onHydrateItems(needed);
-  }, [items, onHydrateItems]);
+  }, [items, onHydrateItems, expansionVersion]);
   // Missing revisions keep a boundary before the next loaded revision, even
   // when their rows have not loaded or have been virtualized out of the DOM.
   const sourceStarts: Array<{ source: string; index: number }> = [];
@@ -1171,6 +1179,8 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
 
   const handleChildExpandedChange = useCallback((child: TranscriptItem, expanded: boolean) => {
     expandedRows.current.set(child.id, expanded);
+    // Recheck children that finished while this script was folded.
+    if (expanded && child.codeModeChildren?.length) setExpansionVersion(value => value + 1);
     if (!expanded || !child.bodyOmitted) return;
     if (onHydrateItems && itemHydrationRanges(child).length > 0) {
       onHydrateItems([child]);
@@ -1359,13 +1369,13 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
         style={{ overflowAnchor: "none", minHeight: inline || compact ? 0 : 200 }}
       >
         {!awaitingOutput && !output && items.length === 0 && emptyText && <div className="transcript-empty-state"><Terminal size={22} /><p>{emptyText}</p></div>}
-        <TranscriptStreamOrder items={items}>
+        <CodeModeViews><TranscriptStreamOrder items={items}>
           {sharedViewport ? <VirtualizedList items={items} renderRow={renderRow} gap={10} overscan={cardsCollapsed ? 36 : 16} transitionPhase={cardsTransition} sourceStarts={sourceStarts} rowHeights={rowHeights}
             restoreAnchor={restoreAnchor} onRestoreScroll={onRestoreScroll} onDeferredReveal={onDeferredReveal} /> :
             <div style={{ flexShrink: 0, paddingTop: `${paddingTop}px`, paddingBottom: `${paddingBottom}px` }}>
               {visibleItems.map(item => <MeasuredRow key={item.id} id={item.id} measure={measure}>{renderRow(item)}</MeasuredRow>)}
             </div>}
-        </TranscriptStreamOrder>
+        </TranscriptStreamOrder></CodeModeViews>
       </div>
     </div>
   );

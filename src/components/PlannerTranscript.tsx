@@ -3,7 +3,7 @@ import { stripPlannerContext } from "../services/plannerText";
 import type { ChatMessage, ImageAttachment, TranscriptItem } from "../types";
 import { VirtualizedList } from "./VirtualizedList";
 import { visibleTranscriptRows, matchActivitySummary, stabilizeActivitySummaryIds, type ActivitySummaryAnchor } from "../services/transcriptLayout";
-import { ToolCallCard } from "./ToolCallCard";
+import { CodeModeViews, ToolCallCard } from "./ToolCallCard";
 import { ThinkingCard } from "./ThinkingCard";
 import { CompactedCard } from "./CompactedCard";
 import { TranscriptErrorCard } from "./TranscriptErrorCard";
@@ -51,7 +51,8 @@ const PlannerRow = memo(function PlannerRow({ item, streaming, locked, editing, 
   </AnimatedUserTurn>;
   if (item.type === "divider") return <div className="transcript-divider" role="separator" aria-hidden="true" />;
   if (item.type === "activity_summary") return <ActivitySummaryRow item={item} expanded={expanded} transitionPhase={cardsTransition} defaultThinkingExpanded={true} showNotices={showNotices} getChildExpanded={getChildExpanded} onExpandedChange={expand} onChildResize={onChildResize} onChildExpandedChange={onChildExpandedChange} />;
-  if (item.type === "tool_call") return <ToolCallCard item={item} expanded={expanded} onExpandedChange={expand} />;
+  if (item.type === "tool_call") return <ToolCallCard item={item} expanded={expanded} onExpandedChange={expand}
+    getChildExpanded={getChildExpanded} onChildResize={onChildResize} onChildExpandedChange={onChildExpandedChange} />;
   if (item.type === "compaction") return <CompactedCard item={item} showCost={showNotices} expanded={expanded} onExpandedChange={expand} />;
   if (item.type === "notice") return <NoticeTransitionRow item={item} expanded={expanded} onExpandedChange={expand}
     transitionPhase={animateNotices ? cardsTransition : "idle"} />;
@@ -196,8 +197,8 @@ export const PlannerTranscript = memo(function PlannerTranscript(props: Props) {
     onDraftChange={props.onDraftChange || noop} onEditMessage={props.onEditMessage} onCancelEdit={props.onCancelEdit}
     onEditSubmit={props.onEditSubmit} onSendMessage={props.onSendMessage} />;
   return <div className="planner-transcript">
-    <TranscriptStreamOrder items={items}>
+    <CodeModeViews><TranscriptStreamOrder items={items}>
       <VirtualizedList items={items} renderRow={renderRow} gap={10} overscan={props.cardsCollapsed ? 36 : 16} transitionPhase={props.cardsTransition} />
-    </TranscriptStreamOrder>
+    </TranscriptStreamOrder></CodeModeViews>
   </div>;
 });

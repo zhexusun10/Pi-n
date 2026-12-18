@@ -5,6 +5,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ActivitySummaryRow } from "../src/components/ActivitySummaryRow.tsx";
 import { ThinkingCard } from "../src/components/ThinkingCard.tsx";
 import { ToolCallCard } from "../src/components/ToolCallCard.tsx";
+import { summarizeActivityGroup } from "../src/services/activitySummary.ts";
+import { visibleTranscriptRows } from "../src/services/transcriptLayout.ts";
+import { groupCodeModeCalls } from "../src/services/codeModeGroups.ts";
 import { parseTranscriptChunkLines } from "../src/services/transcriptParser.ts";
 import { TOOL_OUTPUT_PREVIEW_BYTES } from "../src/services/toolOutput.ts";
 import { upsertToolCall } from "../src/services/toolCallUpdates.ts";
@@ -214,6 +217,86 @@ test("Code Mode retains nested calls and distinguishes handled failures from a f
   assert.equal(live.items[0].parentToolCallId, parent.toolCallId);
   const settled = applyPlannerToolExecutionEnd(live, finish, "", null, false, false, {});
   assert.deepEqual(settled.items[1].codeModeCalls, items[0].codeModeCalls);
+});
+
+test("Code Mode groups interleaved nested cards without mutating parsed rows or losing late parents", () => {
+  const a: TranscriptItem = { id: "card-a", type: "tool_call", toolName: "codemode", toolCallId: "a" };
+  const b = { ...a, id: "card-b", toolCallId: "b" };
+  const read = { ...a, id: "child", toolName: "read", toolCallId: "r", parentToolCallId: "a" };
+  const second = { ...read, id: "second", toolCallId: "r2", parentToolCallId: "b" };
+  const third = { ...read, id: "third", toolCallId: "r3", isError: true };
+  const direct = { ...a, id: "d", toolName: "bash", toolCallId: "direct" };
+  const rows = [a, read, direct, second, third, b];
+  const grouped = groupCodeModeCalls(rows).rows;
+  assert.deepEqual(grouped.map(row => row.id), ["card-a", "d", "card-b"]);
+  assert.deepEqual(grouped[0].codeModeChildren, [read, third]);
+  assert.equal(grouped[0].codeModeChildren?.[0], read);
+  assert.equal(grouped[1], direct);
+  assert.deepEqual(grouped[2].codeModeChildren, [second]);
+  assert.equal(a.codeModeChildren, undefined);
+  assert.equal(rows.length, 6);
+  assert.equal(groupCodeModeCalls(grouped).rows, grouped);
+});
+
+test("Code Mode keeps live activity, handled failures and file counts visible before expanding batches", () => {
+  const script: TranscriptItem = {
+    id: "script", type: "tool_call", toolCallId: "s", toolName: "codemode", status: "success",
+    args: { code: "// @options: {}\n// Compare releases\nreturn 1" }, codeModeCalls: { total: 15, failed: 1 },
+  };
+  const children: TranscriptItem[] = Array.from({ length: 12 }, (_, i) => ({
+    id: `child-${i}`, type: "tool_call", toolCallId: `s/${i}`, parentToolCallId: "s",
+    toolName: i === 0 ? "bash" : i === 1 ? "mcp__github__get_latest_release" : "read",
+    args: { path: `file-${i}.md` }, durationMs: i === 0 ? 24 : undefined,
+    status: i === 1 ? "running" : i === 11 ? "interrupted" : "success",
+  }));
+  const { rows } = visibleTranscriptRows([script, ...children], new Map(), { collapseCards: true });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, "running");
+  const group = rows[0].summaryItems!;
+  assert.equal(group.length, 1);
+  const summary = summarizeActivityGroup(group);
+  assert.equal(summary.isRunning, true);
+  assert.equal(summary.hasError, false);
+  assert.ok(summary.text.includes(t("{0} 次子调用", 15)));
+  assert.ok(summary.text.includes(t("{0} 次失败或取消", 1)));
+  assert.ok(summary.text.includes(t("浏览 {0} 个文件", 10)));
+  assert.ok(summary.text.includes(t("运行 1 条命令")));
+  assert.ok(!summary.text.includes(t("调用 1 个工具")));
+  const card = (expanded: boolean) => renderToStaticMarkup(createElement(ToolCallCard, { item: group[0], expanded }));
+  const preview = card(false);
+  assert.equal(toolCount(preview), 1);
+  assert.match(preview, /Compare releases/);
+  assert.doesNotMatch(preview, /@options/);
+  assert.ok(preview.includes(t("{0} 次运行中", 1)));
+  const open = card(true);
+  assert.equal(toolCount(open), 11);
+  assert.match(open, /24 ms/);
+  assert.match(open, />github<.*>get_latest_release</);
+  assert.ok(open.includes(t("当前记录含 {0}/{1} 次调用", 12, 15)));
+  assert.ok(open.includes(t("只看异常 ({0})", 1)));
+  assert.ok(open.includes(t("显示更多调用（剩余 {0} 次）", 2)));
+  assert.doesNotMatch(open, /file-11.md/);
+});
+
+test("Code Mode leaves ambiguous and orphan cards visible and remaps revision boundaries including EOF", () => {
+  const parent: TranscriptItem = { id: "script", type: "tool_call", toolCallId: "a", toolName: "codemode" };
+  const child = { ...parent, id: "nested", toolCallId: "nested", toolName: "read", parentToolCallId: "a" };
+  for (const rows of [
+    [parent], [child], [parent, child, { ...parent, id: "duplicate" }],
+    [{ ...parent, toolName: "other" }, child],
+    [parent, { ...child, source: "other" }], [parent, { ...child, executionId: "other" }],
+    [parent, { id: "next", type: "text", role: "user" }, child],
+    [parent, { id: "divider", type: "divider" }, child],
+  ] as TranscriptItem[][]) {
+    assert.equal(groupCodeModeCalls(rows).rows, rows);
+  }
+  const starts = new Map([["first", 0], ["second", 2], ["empty", 3], ["third", 3], ["live", 5]]);
+  const orphan = { ...child, id: "orphan" };
+  const grouped = groupCodeModeCalls([parent, child, orphan, parent, child], starts);
+  assert.deepEqual(grouped.rows.map(row => row.id), ["script", "orphan", "script"]);
+  assert.equal(grouped.rows[1], orphan);
+  assert.deepEqual([...grouped.starts.values()], [0, 1, 2, 2, 3]);
+  assert.deepEqual([...starts.values()], [0, 2, 3, 3, 5]);
 });
 
 test("session JSONL empty thinking parts keep an explanatory card", () => {

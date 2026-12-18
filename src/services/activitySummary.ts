@@ -1,5 +1,6 @@
 import { t } from "../i18n";
 import type { TranscriptItem } from "../types";
+import { codeModeActivity } from "./codeModeGroups";
 import { fileActivityPathKey, fileToolKind, isConfirmedFileCreation, observedFileActivityPath } from "./fileChangeActivity";
 
 export type ActivitySummaryIcon =
@@ -96,7 +97,14 @@ export function summarizeActivityGroup(
   let singleTool: TranscriptItem | null = null;
   let totalTools = 0;
 
-  for (const item of items) {
+  // Grouping is visual only. Keep file, search and command counts in the
+  // collapsed activity line, even when the script owns their cards.
+  let scriptCalls = 0;
+  let scriptIssues = 0;
+  const nestedCalls: TranscriptItem[] = [];
+  for (let index = 0; index < items.length + nestedCalls.length; index++) {
+    const nested = index >= items.length;
+    const item = nested ? nestedCalls[index - items.length] : items[index];
     if (item.status === "running") isRunning = true;
 
     if (item.type === "tool_call") {
@@ -104,7 +112,14 @@ export function summarizeActivityGroup(
       singleTool = totalTools === 1 ? item : null;
       const toolName = (item.toolName || "tool").trim().toLowerCase();
       const fileTool = fileToolKind(toolName);
-      if (LIST_TOOLS.has(toolName)) {
+      if (toolName === "codemode" && (item.codeModeChildren || item.codeModeCalls?.total)) {
+        const { total, failed } = codeModeActivity(item);
+        scriptCalls += total;
+        scriptIssues += failed;
+        if (!nested && item.codeModeChildren) {
+          for (const child of item.codeModeChildren) nestedCalls.push(child);
+        }
+      } else if (LIST_TOOLS.has(toolName)) {
         listCount += 1;
       } else if (SEARCH_TOOLS.has(toolName)) {
         searchCount += 1;
@@ -146,7 +161,8 @@ export function summarizeActivityGroup(
         readGraphCount += 1;
       } else if (toolName === "edit_graph") {
         editGraphCount += 1;
-      } else if (item.toolPhase !== "generating") {
+      } else if (!nested && item.toolPhase !== "generating") {
+        // Code Mode already counts nested tools without a more specific category.
         // Generating calls may carry the placeholder name "tool" or a partial
         // name until toolcall_end / tool_execution_start finalizes the real
         // tool name. Wait until the call leaves "generating" so "Called 1 tool"
@@ -252,6 +268,11 @@ export function summarizeActivityGroup(
 
   const segments: Array<{ icon: ActivitySummaryIcon; count: number; label: string }> = [];
 
+  if (scriptCalls) {
+    const count = scriptCalls === 1 ? tr("1 次子调用") : tr("{0} 次子调用", scriptCalls);
+    const issues = scriptIssues ? " · " + tr("{0} 次失败或取消", scriptIssues) : "";
+    segments.push({ icon: "tool", count: scriptCalls, label: `Code Mode · ${count}${issues}` });
+  }
   if (listCount > 0) {
     segments.push({ icon: "folder", count: listCount, label: tr("列出文件") });
   }
