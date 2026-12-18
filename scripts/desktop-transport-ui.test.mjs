@@ -642,16 +642,21 @@ for (const [name, platform, uaPlatform, radius] of [
   });
 }
 
-for (const platform of ["Windows", "browser"]) {
-  test(`${platform} fades the conversation at the workbench edge without moving the first message`, async () => {
+for (const [name, platform, uaPlatform] of [
+  ["Windows", "Win32", "Windows"],
+  ["browser on Windows", "Win32", "Windows"],
+  ["browser on macOS", "MacIntel", "macOS"],
+]) {
+  test(`${name} fades only the bottom of the conversation`, async () => {
     const { context, page } = await setupContext({
-      tauriMode: platform === "Windows",
-      platformOverride: { platform: "Win32", uaPlatform: "Windows", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+      tauriMode: name === "Windows",
+      platformOverride: { platform, uaPlatform, userAgent: `Mozilla/5.0 (${platform})` },
     });
     try {
       await page.goto(origin, { waitUntil: "domcontentloaded" });
       await page.locator('[data-run-id="run-desktop-1"]').first().click();
-      const edge = await page.locator(".initial-query-scroll").evaluate(scroll => {
+      const scroller = page.locator(".initial-query-scroll.conversation-ready");
+      const edge = await scroller.evaluate(scroll => {
         const fade = getComputedStyle(scroll.parentElement, "::after");
         const bottomFade = getComputedStyle(scroll.parentElement, "::before");
         return {
@@ -660,15 +665,19 @@ for (const platform of ["Windows", "browser"]) {
             bottom: bottomFade.bottom, height: bottomFade.height, blur: bottomFade.backdropFilter,
             mirrored: bottomFade.maskImage.includes("to top"), pointerEvents: bottomFade.pointerEvents,
           },
-          fadeTop: fade.top, height: fade.height, blur: fade.backdropFilter,
-          gradient: fade.maskImage.includes("linear-gradient"), pointerEvents: fade.pointerEvents,
+          topFade: fade.content,
         };
       });
       assert.deepEqual(edge, {
-        top: platform === "Windows" ? 32 : 0, padding: "16px", fadeTop: "0px", height: "20px",
-        blur: "blur(4px)", gradient: true, pointerEvents: "none",
+        top: name === "Windows" ? 32 : 0, padding: "16px", topFade: "none",
         bottom: { bottom: "0px", height: "20px", blur: "blur(4px)", mirrored: true, pointerEvents: "none" },
       });
+      await scroller.evaluate(scroll => {
+        scroll.querySelector(".chat-messages-stream").style.minHeight = "150vh";
+        scroll.scrollTop = 24;
+      });
+      await page.waitForFunction(() => document.querySelector(".initial-query-scroll").scrollTop > 0);
+      assert.equal(await scroller.evaluate(scroll => getComputedStyle(scroll.parentElement, "::after").content), "none");
     } finally { await context.close(); }
   });
 }

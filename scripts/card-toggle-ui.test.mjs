@@ -36,7 +36,7 @@ after(async () => {
   await server?.close();
 });
 
-async function fixture(height = 760, deviceScaleFactor = 1, { softwareRaster = false } = {}) {
+async function fixture(height = 760, deviceScaleFactor = 1, { softwareRaster = false, settled = true } = {}) {
   if (softwareRaster) {
     // GPU tiles can round icon and inline-code edges differently after a layer
     // handoff at fractional DPI. Keep exact pixel comparisons on a stable rasterizer.
@@ -52,7 +52,7 @@ async function fixture(height = 760, deviceScaleFactor = 1, { softwareRaster = f
   });
   await context.route("**/api/*", route => route.fulfill({ json: { result: {} } }));
   const page = await context.newPage();
-  await page.goto(`${origin}/__changes?mode=planner&cards=1&settled=1`, { waitUntil: "networkidle" });
+  await page.goto(`${origin}/__changes?mode=planner&cards=1&settled=${settled ? 1 : 0}`, { waitUntil: "networkidle" });
   await page.locator(".initial-query-scroll.conversation-ready").waitFor();
   return { page, context };
 }
@@ -456,9 +456,11 @@ test("a summary strip stays anchored while its live cards change and the toggle 
   } finally { await context.close(); }
 });
 
-test("expanded card shadows paint before the transition hands off to ordinary rows", async () => {
-  const { page, context } = await fixture(900, 1.25);
+test("only active cards cast a shadow and it stays visible through the expansion handoff", async () => {
+  const { page, context } = await fixture(900, 1.25, { settled: false });
   try {
+    await page.evaluate(() => window.changesAudit.setPlannerItems(items => items.map(item =>
+      item.id === "p-tool-4" ? { ...item, status: "running", result: undefined } : item)));
     await page.clock.install();
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
     await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
@@ -467,7 +469,13 @@ test("expanded card shadows paint before the transition hands off to ordinary ro
       if (await page.locator(".activity-summary-body-track").last().evaluate(el => el.getBoundingClientRect().height === el.firstElementChild.getBoundingClientRect().height)) break;
       assert.ok(i < 34, "reach the final animation frame");
     }
-    const rect = await page.locator(".tool-call-card").last().boundingBox();
+    const running = page.locator(".tool-call-card").last();
+    assert.match(await running.getAttribute("class"), /\brunning\b/);
+    assert.notEqual(await running.evaluate(card => getComputedStyle(card).boxShadow), "none");
+    for (const selector of [".tool-call-card.success", ".thinking-card"]) {
+      assert.equal(await page.locator(selector).first().evaluate(card => getComputedStyle(card).boxShadow), "none");
+    }
+    const rect = await running.boundingBox();
     const animatedBoxes = await page.locator(".tool-call-card").evaluateAll(cards => cards.slice(-4).map(card => {
       const box = card.getBoundingClientRect();
       return { top: box.top, bottom: box.bottom };
@@ -1485,6 +1493,47 @@ test("footer expand and collapse keep multi-summary cards free of reversals, fin
       step1 <= step2 * 1.5 + 4,
       `120Hz frame 1 should not leap far ahead of frame 2: step1=${step1}, step2=${step2}`,
     );
+  } finally { await context.close(); }
+});
+
+test("Code Mode scrolls with the card from the first frame without a final height jump", async () => {
+  const { page, context } = await fixture(800);
+  try {
+    await page.evaluate(() => window.changesAudit.setPlannerItems([
+      { id: "intro", type: "text", role: "assistant", status: "success", content: "Intro\n\n".repeat(22) },
+      { id: "script", type: "tool_call", toolName: "codemode", toolCallId: "script", status: "success",
+        args: { code: "return 1" }, result: "ok" },
+      ...Array.from({ length: 5 }, (_, i) => ({
+        id: `read-${i}`, type: "tool_call", toolName: "read", toolCallId: `script/${i}`, parentToolCallId: "script",
+        args: { path: `file-${i}` }, status: "success",
+      })),
+      { id: "tail", type: "text", role: "assistant", status: "success", content: "Reply\n\n".repeat(3) },
+    ]));
+    const summary = page.getByTestId("activity-summary-trigger").filter({ hasText: "Code Mode" });
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 300));
+    await summary.evaluate(el => el.click());
+    await page.clock.runFor(480);
+    const header = page.locator(".codemode > .tool-call-header");
+    assert.equal(await summary.locator(".activity-summary-icon").innerHTML(), await header.locator(".tool-icon").innerHTML());
+
+    // The whole card fits in the pane, but not in the space below the header.
+    const card = page.locator(".tool-call-card.codemode");
+    const measure = () => card.evaluate(el => ({ top: el.getBoundingClientRect().top, height: el.offsetHeight }));
+    const before = await measure();
+    await header.evaluate(el => el.click());
+    const frames = [];
+    for (let i = 0; i < 24; i++) {
+      await page.clock.runFor(16);
+      frames.push(await measure());
+    }
+    const first = frames.find(frame => frame.height > before.height);
+    assert.ok(first.top < before.top, "scrolling should start with the reveal");
+    const settled = frames.at(-1);
+    assert.ok(before.top + settled.height > 800, "exercise a body taller than the initial space");
+    const lastChange = frames.findLast(frame => frame.height !== settled.height || frame.top !== settled.top);
+    assert.ok(Math.abs(settled.height - lastChange.height) <= 2 && Math.abs(settled.top - lastChange.top) <= 2,
+      JSON.stringify(frames));
   } finally { await context.close(); }
 });
 

@@ -343,8 +343,8 @@
   margin-top: var(--conversation-titlebar-overlap);
 }
 
-/* Mirror the fade at the workbench edges, independently of the floating composer. */
-:is(.has-desktop-titlebar, .app-shell:not(.is-tauri-macos)) .initial-query-view:has(> .initial-query-scroll:first-child)::after,
+/* Fade the bottom everywhere, and the top only behind the transparent macOS titlebar. */
+.has-desktop-titlebar .is-tauri-macos .initial-query-view:has(> .initial-query-scroll:first-child)::after,
 .initial-query-view:has(> .initial-query-scroll)::before {
   content: "";
   position: absolute;

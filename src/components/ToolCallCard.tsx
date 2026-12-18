@@ -466,7 +466,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
             </div>
           </div>
 
-          <CollapsibleCardBody expanded={isExpanded} clampToViewport={Boolean(item.codeModeChildren?.length)}>{() => (
+          <CollapsibleCardBody expanded={isExpanded}>{() => (
             <div className="tool-call-body">
               {toolName === "bash" && status !== "background" && !missingOutput && (
                 <div className="tool-meta-bar">

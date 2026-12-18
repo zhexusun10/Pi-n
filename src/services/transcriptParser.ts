@@ -18,7 +18,7 @@ import { toolOutputPreview, toolReadImage, toolResultStatus, toolResultTruncated
 import { codeModeSummary, findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
 import { settleInterruptedItems } from "./transcriptSettle";
-import { backfillAssistantText, markAssistantReply, markFirstText } from "./transcriptUpdates";
+import { backfillAssistantText, lastMessagePartIndex, markAssistantReply, markFirstText } from "./transcriptUpdates";
 
 function imageContent(content: unknown): ImageAttachment[] | undefined {
   if (!Array.isArray(content)) return undefined;
@@ -90,19 +90,19 @@ export function parseTranscriptChunkLines(
   let noticeTracker: NoticeTrackerState = (state.noticeTracker ??= {});
 
   const appendAssistantPart = (part: string, thinking: boolean, ended: boolean) => {
-    const last = currentItems.length > state.assistantStartIndex ? currentItems.at(-1) : undefined;
+    const index = lastMessagePartIndex(currentItems, state.assistantStartIndex);
+    const last = currentItems[index];
     if (thinking) {
       const status = ended ? "success" : "running";
       if (last?.type === "thinking" && last.status === "running" && last.thinkingContentIndex == null) {
-        last.content = (last.content || "") + part;
-        last.status = status;
+        currentItems[index] = { ...last, content: (last.content || "") + part, status };
       } else if (part) {
         currentItems.push({ id: rowId("think"), type: "thinking", role: "assistant", content: part, status, timestamp: Date.now() });
       }
     } else if (part) {
       currentItems = closeThinkingItems(currentItems, state.assistantStartIndex);
       if (last?.type === "text" && last.role === "assistant" && !last.rawOutput) {
-        last.content = (last.content || "") + part;
+        currentItems[index] = { ...last, content: (last.content || "") + part };
       } else {
         currentItems.push({ id: rowId("text"), type: "text", role: "assistant", content: part, timestamp: Date.now() });
       }
@@ -597,8 +597,10 @@ export function parseTranscriptChunkLines(
 
       // Tool execution start
       if (event.type === "tool_execution_start") {
-        currentItems = closeThinkingItems(currentItems);
-        resetThinkingTags();
+        if (!event.parentToolCallId) {
+          currentItems = closeThinkingItems(currentItems);
+          resetThinkingTags();
+        }
         addToolCall(event.toolCallId, event.toolName || "tool", event.args || {}, "running", !!event.argsTruncated, undefined, "executing", {
           parentToolCallId: event.parentToolCallId,
           restoreStart: Boolean(event.parentToolCallId || event.toolName === "codemode" || event.toolName === "bash"),

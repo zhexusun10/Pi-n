@@ -188,6 +188,26 @@ test("Desktop appearance follows system changes until a saved or sidebar overrid
   } finally { await context.close(); }
 });
 
+test("Settings sidebar follows scrolling without rewriting form controls", async () => {
+  const { context, page } = await app(async () => false);
+  try {
+    await openSettings(page);
+    const ui = page.locator('section[aria-labelledby="ui-settings-title"]');
+    await ui.evaluate(section => {
+      window.inputChanges = [];
+      const observer = new MutationObserver(records => {
+        for (const record of records) {
+          if (record.target instanceof HTMLInputElement) window.inputChanges.push(record.attributeName);
+        }
+      });
+      observer.observe(section, { subtree: true, attributes: true });
+      section.scrollIntoView({ block: "start" });
+    });
+    await until(async () => await page.locator('.settings-nav [aria-current="location"]').innerText() === "UI");
+    assert.deepEqual(await page.evaluate(() => window.inputChanges), []);
+  } finally { await context.close(); }
+});
+
 test("Settings sidebar keeps the selected section until manual scrolling resumes", async () => {
   const { context, page } = await app(async () => false);
   try {
@@ -226,15 +246,24 @@ test("Storage measures usage on demand and refreshes without changing settings",
     await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { window.copied = text; } } }));
     await openSettings(page);
     assert.equal(scans, 0);
-    await page.getByRole("navigation").getByRole("button", { name: "Storage", exact: true }).click();
     const card = page.getByRole("region", { name: "Storage" });
     const refresh = card.getByRole("button", { name: "Refresh storage usage" });
+    await card.evaluate(section => {
+      const pane = section.closest(".settings-sections");
+      pane.scrollTop += section.getBoundingClientRect().top - pane.getBoundingClientRect().bottom - 100;
+    });
     await until(() => scans === 1);
+    assert.ok(await card.evaluate(section => section.getBoundingClientRect().top >
+      section.closest(".settings-sections").getBoundingClientRect().bottom), "scan starts just before Storage enters view");
+    await page.getByRole("navigation").getByRole("button", { name: "Storage", exact: true }).click();
+    const layout = () => card.evaluate(section => [...section.querySelectorAll("strong, button, code")].map(el => el.getBoundingClientRect().top));
+    const loadingLayout = await layout();
     assert.equal(await refresh.isDisabled(), true);
     await card.getByRole("button", { name: "Copy path" }).click();
     await until(async () => await page.evaluate(() => window.copied) === "/mock");
     first.resolve();
     await card.getByText("About 1.5 GB used").waitFor();
+    assert.deepEqual(await layout(), loadingLayout, "the usage breakdown must not move the total, path or buttons");
     assert.match(await card.innerText(), /Data 256.0 MB · Private workspaces 1.0 GB · Engine cache 256.0 MB/);
     const previous = await card.innerText();
     const position = await refresh.boundingBox();
@@ -245,6 +274,7 @@ test("Storage measures usage on demand and refreshes without changing settings",
     assert.deepEqual(await refresh.boundingBox(), position);
     second.resolve();
     await card.getByText("Storage usage unavailable").waitFor();
+    assert.deepEqual(await layout(), loadingLayout, "a failed scan must not collapse the breakdown row");
     await refresh.click();
     await card.getByText("1.5 KB counted · Some files excluded").waitFor();
     assert.equal(scans, 3);
@@ -430,11 +460,10 @@ test("Harness offers four Code Mode options and persists the selection across Se
         return true;
       }
       const override = reads >= 2;
-      const enabled = codeMode !== "off";
-      await route.fulfill({ json: { result: { errorCount: 0, autoEnableCodemode: enabled && !override,
+      await route.fulfill({ json: { result: { errorCount: 0, autoEnableCodemode: !override,
         policySource: override ? "project" : undefined, needsManualDiscovery: override, servers: [
           { name: "docs", enabled: false, sources: ["global", "project"], exposure: "direct" },
-          { name: "search", enabled: true, sources: ["dedicated"], exposure: enabled ? "codemode" : "deferred", hasToolOverrides: true },
+          { name: "search", enabled: true, sources: ["dedicated"], exposure: "codemode", hasToolOverrides: true },
         ] } } });
       return true;
     }
@@ -453,8 +482,8 @@ test("Harness offers four Code Mode options and persists the selection across Se
     await harness.getByRole("heading", { name: "Project MCP servers", exact: true }).waitFor();
     const field = harness.getByRole("combobox", { name: "Code Mode" });
     assert.equal(await field.innerText(), "Auto");
-    assert.match(await harness.innerText(), /With pi-simple-timeout enabled, use \/timeout/);
-    assert.match(await harness.innerText(), /\/bg on and \/bg off are unavailable/);
+    const description = harness.locator(".settings-select-row small");
+    assert.match(await description.innerText(), /at least one MCP server/);
     const row = page.locator(".project-mcp-servers li").filter({ hasText: "docs" });
     await row.waitFor();
     assert.match(await row.innerText(), /Global Pi → Project/);
@@ -464,9 +493,8 @@ test("Harness offers four Code Mode options and persists the selection across Se
     assert.match(await search.innerText(), /Code Mode · Per-tool overrides/);
     const reload = page.getByRole("button", { name: "Refresh MCP server list" });
     await reload.click();
-    await until(() => reads === 2);
+    await until(async () => reads === 2 && await reload.isDisabled());
     assert.equal(await row.isVisible(), true);
-    assert.equal(await reload.isDisabled(), true);
     refresh.resolve();
     await until(() => reload.isEnabled());
     await page.getByText(/mcp.json file for Project disables/).waitFor();
@@ -474,29 +502,28 @@ test("Harness offers four Code Mode options and persists the selection across Se
     assert.equal(await page.getByRole("checkbox", { name: /^Limit Bash output\b/ }).count(), 0);
     const modes = ["Off", "Auto", "Always on", "Code Mode only"];
     for (const label of modes) {
-      const previousReads = reads;
-      failDiscovery = label === "Auto";
       await field.click();
       const menu = page.getByRole("listbox", { name: "Code Mode" });
       assert.deepEqual(await menu.getByRole("option").allInnerTexts(), modes);
       await menu.getByRole("option", { name: label, exact: true }).click();
       await until(async () => await field.isEnabled() && await field.innerText() === label);
-      assert.equal((await harness.innerText()).includes("pi-simple-timeout"), label !== "Off");
-      await until(() => reads > previousReads && reload.isEnabled());
-      if (failDiscovery) {
-        await harness.getByText(/MCP list unavailable/).waitFor();
-        assert.equal(await search.count(), 0, "Off's tool search preview must not appear under Auto");
-        assert.equal(await harness.getByText(/mcp.json file for Project disables/).count(), 0);
-        failDiscovery = false;
-        await reload.click();
-        await search.waitFor();
-        await harness.getByText(/MCP list unavailable/).waitFor({ state: "hidden" });
-      }
+      assert.equal(await description.count(), 1);
+      assert.equal(await reload.isEnabled(), true);
+      assert.match(await row.innerText(), /Direct call/);
       assert.match(await search.innerText(), label === "Off" ? /Tool search · Per-tool overrides/ : /Code Mode · Per-tool overrides/);
       assert.equal(await page.getByText(/Enable Code Mode manually/).count(), label === "Auto" ? 1 : 0);
       assert.equal(await page.getByText(/mcp.json file for Project disables/).count(), label === "Auto" ? 1 : 0);
     }
     assert.deepEqual(writes, [["off", false], ["auto", true], ["on", true], ["only", true]]);
+    assert.equal(reads, 2, "switching Code Mode must not reload MCP servers");
+    failDiscovery = true;
+    await reload.click();
+    await harness.getByText(/MCP list unavailable/).waitFor();
+    assert.equal(await search.isVisible(), true, "keep the last successful preview on refresh failure");
+    failDiscovery = false;
+    await reload.click();
+    await harness.getByText(/MCP list unavailable/).waitFor({ state: "hidden" });
+    assert.equal(reads, 4);
     await page.locator(".settings-modal").getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     await openSettings(page);

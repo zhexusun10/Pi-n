@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ChevronDown,
   ChevronRight,
+  Code2,
   FileCode,
   FileEdit,
   FileText,
@@ -147,6 +148,8 @@ function renderSummaryIcon(icon: ActivitySummaryIcon) {
       return <Globe size={14} className="activity-summary-icon" />;
     case "graph":
       return <Network size={14} className="activity-summary-icon" />;
+    case "codemode":
+      return <Code2 size={14} className="activity-summary-icon" />;
     case "compaction":
       return <Layers size={14} className="activity-summary-icon" />;
     case "error":
@@ -428,6 +431,7 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
       >
         <div
           ref={bodyTrackRef}
+          data-expanding-tail-id={transitionPhase === "expanding" ? items.at(-1)?.id : undefined}
           className={isGlobalTransition ? "activity-summary-body-track" : undefined}
           style={{ width: "100%", minWidth: 0 }}
         >

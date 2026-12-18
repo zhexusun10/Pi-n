@@ -99,8 +99,8 @@ export type CardsTransitionAnchor = {
   cleanup: () => void;
 };
 export const TAIL_ROOM = "--cards-transition-tail-room";
-// Cross-browser shadow headroom (covers both `--card-shadow` and 14px active
-// card glow) applied via padding + negative margin on `bodyClip` instead of
+// Headroom for notice shadows and active card glow is applied via
+// padding + negative margin on `bodyClip` instead of
 // `overflow-clip-margin`, which Safari/WKWebView ignores.
 export const SHADOW_CLIP_PAD_PX = 16;
 export const COLLAPSE_SLIT_FADE_PX = 16;

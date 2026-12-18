@@ -11,6 +11,7 @@ import { freshSegmentState, splitPlanningSegments, type PlanningSegment, type Se
 import type { NoticeTrackerState } from "../services/transcriptNotices";
 import { finishTranscriptParseCacheLease, invalidateTranscriptParseCache, leaseTranscriptParseCache, readTranscriptParse, writeTranscriptParse } from "../services/transcriptParseCache";
 import { settleInterruptedItems } from "../services/transcriptSettle";
+import { lastMessagePartIndex } from "../services/transcriptUpdates";
 import { Terminal } from "lucide-react";
 import { shareJson } from "../services/structuralSharing";
 import { VirtualizedList } from "./VirtualizedList";
@@ -180,7 +181,7 @@ function cloneSegmentTail(items: TranscriptItem[]): TranscriptItem[] {
 // open message's tail in preview mode until message_end advances the boundary,
 // even if the typewriter catches up between two network chunks.
 function openTextId(items: TranscriptItem[], messageStart: number): string | undefined {
-  const last = items.length > messageStart ? items.at(-1) : undefined;
+  const last = items[lastMessagePartIndex(items, messageStart)];
   if (last?.type === "text" && last.role === "assistant" && !last.reply && !last.rawOutput && !last.finalResponseCopy) {
     return last.id;
   }
@@ -831,7 +832,8 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
   // A forward read can contain both the first delta and message_end, even
   // just after the execution settles. Only pace a newly appended row, never
   // the first fetch of persisted history or a remount of an existing reply.
-  const tail = (segmentedRef.current ? liveSegment?.items : parsedItems)?.at(-1);
+  const liveItems = segmentedRef.current ? liveSegment?.items : parsedItems;
+  const tail = liveItems?.[lastMessagePartIndex(liveItems, 0)];
   const tailId = tail?.type === "text" && tail.role === "assistant" &&
     !tail.rawOutput && !tail.finalResponseCopy && !tail.isError ? tail.id : undefined;
   // The first output of an empty live execution has no parse cursor to advance.

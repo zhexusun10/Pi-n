@@ -9,15 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- In Direct and Planner, Code Mode can run a whole script in the background with `// @options: {"background":true}`. Use `/bg` to list jobs or `/bg stop <id>` to stop one. Scripts keep their optional `timeout_ms` and work with `pi-simple-timeout` disabled.
+- In Direct and Planner, steering moves running Code Mode scripts to the background so the agent can handle your instruction immediately. The model can also start a script in the background with `// @options: {"background":true}`. Use `/bg` to list jobs or `/bg stop <id>` to stop one. Scripts keep their optional `timeout_ms` and work with `pi-simple-timeout` disabled.
 - Workbench gives each image returned by `read` its own **View image** row in compact mode. Expand the row or the detailed tool card to see the image, then click it to zoom in. New runs keep a snapshot of the returned image. For older logs that only recorded the path, Workbench labels the preview as the current file.
 
 ### Changed
 
+- Refreshed the macOS and Windows screenshots in the English and Chinese README galleries for the new Workbench and Settings layouts.
+- Tool, thinking and context compaction cards now use just a border at rest. Active tool and thinking cards keep a softer shadow.
+- Removed the top conversation fade in browsers and on Windows so the first message stays clear. The macOS desktop app keeps its 26px fade under the transparent titlebar.
+- Browser terminals now share one live output stream instead of polling every 80 ms per terminal. After a disconnect, each terminal resumes from its last received output.
 - Upgraded `pi-better-web-search` to 1.0.8. Code Mode scripts can read search results and fetched pages directly from `await tools.web_search(...)`, check `searchStatus` for partial failures and detect truncated output. Direct calls keep their text format.
-- **Settings → Harness** offers Off, Auto (default), Always on and Code Mode only. Code Mode preserves native Bash output and honors the session’s `/timeout` setting for each Bash call when `pi-simple-timeout` is enabled. Background Bash jobs and automatic backgrounding on steer are disabled in Code Mode.
-- **Settings → Harness** previews each MCP server’s configured exposure, flags per-tool overrides and shows which file controls automatic activation in Auto mode.
-- Workbench groups Code Mode calls under their script. Expand a script to inspect its JavaScript, browse nested calls in batches of ten, filter for failed or cancelled calls and open individual results. The collapsed summary keeps the call count and flags handled failures.
+- **Settings → Harness** offers Off, Auto (default), Always on and Code Mode only, with a single short description for the selected mode. Code Mode preserves native Bash output and honors the session’s `/timeout` setting for each Bash call when `pi-simple-timeout` is enabled. Bash calls inside a script stay with that script instead of becoming separate background jobs.
+- **Settings → Harness** previews each MCP server’s configured exposure, flags per-tool overrides and shows which file controls automatic activation in Auto mode. Switching Code Mode updates the preview without reloading the MCP server list.
+- Workbench groups Code Mode calls under their script. Expand a script to inspect its JavaScript, browse nested calls in batches of ten, filter for failed or cancelled calls and open individual results. The compact row uses the same code icon as the card and shows the call count. Failed or cancelled calls are flagged on the script card only. Expanding the card no longer jumps at the end of the animation.
 - Deleting a conversation now removes its new background Bash logs and full output from truncated foreground commands. Shared sessions keep their logs until the last conversation is deleted. Older logs in the system temporary directory are left untouched.
 - File changes reuse Bash command analysis across repeated events. Simple read-only commands in Direct skip the second file check.
 - Outside Code Mode, steering a Direct or Planner session with background Bash enabled moves running commands to the background so the agent can handle the instruction immediately.
@@ -27,13 +31,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Background Code Mode calls no longer split a streaming Markdown reply, turn literal tags in code blocks into thinking cards or hide the final reply’s copy and branch actions.
+- Fixed flicker when scrolling up after clicking **Expand cards** at the bottom of a conversation. Scrolling during the animation no longer jumps from the last cards to the first.
+- Reduced flicker when scrolling through Settings. Moving the sidebar highlight no longer re-renders the form. Storage starts measuring just before it comes into view and reserves space for the usage breakdown.
+- Steering during tool preparation now backgrounds eligible top-level calls after approval. Bash calls made by extensions stay with their caller, and result filters see the final output of steered commands and scripts instead of the launch receipt.
+- Auto mode updates Bash and background script availability when Code Mode changes between model requests in the same turn.
+- ACP keeps approvals, live tool cards and replay aligned when a provider reuses tool call IDs.
 - Fixed a Node.js 22 loading error that disabled Bash timeouts and background jobs.
 - ACP Direct checks that `/timeout` is available before running it. ACP rejects unsupported `/bg` and `/timeout` requests locally without sending them to a model.
 - ACP Compile keeps Bash commands and Code Mode scripts in the foreground during planning and review.
 - Idle Planner commands use the same project trust settings as the active Planner.
 - **Code Mode only** includes connected MCP tools in the first script prompt and hides their direct declarations.
 - Code Mode shows caught connection errors and truncated output. Loading earlier pages keeps nested calls with their script and preserves their status across follow-ups and restarts.
-- Background Code Mode counts tool usage when calls finish during launch or the script is stopped before launch completes.
+- Background Code Mode counts tool usage even when calls finish during launch, exceed the 256-call history limit or the script is stopped before launch completes. Steering during child-tool cleanup no longer moves an already finished script to the background.
 - Background jobs keep their own results, nested calls and file changes when a provider reuses a call ID. Nested calls continue numbering after launch, and Direct forks keep overlapping jobs separate.
 - Bash commands moved to the background stay visible until completion. Reload cancels each job once. When escaping the output would truncate a notification, Piⁿ keeps the full log.
 - Loading older history keeps background Bash commands in their original turn. Commands with a recorded exit code keep their final status even when they print a background launch message.

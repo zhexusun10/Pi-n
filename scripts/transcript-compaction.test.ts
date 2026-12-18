@@ -102,6 +102,45 @@ test("Code Mode restores indirect children and parallel launch order after prepe
   }
 });
 
+test("background Code Mode children do not split streaming Markdown or hide the last reply actions", () => {
+  const script = { toolName: "codemode", toolCallId: "script" };
+  const child = { toolName: "read", toolCallId: "script/1", parentToolCallId: "script" };
+  const nested = [
+    { type: "tool_execution_start", ...child },
+    { type: "tool_execution_end", ...child, result: { content: [{ type: "text", text: "file" }] } },
+  ] as const;
+  const prefix = "```xml\n";
+  const suffix = "<think>literal</think>\n```";
+  const delta = (text: string) => ({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: text } } as const);
+  for (const when of ["stream", "backfill", "after"]) {
+    const events = [
+      { type: "tool_execution_start", ...script },
+      { type: "tool_execution_end", ...script, result: { details: { backgroundStatus: "launched" } } },
+      { type: "message_start", message: { role: "assistant" } },
+      delta(prefix),
+      ...(when === "after" ? [] : nested),
+      ...(when === "backfill" ? [] : [delta(suffix)]),
+      { type: "message_end", message: { role: "assistant", timestamp: 42, stopReason: "stop",
+        content: [{ type: "text", text: prefix + suffix }] } },
+      { type: "agent_settled" },
+      ...(when === "after" ? nested : []),
+      { type: "tool_execution_end", ...script, result: { details: { backgroundStatus: "stopped" } } },
+    ] as const;
+    const consume = createPlannerTurn();
+    let live = initialPlannerStream;
+    for (const event of events) live = consume({ type: "planner", event }, false).stream!(live);
+    for (const items of [parse([...events]).currentItems, live.items]) {
+      const { rows } = visibleTranscriptRows(items);
+      assert.deepEqual(rows.map(item => item.type), ["tool_call", "text"], when);
+      assert.equal(rows[0].codeModeChildren?.[0].result, "file");
+      assert.equal(rows[1].content, prefix + suffix);
+      assert.equal(rows[1].reply?.checkpoint?.timestamp, 42, when);
+      assert.equal(visibleTranscriptRows(items, undefined, { pendingReply: true }).rows[1].reply, undefined);
+      assert.equal(rows[1].reply?.text, prefix + suffix, "the live projection must not mutate the checkpoint");
+    }
+  }
+});
+
 test("background Code Mode joins out-of-order descendants across steers and older pages", () => {
   const script = { toolName: "codemode", toolCallId: "script" };
   const child = { toolName: "custom", toolCallId: "script/1", parentToolCallId: "script" };

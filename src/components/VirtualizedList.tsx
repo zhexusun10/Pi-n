@@ -1,6 +1,6 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { estimateTranscriptRowHeight, retainedRowAnchor, rowAt, rowOffsets, visibleRows } from "../services/transcriptLayout";
+import { estimateTranscriptRowHeight, FOLDED_CARD_HEIGHT, retainedRowAnchor, rowAt, rowOffsets, visibleRows } from "../services/transcriptLayout";
 import { shareJson } from "../services/structuralSharing";
 import { scrollPixelStep } from "../services/pixelQuantization";
 import { HistoryRow } from "../services/cardAnimations";
@@ -51,7 +51,7 @@ function rowHeightKind(id: string): string {
 /** Window document-flow rows using the *shared parent's* viewport, not a private scroll area.
  * The conversation remains responsible for following output and revealing expanded cards.
  */
-export function VirtualizedList<T extends { id: string; type?: string; role?: string }>({ items, renderRow, gap = 0, overscan = 16, transitionPhase = "idle", sourceStarts = [], rowHeights, restoreAnchor, onRestoreScroll, onDeferredReveal }: {
+export function VirtualizedList<T extends { id: string; type?: string; role?: string; defaultExpanded?: boolean }>({ items, renderRow, gap = 0, overscan = 16, transitionPhase = "idle", sourceStarts = [], rowHeights, restoreAnchor, onRestoreScroll, onDeferredReveal }: {
   items: T[]; renderRow: (item: T, index: number, allowTransition?: boolean) => React.ReactNode; gap?: number;
   overscan?: number;
   transitionPhase?: "idle" | "collapsing" | "expanding";
@@ -218,11 +218,15 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
   const { offsets, revision: offsetsRevision, resizeRevision: offsetsResizeRevision } = useMemo(() => ({
     offsets: rowOffsets(ids,
       { get: (id: string) => { const height = heights.current.get(id); return height === undefined ? undefined : height + gap; } },
-      (id: string) => {
+      (id, index) => {
         let estimated = frozenEstimatesRef.current.get(id);
         if (estimated === undefined) {
-          const fallback = estimateTranscriptRowHeight(id);
-          const stats = kindHeightStatsRef.current.get(rowHeightKind(id));
+          // Expand cards replaces summaries with rows that have no samples yet.
+          // Provider IDs are opaque, and an opened body is not a header sample.
+          const item = items[index];
+          const folded = item.type === "tool_call" || (item.type === "thinking" && item.defaultExpanded === false);
+          const fallback = folded ? FOLDED_CARD_HEIGHT : estimateTranscriptRowHeight(id);
+          const stats = folded ? undefined : kindHeightStatsRef.current.get(rowHeightKind(id));
           const minimum = Math.min(COMPACT_ROW_HEIGHT, fallback * 0.5);
           estimated = stats && stats.count >= 2
             ? Math.max(minimum, Math.min(fallback * 4, stats.sum / stats.count))
@@ -362,7 +366,22 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
         for (let prevIndex = scanStart; prevIndex < scanEnd; prevIndex++) {
           const candidateId = beforeIds[prevIndex];
           const nextIndex = nextIndices.get(candidateId);
-          if (nextIndex === undefined) continue;
+          if (nextIndex === undefined) {
+            // A wheel gesture can release the footer anchor while the only
+            // visible row is a clipped summary. Its last card survives as a
+            // standalone row even though the summary ID itself disappears.
+            if (!candidateId.startsWith("summary_")) continue;
+            const track = rowElements.current.get(candidateId)?.querySelector<HTMLElement>("[data-expanding-tail-id]");
+            const tailId = track?.dataset.expandingTailId;
+            if (!track || !tailId || !nextIndices.has(tailId)) continue;
+            // Test the clipped track, not the tail, which may already be below the viewport.
+            const rect = track.getBoundingClientRect();
+            if (!rect.height || rect.bottom <= parentBounds.top || rect.top >= parentBounds.bottom) continue;
+            row = track.querySelector<HTMLElement>(".activity-summary-cards > :last-child");
+            if (!row) continue;
+            anchorId = tailId;
+            break;
+          }
           if (Math.abs((offsets[nextIndex] ?? 0) - (previousOffsets.current[prevIndex] ?? 0)) < 1) continue;
           const candidateRow = rowElements.current.get(candidateId);
           if (!candidateRow || !candidateRow.isConnected) continue;

@@ -2,21 +2,31 @@ import type { TranscriptItem } from "../types";
 import { parseTimestampMs } from "./transcriptNotices";
 import { splitThinkingTagDelta } from "./thinkingTranscript";
 
+/** A background script can start children between two tokens of an unrelated
+ * assistant message. Keep their log order without treating them as new blocks. */
+export function lastMessagePartIndex(items: readonly TranscriptItem[], start: number): number {
+  for (let i = items.length - 1; i >= start; i--) {
+    if (!items[i].parentToolCallId) return i;
+  }
+  return -1;
+}
+
 /** Immutable tail update: completed history retains its object identities. */
 export function appendItemDelta(
   previous: TranscriptItem[], type: "thinking" | "text", delta: string, running = true, messageStart = 0,
 ): TranscriptItem[] {
   if (!delta) return previous;
   const next = previous.slice();
-  const last = previous.length > messageStart ? previous.at(-1) : undefined;
+  const index = lastMessagePartIndex(previous, messageStart);
+  const last = previous[index];
   // A user turn is authored text: assistant deltas must start a new row instead
   // of growing the steer bubble they were queued behind.
   if (last && last.type === type && last.role !== "user" &&
       (type === "thinking" ? last.status === "running" && last.thinkingContentIndex == null : !last.reply)) {
-    next[next.length - 1] = { ...last, content: (last.content || "") + delta,
+    next[index] = { ...last, content: (last.content || "") + delta,
       ...(type === "thinking" ? { status: running ? "running" : "success" } : {}) };
   } else {
-    if (last?.type === "thinking" && last.status === "running") next[next.length - 1] = { ...last, status: "success" };
+    if (last?.type === "thinking" && last.status === "running") next[index] = { ...last, status: "success" };
     next.push({ id: `${type}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       type, role: "assistant", content: delta, status: running ? "running" : "success", timestamp: Date.now() });
   }
@@ -49,11 +59,12 @@ export function backfillAssistantText(
     // Never append an earlier thinking block after an already captured answer.
     if (skip >= content.length || (thinking && skipText)) continue;
     const suffix = content.slice(skip);
-    const last = items.length > start ? items.at(-1) : undefined;
+    const index = lastMessagePartIndex(items, start);
+    const last = items[index];
     const extend = thinking ? skip > 0 && last?.type === "thinking" && last.thinkingContentIndex == null
       : last?.type === "text" && last.role === "assistant" && !last.rawOutput && !last.finalResponseCopy;
     if (last && extend) {
-      items[items.length - 1] = { ...last, content: (last.content || "") + suffix };
+      items[index] = { ...last, content: (last.content || "") + suffix };
     } else {
       // A native thinking block can already own think_<source>_<offset>_0.
       items.push({ id: makeId(thinking ? "think_inline" : "text"), type: thinking ? "thinking" : "text", role: "assistant",

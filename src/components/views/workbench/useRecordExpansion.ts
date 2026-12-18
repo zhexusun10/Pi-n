@@ -104,7 +104,7 @@ export function useRecordExpansion({
         finishResize();
       }, SUMMARY_DISCLOSURE_DURATION_MS + 100);
     } else if (expanded && card) {
-      let previousThinkingHeight = !followOutput && card.classList.contains("thinking-card")
+      let previousCardHeight = !followOutput && card.matches(".thinking-card, .tool-call-card.codemode")
         ? card.getBoundingClientRect().height : undefined;
       const reveal = () => {
         const scroll = chatScrollRef.current;
@@ -127,8 +127,8 @@ export function useRecordExpansion({
         const header = card.querySelector<HTMLElement>("[aria-expanded]") ?? card;
         const headerBounds = header.getBoundingClientRect();
         const cardBounds = card.getBoundingClientRect();
-        const previousHeight = previousThinkingHeight;
-        if (previousHeight !== undefined) previousThinkingHeight = cardBounds.height;
+        const previousHeight = previousCardHeight;
+        if (previousHeight !== undefined) previousCardHeight = cardBounds.height;
         // Check the full target height first so a card that will end up taller
         // than the viewport never scrolls partway while it briefly looks short
         // enough. Once we know the full card fits, reveal against the live

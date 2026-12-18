@@ -278,6 +278,9 @@ export function visibleTranscriptRows(
     visibleStarts = new Map([...starts].map(([source, index]) => [source, indices[index]]));
   }
 
+  // Late background children render inside their original script. They are
+  // not a continuation of the last reply and must not hide its actions.
+  ({ rows: visible, starts: visibleStarts } = groupCodeModeCalls(visible, visibleStarts));
   const isError = (item: TranscriptItem) => (item.type === "system" || (item.type === "text" && item.role === "assistant")) &&
     (item.isError || item.status === "error");
   const boundaries = new Set(visibleStarts.values());
@@ -324,22 +327,22 @@ export function visibleTranscriptRows(
         starts: new Map([...visibleStarts].map(([source, index]) => [source,
           index - collapsedRanges.reduce((removed, range) => removed + (range.end <= index ? range.end - range.start - 1 : 0), 0)])),
       };
-  // Project after hydration and turn detection. The flat parser rows still own
-  // their byte ranges and can accept late results or an older page.
-  const calls = groupCodeModeCalls(base.rows, base.starts);
   return options?.collapseCards
-    ? collapseTranscriptCards(calls.rows, calls.starts, Boolean(options.live), options.canPrepend ?? true, options.animateNotices)
-    : calls;
+    ? collapseTranscriptCards(base.rows, base.starts, Boolean(options.live), options.canPrepend ?? true, options.animateNotices)
+    : base;
 }
+
+// Folded card headers: 20px line, 8px padding and a 1px border on each
+// side. The list adds its own gap, including for unmounted cards.
+export const FOLDED_CARD_HEIGHT = 38;
 
 export function estimateTranscriptRowHeight(id: string): number {
   // .activity-summary-trigger: one 20px line and 3px padding on each side.
   if (id.startsWith("summary_")) return 26;
-  if (id.startsWith("think_")) return 44;
-  if (id.startsWith("compact_") || id.startsWith("planner_compact_")) return 38;
+  if (id.startsWith("think_") || id.startsWith("compact_") || id.startsWith("planner_compact_")) return FOLDED_CARD_HEIGHT;
   if (id.startsWith("notice_") || id.startsWith("planner_notice_")) return 36;
   if (id.startsWith("divider_")) return 25;
-  if (id.startsWith("tool") || id.startsWith("call_")) return 48;
+  if (id.startsWith("tool") || id.startsWith("call_")) return FOLDED_CARD_HEIGHT;
   if (id.startsWith("err_") || id.startsWith("system_")) return 32;
   if (id.startsWith("user_") || id.startsWith("session_user_")) return 56;
   if (id.startsWith("text_")) return 88;
@@ -350,11 +353,14 @@ export function estimateTranscriptRowHeight(id: string): number {
 export function rowOffsets(
   ids: string[],
   heights: Pick<ReadonlyMap<string, number>, "get">,
-  estimate: number | ((id: string) => number) = 72,
+  estimate: number | ((id: string, index: number) => number) = 72,
 ): number[] {
   const offsets = [0];
   const getEstimate = typeof estimate === "function" ? estimate : () => estimate;
-  for (const id of ids) offsets.push(offsets[offsets.length - 1] + (heights.get(id) ?? getEstimate(id)));
+  for (let index = 0; index < ids.length; index++) {
+    const id = ids[index];
+    offsets.push(offsets[index] + (heights.get(id) ?? getEstimate(id, index)));
+  }
   return offsets;
 }
 

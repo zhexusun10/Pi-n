@@ -235,7 +235,7 @@ export function applyPlannerTextDelta(
   if (!thinkingActive) items = closeThinkingItems(items, prev.plannerMessageStart);
   if (textChunk) {
     items = appendItemDelta(items, "text", textChunk, true, prev.plannerMessageStart);
-    if (timing) items[items.length - 1] = { ...items[items.length - 1], piNTiming: timing };
+    markFirstText(items, prev.plannerMessageStart, timing);
   }
   return {
     ...prev,
@@ -300,7 +300,8 @@ export function applyPlannerToolExecutionStart(
   prev: PlannerStreamState,
   pEvent: any,
 ): PlannerStreamState {
-  const items = upsertToolCall(closeThinkingItems(prev.items), {
+  const nested = Boolean(pEvent.parentToolCallId);
+  const items = upsertToolCall(nested ? prev.items : closeThinkingItems(prev.items), {
     toolCallId: pEvent.toolCallId,
     parentToolCallId: pEvent.parentToolCallId,
     toolName: pEvent.toolName,
@@ -311,7 +312,7 @@ export function applyPlannerToolExecutionStart(
   return {
     ...prev,
     items,
-    plannerThinkingActive: false,
+    plannerThinkingActive: nested && prev.plannerThinkingActive,
     tools: items.filter(item => item.type === "tool_call"),
   };
 }

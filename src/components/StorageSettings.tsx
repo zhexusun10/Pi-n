@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { useInView, useIsPresent } from "motion/react";
 import { Check, Copy, HardDrive } from "lucide-react";
 import { SettingsRefreshButton } from "./ui/SettingsRefreshButton";
@@ -16,9 +16,10 @@ function usageLabel(usage: StorageUsage | null | undefined) {
   return usage.partial ? t("已统计 {0}，部分文件未计入", total) : t("已用约 {0}", total);
 }
 
-export function StorageSettings({ dataPath }: { dataPath: string }) {
+export function StorageSettings({ dataPath, scrollRoot }: { dataPath: string; scrollRoot: RefObject<HTMLElement | null> }) {
   const section = useRef<HTMLElement>(null);
-  const visible = useInView(section, { once: true });
+  // Start just before the last section scrolls into view, not on every Settings open.
+  const nearby = useInView(section, { root: scrollRoot, margin: "0px 0px 400px 0px", once: true });
   const present = useIsPresent();
   const [refreshing, setRefreshing] = useState(true);
   const [usage, setUsage] = useState<StorageUsage | null>();
@@ -26,7 +27,7 @@ export function StorageSettings({ dataPath }: { dataPath: string }) {
   const path = normalizeWorkspacePath(dataPath);
 
   useEffect(() => {
-    if (!visible || !present || !refreshing) return;
+    if (!nearby || !present || !refreshing) return;
     const controller = new AbortController();
     void runtimeService.storageUsage(controller.signal).catch(() => null).then(result => {
       if (controller.signal.aborted) return;
@@ -34,7 +35,7 @@ export function StorageSettings({ dataPath }: { dataPath: string }) {
       setRefreshing(false);
     });
     return () => controller.abort();
-  }, [visible, present, refreshing]);
+  }, [nearby, present, refreshing]);
 
   useEffect(() => {
     if (!copied) return;
@@ -52,10 +53,10 @@ export function StorageSettings({ dataPath }: { dataPath: string }) {
         <div className="settings-path-box">
           <div className="settings-path-meta" role="status" aria-busy={refreshing}>
             <strong title={usage ? t("按文件大小估算，实际磁盘占用可能有所不同。") : undefined}>{usageLabel(usage)}</strong>
-            {usage && <span className="settings-path-label">
-              {t("数据目录 {0} · 独立工作区 {1} · 引擎缓存 {2}", formatFileSize(usage.dataBytes),
-                formatFileSize(usage.workspaceBytes), formatFileSize(usage.engineBytes))}
-            </span>}
+            <span className="settings-path-label">
+              {usage ? t("数据目录 {0} · 独立工作区 {1} · 引擎缓存 {2}", formatFileSize(usage.dataBytes),
+                formatFileSize(usage.workspaceBytes), formatFileSize(usage.engineBytes)) : "\u00a0"}
+            </span>
           </div>
           <SettingsRefreshButton className="settings-path-copy-btn" label={t("刷新存储占用")}
             busy={refreshing} onRefresh={() => setRefreshing(true)} />

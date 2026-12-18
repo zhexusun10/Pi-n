@@ -101,6 +101,152 @@ type SettingsSectionId =
   | "update-settings-title"
   | "storage-settings-title";
 
+// Keep scroll-driven selection local: re-rendering the dialog rewrites every
+// controlled input in the scrolling pane each time a heading crosses the top.
+function SettingsNav({ sectionsRef, saving, focusUpdate }: {
+  sectionsRef: React.RefObject<HTMLDivElement | null>;
+  saving: boolean;
+  focusUpdate: boolean;
+}) {
+  const reduceMotion = useReducedMotion();
+  const isPresent = useIsPresent();
+  const navRef = useRef<HTMLElement>(null);
+  const indicatorRef = useRef<HTMLSpanElement>(null);
+  const activeButtonRef = useRef<HTMLButtonElement>(null);
+  const selectionPinned = useRef(false);
+  const initialSection = focusUpdate ? "update-settings-title" : "provider-settings-title";
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(initialSection);
+
+  useEffect(() => {
+    if (!isPresent) return;
+    selectionPinned.current = false;
+    setActiveSection(initialSection);
+  }, [isPresent, initialSection]);
+
+  useEffect(() => {
+    const scroller = sectionsRef.current;
+    if (!scroller) return;
+    let rafId = 0;
+    const syncActiveSection = () => {
+      rafId = 0;
+      if (selectionPinned.current) return;
+      const sections = scroller.querySelectorAll<HTMLElement>(":scope > section[aria-labelledby]");
+      if (!sections.length) return;
+      let current = sections[0];
+      if (scroller.scrollHeight > scroller.clientHeight + 8 &&
+          scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 16) {
+        current = sections[sections.length - 1];
+      } else {
+        const cutoff = scroller.getBoundingClientRect().top + 64;
+        for (const section of sections) {
+          if (section.getBoundingClientRect().top > cutoff) break;
+          current = section;
+        }
+      }
+      setActiveSection(current.getAttribute("aria-labelledby") as SettingsSectionId);
+    };
+    const onScroll = () => {
+      if (!selectionPinned.current && !rafId) rafId = requestAnimationFrame(syncActiveSection);
+    };
+    const releaseSelection = () => { selectionPinned.current = false; };
+    const interactions = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    for (const event of interactions) scroller.addEventListener(event, releaseSelection, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      for (const event of interactions) scroller.removeEventListener(event, releaseSelection);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [sectionsRef]);
+
+  const positionIndicator = useCallback((immediate: boolean) => {
+    const pill = indicatorRef.current;
+    const button = activeButtonRef.current;
+    if (!pill || !button) return;
+    pill.classList.toggle("is-animated", !immediate && !reduceMotion && !!pill.style.transform);
+    pill.style.width = `${button.offsetWidth}px`;
+    pill.style.height = `${button.offsetHeight}px`;
+    pill.style.transform = `translate3d(${button.offsetLeft}px, ${button.offsetTop}px, 0)`;
+    pill.style.opacity = "1";
+  }, [reduceMotion]);
+
+  useLayoutEffect(() => {
+    positionIndicator(false);
+  }, [activeSection, positionIndicator]);
+
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => positionIndicator(true));
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, [positionIndicator]);
+
+  const jumpToSection = (sectionId: SettingsSectionId, button: HTMLButtonElement) => {
+    const scroller = sectionsRef.current;
+    if (!scroller) return;
+    const target = scroller.querySelector<HTMLElement>(`:scope > section[aria-labelledby="${sectionId}"]`);
+    if (!target) return;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const nextTop = Math.min(maxScroll, Math.max(0, scroller.scrollTop + (targetRect.top - scrollerRect.top) - 18));
+    // Short sections can share the bottom scroll position. Keep the explicit
+    // choice until the user takes over the content pane.
+    selectionPinned.current = true;
+    setActiveSection(sectionId);
+    scroller.scrollTo({ top: nextTop, behavior: reduceMotion ? "instant" : "smooth" });
+    const nav = navRef.current;
+    if (nav && (nav.scrollWidth > nav.clientWidth || nav.scrollHeight > nav.clientHeight)) {
+      button.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  };
+
+  const navItems: Array<{
+    id: SettingsSectionId;
+    label: string;
+    icon: React.ReactNode;
+    group: "workspace" | "system";
+  }> = [
+    { id: "provider-settings-title", label: "Provider", icon: <KeyRound size={14} aria-hidden="true" />, group: "workspace" },
+    { id: "role-model-settings-title", label: t("模型"), icon: <Terminal size={14} aria-hidden="true" />, group: "workspace" },
+    { id: "extension-settings-title", label: t("扩展"), icon: <Puzzle size={14} aria-hidden="true" />, group: "workspace" },
+    { id: "harness-settings-title", label: "Harness", icon: <SlidersHorizontal size={14} aria-hidden="true" />, group: "workspace" },
+    { id: "execution-planning-settings-title", label: "Compile", icon: <GitBranch size={14} aria-hidden="true" />, group: "workspace" },
+    { id: "ui-settings-title", label: "UI", icon: <Wallpaper size={14} aria-hidden="true" />, group: "system" },
+    { id: "autostart-settings-title", label: t("桌面"), icon: <Power size={14} aria-hidden="true" />, group: "system" },
+    { id: "integrations-settings-title", label: t("集成"), icon: <Plug size={14} aria-hidden="true" />, group: "system" },
+    { id: "update-settings-title", label: t("更新"), icon: <ArrowUpCircle size={14} aria-hidden="true" />, group: "system" },
+    { id: "storage-settings-title", label: t("存储"), icon: <HardDrive size={14} aria-hidden="true" />, group: "system" },
+  ];
+
+  return (
+    <nav className="settings-nav" ref={navRef} aria-label={t("设置导航")}>
+      <span ref={indicatorRef} className="settings-nav-active-pill" aria-hidden="true" />
+      {navItems.map((item, index) => {
+        const isFirstSystem = item.group === "system" && navItems[index - 1]?.group === "workspace";
+        const active = activeSection === item.id;
+        return (
+          <React.Fragment key={item.id}>
+            {isFirstSystem && <div className="settings-nav-divider" aria-hidden="true" />}
+            <button
+              ref={active ? activeButtonRef : undefined}
+              type="button"
+              className={`settings-nav-item${active ? " is-active" : ""}`}
+              aria-current={active ? "location" : undefined}
+              disabled={saving}
+              onClick={event => jumpToSection(item.id, event.currentTarget)}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          </React.Fragment>
+        );
+      })}
+    </nav>
+  );
+}
+
 export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   isOpen,
   onClose,
@@ -280,131 +426,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   const [pendingLanguage, setPendingLanguage] = useState<LanguagePreference | null>(null);
   const [languageError, setLanguageError] = useState("");
   const sectionsRef = useRef<HTMLDivElement>(null);
-  const navRef = useRef<HTMLElement>(null);
-  const navIndicatorRef = useRef<HTMLSpanElement>(null);
-  const navIndicatorReadyRef = useRef(false);
-  const navButtonsRef = useRef<Partial<Record<SettingsSectionId, HTMLButtonElement | null>>>({});
-  const navSelectionPinnedRef = useRef(false);
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>(
-    () => (focusUpdate ? "update-settings-title" : "provider-settings-title"),
-  );
   const languageLabels: Record<LanguagePreference, string> = {
     auto: t("跟随系统"),
     "zh-CN": t("中文"),
     en: t("英文"),
   };
-
-  useEffect(() => {
-    if (focusUpdate) setActiveSection("update-settings-title");
-  }, [focusUpdate]);
-
-  const releaseNavSelection = useCallback(() => {
-    navSelectionPinnedRef.current = false;
-  }, []);
-
-  const syncActiveSectionFromScroll = useCallback(() => {
-    const scroller = sectionsRef.current;
-    if (!scroller || navSelectionPinnedRef.current) return;
-    const sections = Array.from(
-      scroller.querySelectorAll<HTMLElement>(":scope > section[aria-labelledby]"),
-    );
-    if (sections.length === 0) return;
-    if (
-      scroller.scrollHeight > scroller.clientHeight + 8 &&
-      scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 16
-    ) {
-      const lastId = sections[sections.length - 1].getAttribute("aria-labelledby") as SettingsSectionId | null;
-      if (lastId) setActiveSection((prev) => (prev === lastId ? prev : lastId));
-      return;
-    }
-    const scrollerTop = scroller.getBoundingClientRect().top;
-    let current = sections[0].getAttribute("aria-labelledby") as SettingsSectionId;
-    for (const section of sections) {
-      const offset = section.getBoundingClientRect().top - scrollerTop;
-      if (offset <= 64) {
-        const id = section.getAttribute("aria-labelledby") as SettingsSectionId | null;
-        if (id) current = id;
-      } else {
-        break;
-      }
-    }
-    setActiveSection((prev) => (prev === current ? prev : current));
-  }, []);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const scroller = sectionsRef.current;
-    if (!scroller) return;
-    let rafId = 0;
-    const onScroll = () => {
-      if (navSelectionPinnedRef.current || rafId) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = 0;
-        syncActiveSectionFromScroll();
-      });
-    };
-    const interactions = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
-    scroller.addEventListener("scroll", onScroll, { passive: true });
-    for (const event of interactions) scroller.addEventListener(event, releaseNavSelection, { passive: true });
-    return () => {
-      scroller.removeEventListener("scroll", onScroll);
-      for (const event of interactions) scroller.removeEventListener(event, releaseNavSelection);
-      if (rafId) cancelAnimationFrame(rafId);
-      releaseNavSelection();
-    };
-  }, [isOpen, releaseNavSelection, syncActiveSectionFromScroll]);
-
-  const positionNavIndicator = useCallback((sectionId: SettingsSectionId, immediate: boolean) => {
-    const pill = navIndicatorRef.current;
-    const button = navButtonsRef.current[sectionId];
-    if (!pill || !button) return;
-    const animate = !immediate && !reduceMotion && navIndicatorReadyRef.current;
-    pill.classList.toggle("is-animated", animate);
-    pill.style.width = `${button.offsetWidth}px`;
-    pill.style.height = `${button.offsetHeight}px`;
-    pill.style.transform = `translate3d(${button.offsetLeft}px, ${button.offsetTop}px, 0)`;
-    pill.style.opacity = "1";
-    if (!navIndicatorReadyRef.current) {
-      // Flush initial position before enabling transitions on later switches.
-      void pill.offsetWidth;
-      navIndicatorReadyRef.current = true;
-    }
-  }, [reduceMotion]);
-
-  useLayoutEffect(() => {
-    if (!isOpen) {
-      navIndicatorReadyRef.current = false;
-      return;
-    }
-    positionNavIndicator(activeSection, !navIndicatorReadyRef.current);
-  }, [isOpen, activeSection, positionNavIndicator]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const nav = navRef.current;
-    if (!nav || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      positionNavIndicator(activeSection, true);
-    });
-    observer.observe(nav);
-    return () => observer.disconnect();
-  }, [isOpen, activeSection, positionNavIndicator]);
-
-  const jumpToSection = useCallback((sectionId: SettingsSectionId) => {
-    setActiveSection(sectionId);
-    const scroller = sectionsRef.current;
-    if (!scroller) return;
-    const target = scroller.querySelector<HTMLElement>(`:scope > section[aria-labelledby="${sectionId}"]`);
-    if (!target) return;
-    const scrollerRect = scroller.getBoundingClientRect();
-    const targetRect = target.getBoundingClientRect();
-    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-    const nextTop = Math.min(maxScroll, Math.max(0, scroller.scrollTop + (targetRect.top - scrollerRect.top) - 18));
-    // Short sections can share the bottom scroll position. Keep the explicit
-    // choice until the user takes over the content pane.
-    navSelectionPinnedRef.current = true;
-    scroller.scrollTo({ top: nextTop, behavior: reduceMotion ? "instant" : "smooth" });
-  }, [reduceMotion]);
 
   const dialogRef = useDialogFocus<HTMLElement>({
     open: isOpen,
@@ -465,11 +491,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       setSaveError("");
       setLanguageError("");
       setPendingLanguage(null);
-      navIndicatorReadyRef.current = false;
-      releaseNavSelection();
-      setActiveSection(focusUpdate ? "update-settings-title" : "provider-settings-title");
     }
-  }, [isPresent, config, focusUpdate, releaseNavSelection]);
+  }, [isPresent, config]);
 
   const defaultCodeDisplayName = (language: CustomCodeLanguage) => {
     if (language === "glsl") return "shader.glsl";
@@ -610,24 +633,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
 
   if (!isOpen) return null;
 
-  const navItems: Array<{
-    id: SettingsSectionId;
-    label: string;
-    icon: React.ReactNode;
-    group: "workspace" | "system";
-  }> = [
-    { id: "provider-settings-title", label: "Provider", icon: <KeyRound size={14} aria-hidden="true" />, group: "workspace" },
-    { id: "role-model-settings-title", label: t("模型"), icon: <Terminal size={14} aria-hidden="true" />, group: "workspace" },
-    { id: "extension-settings-title", label: t("扩展"), icon: <Puzzle size={14} aria-hidden="true" />, group: "workspace" },
-    { id: "harness-settings-title", label: "Harness", icon: <SlidersHorizontal size={14} aria-hidden="true" />, group: "workspace" },
-    { id: "execution-planning-settings-title", label: "Compile", icon: <GitBranch size={14} aria-hidden="true" />, group: "workspace" },
-    { id: "ui-settings-title", label: "UI", icon: <Wallpaper size={14} aria-hidden="true" />, group: "system" },
-    { id: "autostart-settings-title", label: t("桌面"), icon: <Power size={14} aria-hidden="true" />, group: "system" },
-    { id: "integrations-settings-title", label: t("集成"), icon: <Plug size={14} aria-hidden="true" />, group: "system" },
-    { id: "update-settings-title", label: t("更新"), icon: <ArrowUpCircle size={14} aria-hidden="true" />, group: "system" },
-    { id: "storage-settings-title", label: t("存储"), icon: <HardDrive size={14} aria-hidden="true" />, group: "system" },
-  ];
-
   const dialogMotion = largeDialogMotion(reduceMotion);
   const veilMotion = dialogVeilMotion(reduceMotion);
 
@@ -675,35 +680,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
 
         <div className="settings-modal-content">
           <div className="settings-body">
-            <nav className="settings-nav" ref={navRef} aria-label={t("设置导航")}>
-              <span ref={navIndicatorRef} className="settings-nav-active-pill" aria-hidden="true" />
-              {navItems.map((item, index) => {
-                const isFirstSystem = item.group === "system" && navItems[index - 1]?.group === "workspace";
-                return (
-                  <React.Fragment key={item.id}>
-                    {isFirstSystem && <div className="settings-nav-divider" aria-hidden="true" />}
-                    <button
-                      ref={(node) => { navButtonsRef.current[item.id] = node; }}
-                      type="button"
-                      className={`settings-nav-item${activeSection === item.id ? " is-active" : ""}`}
-                      aria-current={activeSection === item.id ? "location" : undefined}
-                      disabled={saving}
-                      onClick={(event) => {
-                        jumpToSection(item.id);
-                        const nav = navRef.current;
-                        const btn = event.currentTarget;
-                        if (nav && (nav.scrollWidth > nav.clientWidth || nav.scrollHeight > nav.clientHeight)) {
-                          btn.scrollIntoView({ block: "nearest", inline: "nearest" });
-                        }
-                      }}
-                    >
-                      {item.icon}
-                      <span>{item.label}</span>
-                    </button>
-                  </React.Fragment>
-                );
-              })}
-            </nav>
+            <SettingsNav sectionsRef={sectionsRef} saving={saving} focusUpdate={focusUpdate} />
 
             <div className="settings-sections" ref={sectionsRef}>
             <section className="settings-card" aria-labelledby="provider-settings-title">
@@ -1528,7 +1505,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
 
             <UpdateSettings disabled={saving} focusUpdate={focusUpdate} />
 
-            <StorageSettings key={dataPath} dataPath={dataPath} />
+            <StorageSettings key={dataPath} dataPath={dataPath} scrollRoot={sectionsRef} />
             </div>
           </div>
 

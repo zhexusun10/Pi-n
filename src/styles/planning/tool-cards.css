@@ -10,7 +10,6 @@
   border-radius: var(--radius-compact);
   border: var(--border-width) solid var(--border-default);
   background: var(--bg-canvas);
-  box-shadow: var(--card-shadow);
   overflow: hidden;
   /* Vertical rhythm belongs to the transcript list's own gap. A vertical
      margin here added to that gap, so two adjacent cards sat 16px apart while
@@ -32,7 +31,7 @@
 .thinking-card.streaming,
 .tool-call-card.running {
   border-color: rgb(var(--active-card-rgb) / 0.42);
-  box-shadow: 0 0 14px rgb(var(--shadow-rgb) / 0.09), inset 0 1px 0 rgb(var(--active-card-rgb) / 0.11);
+  box-shadow: 0 0 8px rgb(var(--shadow-rgb) / 0.06);
 }
 
 .tool-call-card.error {

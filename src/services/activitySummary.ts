@@ -14,6 +14,7 @@ export type ActivitySummaryIcon =
   | "terminal"
   | "web"
   | "graph"
+  | "codemode"
   | "tool"
   | "compaction"
   | "error"
@@ -111,8 +112,8 @@ export function summarizeActivityGroup(
 
   // Grouping is visual only. Keep file, search and command counts in the
   // collapsed activity line, even when the script owns their cards.
+  let scriptCount = 0;
   let scriptCalls = 0;
-  let scriptIssues = 0;
   const nestedCalls: TranscriptItem[] = [];
   for (let index = 0; index < items.length + nestedCalls.length; index++) {
     const nested = index >= items.length;
@@ -124,10 +125,9 @@ export function summarizeActivityGroup(
       singleTool = totalTools === 1 ? item : null;
       const toolName = (item.toolName || "tool").trim().toLowerCase();
       const fileTool = fileToolKind(toolName);
-      if (toolName === "codemode" && (item.codeModeChildren || item.codeModeCalls?.total)) {
-        const { total, failed } = codeModeActivity(item);
-        scriptCalls += total;
-        scriptIssues += failed;
+      if (toolName === "codemode") {
+        scriptCount += 1;
+        scriptCalls += codeModeActivity(item).total;
         if (!nested && item.codeModeChildren) {
           for (const child of item.codeModeChildren) nestedCalls.push(child);
         }
@@ -280,10 +280,13 @@ export function summarizeActivityGroup(
 
   const segments: Array<{ icon: ActivitySummaryIcon; count: number; label: string }> = [];
 
-  if (scriptCalls) {
-    const count = scriptCalls === 1 ? tr("1 次子调用") : tr("{0} 次子调用", scriptCalls);
-    const issues = scriptIssues ? " · " + tr("{0} 次失败或取消", scriptIssues) : "";
-    segments.push({ icon: "tool", count: scriptCalls, label: `Code Mode · ${count}${issues}` });
+  if (scriptCount) {
+    const calls = scriptCalls === 1 ? tr("1 次子调用") : tr("{0} 次子调用", scriptCalls);
+    segments.push({
+      icon: "codemode",
+      count: scriptCalls || scriptCount,
+      label: scriptCalls ? `Code Mode · ${calls}` : "Code Mode",
+    });
   }
   if (listCount > 0) {
     segments.push({ icon: "folder", count: listCount, label: tr("列出文件") });

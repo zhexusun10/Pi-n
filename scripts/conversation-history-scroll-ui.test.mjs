@@ -771,6 +771,71 @@ async function openScrollbackHistory(context, page, cardsCollapsed, bytes) {
   return scroller;
 }
 
+for (const interrupt of [false, true]) {
+  test(`scrolling up ${interrupt ? "during" : "after"} footer expansion keeps the same cards in view`, async () => {
+    // One group, larger than both the animation's clipped tail and the virtual
+    // window. Provider call IDs need not start with "tool" or "call_".
+    const output = assistant("Introduction\n\n".repeat(16)) + Array.from({ length: 200 }, (_, i) => {
+      const id = i % 2 ? `call_${i}` : `opaque-${i}`;
+      return line({ type: "message_end", message: { role: "assistant", content: [{ type: "thinking", thinking: `Step ${i}` }] } }) +
+        startTool(id, `echo ${i}`) + endTool(id, "ok");
+    }).join("");
+    const { context, page, errors } = await newPage(route => {
+      if (!route.request().url().endsWith("/get_execution_output")) return route.fulfill({ json: { result: {} } });
+      const body = route.request().postDataJSON();
+      const result = fixtureExecutionPage(body, [{ runId: "footer-run", executions: [{ id: "current", status: "completed", output }] }]);
+      return route.fulfill({ json: { result: { ...result, projection: body.summaryOnly ? "summary" : "cards" } } });
+    });
+    try {
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      const scroller = await openScrollbackHistory(context, page, true, Buffer.byteLength(output));
+      const result = await scroller.evaluate(async (el, interrupt) => {
+        const frame = () => new Promise(requestAnimationFrame);
+        const up = delta => {
+          el.dispatchEvent(new WheelEvent("wheel", { deltaY: -delta, bubbles: true }));
+          el.scrollTop -= delta;
+        };
+        el.querySelector('[data-testid="collapse-cards-trigger"]').click();
+        const tail = () => [...el.querySelectorAll(".tool-call-card")].at(-1);
+        let interrupted = false, lastAnimatedTop;
+        for (let i = 0; i < 90; i++) {
+          await frame();
+          if (!el.querySelector(".activity-summary-body-track")) break;
+          // The group still fills the viewport even when its last card has
+          // moved below the bottom edge before the animation hands off.
+          if (interrupt && !interrupted && el.scrollTop >= 320) {
+            up(320);
+            interrupted = true;
+          }
+          lastAnimatedTop = tail().getBoundingClientRect().top;
+        }
+        const last = el.querySelector('[data-transcript-id="call_199"]');
+        if (!last) throw new Error(`lost the last card at handoff: ${tail()?.textContent}`);
+        const handoff = last.getBoundingClientRect().top - lastAnimatedTop;
+        await frame(); await frame();
+        const start = el.scrollTop;
+        const top = el.getBoundingClientRect().top;
+        let drift = 0, corrections = 0;
+        el.addEventListener("pi-n:transcript-scroll-adjusted", () => corrections++);
+        for (let i = 0; i < 32; i++) {
+          const row = [...el.querySelectorAll("[data-transcript-id]")].find(row => row.getBoundingClientRect().bottom > top);
+          const before = row.getBoundingClientRect().top;
+          up(160);
+          await frame();
+          if (!row.isConnected) throw new Error(`lost visible card at frame ${i}`);
+          drift = Math.max(drift, Math.abs(row.getBoundingClientRect().top - before - 160));
+        }
+        return { interrupted, handoff, drift, corrections, distance: start - el.scrollTop };
+      }, interrupt);
+      assert.equal(result.interrupted, interrupt);
+      assert.ok(Math.abs(result.handoff) <= 1 && result.drift <= 1, JSON.stringify(result));
+      assert.equal(result.corrections, 0, `uniform folded cards should not interrupt native scrolling: ${JSON.stringify(result)}`);
+      assert.equal(result.distance, 32 * 160);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
+
 test("scrolling from short replies into collapsed history keeps summary labels steady under a stationary pointer", async () => {
   // Only one summary in the initial window: the virtualizer has no sample average yet.
   const output = Array.from({ length: 200 }, (_, i) => {

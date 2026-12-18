@@ -181,7 +181,6 @@
   border-radius: var(--radius-compact);
   border: var(--border-width) solid var(--border-default);
   background: var(--bg-canvas);
-  box-shadow: var(--card-shadow);
   overflow: hidden;
   /* Same row rhythm as the tool card: the list gap owns the vertical space. */
   margin: 0 2px;
@@ -464,10 +463,9 @@
   border-radius: var(--radius-compact);
   border: var(--border-width) solid var(--border-default);
   background: var(--bg-canvas);
-  box-shadow: var(--card-shadow);
   overflow: hidden;
   margin: 0 2px;
-  transition: border-color 0.25s ease, background-color 0.25s ease, box-shadow 0.25s ease;
+  transition: border-color 0.25s ease, background-color 0.25s ease;
 }
 
 .compacted-card-header {

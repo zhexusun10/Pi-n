@@ -240,7 +240,7 @@ test("Code Mode groups interleaved nested cards without mutating parsed rows or 
   assert.equal(groupCodeModeCalls(grouped).rows, grouped);
 });
 
-test("Code Mode keeps live activity, handled failures and file counts visible before expanding batches", () => {
+test("Code Mode summarizes activity and keeps handled failures on the script card", () => {
   const script: TranscriptItem = {
     id: "script", type: "tool_call", toolCallId: "s", toolName: "codemode", status: "success",
     args: { code: "// @options: {}\n// Compare releases\nreturn 1" }, codeModeCalls: { total: 15, failed: 1 },
@@ -260,7 +260,8 @@ test("Code Mode keeps live activity, handled failures and file counts visible be
   assert.equal(summary.isRunning, true);
   assert.equal(summary.hasError, false);
   assert.ok(summary.text.includes(t("{0} 次子调用", 15)));
-  assert.ok(summary.text.includes(t("{0} 次失败或取消", 1)));
+  assert.equal(summary.icon, "codemode");
+  assert.ok(!summary.text.includes(t("{0} 次失败或取消", 1)));
   assert.ok(summary.text.includes(t("浏览 {0} 个文件", 10)));
   assert.ok(summary.text.includes(t("运行 1 条命令")));
   assert.ok(!summary.text.includes(t("调用 1 个工具")));
@@ -270,6 +271,7 @@ test("Code Mode keeps live activity, handled failures and file counts visible be
   assert.match(preview, /Compare releases/);
   assert.doesNotMatch(preview, /@options/);
   assert.ok(preview.includes(t("{0} 次运行中", 1)));
+  assert.ok(preview.includes(t("{0} 次失败或取消", 1)));
   const open = card(true);
   assert.equal(toolCount(open), 11);
   assert.match(open, /24 ms/);
@@ -278,6 +280,15 @@ test("Code Mode keeps live activity, handled failures and file counts visible be
   assert.ok(open.includes(t("只看异常 ({0})", 1)));
   assert.ok(open.includes(t("显示更多调用（剩余 {0} 次）", 2)));
   assert.doesNotMatch(open, /file-11.md/);
+});
+
+test("Code Mode uses its own summary icon even before any nested calls", () => {
+  for (const status of ["running", "success", "error"] as const) {
+    const summary = summarizeActivityGroup([{ id: "script", type: "tool_call", toolName: "codemode", status }]);
+    assert.equal(summary.icon, "codemode");
+    assert.equal(summary.text, "Code Mode");
+    assert.equal(summary.hasError, false);
+  }
 });
 
 test("Code Mode leaves ambiguous and orphan cards visible and remaps revision boundaries including EOF", () => {

@@ -87,7 +87,7 @@ export function ExtensionSettings({ disabled = false }: { disabled?: boolean }) 
     if (!saving && extension.id === WEB_SEARCH_ID && enabled && catalog?.searchSettings) {
       statusNote = t('首选服务商 · {0}', preferredProviderLabel(catalog.searchSettings));
     } else if (extension.id === 'npm:pi-simple-timeout' && enabled) {
-      statusNote = t('Code Mode 下 Bash 不单独转后台，追加指令也不例外。Direct 和 Planner 无需插件即可用 /bg 查看后台脚本、用 /bg stop 停止。/bg on 和 /bg off 不可用。');
+      statusNote = t('在 Direct 和 Planner 中追加指令时，运行中的 Code Mode 脚本会整体转到后台，Bash 不单独转后台。无需插件即可用 /bg 查看脚本、用 /bg stop 停止。/bg on 和 /bg off 不可用。');
     } else if (extension.id === FAST_ID) {
       if (enabled) statusNote = t('挂载范围 · {0}', extension.fastScope === 'global' ? t('全局') : t('会话级'));
       else if (!saving && extension.fastScope === 'global') statusNote = t('添加后默认开启 Fast');

@@ -325,6 +325,13 @@
   overflow: hidden;
 }
 
+/* Keep the moving nav highlight and the scrolling form in separate stacking
+   contexts so WebKit can composite them independently. */
+.settings-nav,
+.settings-sections {
+  isolation: isolate;
+}
+
 .settings-nav {
   position: relative;
   width: 186px;

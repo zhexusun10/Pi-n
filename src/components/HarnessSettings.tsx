@@ -23,9 +23,12 @@ function ProjectMcpServers({ repository, preference }: { repository: string; pre
       reason => { if (!controller.signal.aborted) setError(String(reason)); },
     ).finally(() => { if (!controller.signal.aborted) setRefreshing(false); });
     return () => controller.abort();
-  }, [repository, preference, revision]);
+  }, [repository, revision]);
   const scopes = { global: t("全局 Pi"), dedicated: t("Pi-n 专用"), project: t("当前项目") };
-  const modes = { codemode: "Code Mode", deferred: t("工具搜索"), direct: t("直接调用"), hidden: t("已隐藏") };
+  const modes = {
+    codemode: preference === "off" ? t("工具搜索") : "Code Mode",
+    deferred: t("工具搜索"), direct: t("直接调用"), hidden: t("已隐藏"),
+  };
   return <div className="project-mcp-settings">
     <div className="settings-card-title">
       <h5>{t("当前项目的 MCP 服务")}</h5>
@@ -73,10 +76,10 @@ export function HarnessSettings({ disabled, repository }: { disabled: boolean; r
   const saving = !!change && !change.error;
   const mode = (saving && requested) || value || "auto";
   const descriptions: Record<CodeMode, string> = {
-    off: t("关闭脚本调用。默认通过工具搜索发现 MCP 工具。"),
-    auto: t("按 Pi 和 mcp.json 的配置启用。默认有一个启用的 MCP 服务即可触发。"),
-    on: t("允许模型直接调用工具，也可以用 JavaScript 组合调用，无需 MCP 服务。"),
-    only: t("模型通过 JavaScript 脚本调用工具，隐藏可在脚本中调用的直接工具。"),
+    off: t("禁用脚本调用，默认通过搜索查找 MCP 工具。"),
+    auto: t("默认在启用至少一个 MCP 服务时开启。"),
+    on: t("可直接调用工具，也可用 JavaScript 组合调用。"),
+    only: t("支持脚本调用的工具只能通过 JavaScript 调用。"),
   };
   const update = (codeMode: CodeMode) => {
     void piExtensions.setEnabled(MCP_AUTO_CODEMODE_ID, codeMode !== "off", { codeMode }).catch(() => {});
@@ -90,10 +93,6 @@ export function HarnessSettings({ disabled, repository }: { disabled: boolean; r
       <div className="settings-toggle-row settings-select-row">
         <span><strong>Code Mode</strong>
           <small>{descriptions[mode]}</small>
-          {mode !== "off" && <>
-            <small>{t("启用 pi-simple-timeout 后，用 /timeout 调整 Bash 会话默认超时（初始 120 秒）。单条命令的 timeout 优先。关闭插件则无默认超时。")}</small>
-            <small>{t("Code Mode 下 Bash 不单独转后台，追加指令也不例外。Direct 和 Planner 无需插件即可用 /bg 查看后台脚本、用 /bg stop 停止。/bg on 和 /bg off 不可用。")}</small>
-          </>}
         </span>
         <SettingsSelect<CodeMode> label="Code Mode" value={mode} disabled={disabled || saving || !value}
           options={[
@@ -113,6 +112,6 @@ export function HarnessSettings({ disabled, repository }: { disabled: boolean; r
       <button type="button" className="secondary" disabled={disabled}
         onClick={() => void piExtensions.catalog(true).catch(error => setLoadError(String(error)))}>{t("重试")}</button>
     </p>}
-    {value && <ProjectMcpServers key={JSON.stringify([repository, value])} repository={repository} preference={value} />}
+    {value && <ProjectMcpServers key={repository} repository={repository} preference={value} />}
   </section>;
 }
