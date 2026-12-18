@@ -815,7 +815,6 @@ export const en: Record<string, string> = {
   "执行反馈": "Feedback",
   " 节点完成": " nodes completed",
   "确定性运行时正在推进": "The deterministic runtime is advancing execution",
-  "正在等待后台任务，可用 /bg 查看": "Waiting for background jobs. Use /bg to list them.",
   "正在保存节点结果": "Saving node result",
   "正在保存节点快照": "Saving node snapshot",
   "正在保存节点运行环境": "Saving node environment",

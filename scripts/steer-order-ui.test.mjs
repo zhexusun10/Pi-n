@@ -509,6 +509,39 @@ for (const mode of ["serial", "graph"]) {
     } finally { await context.close(); }
   });
 
+  test(`${mode}: Working stays in place as a steer is acknowledged and moves into the transcript`, { timeout: 30_000 }, async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    await context.route("**/api/*", route => route.fulfill({ json: { result: {} } }));
+    const page = await fixturePage(context);
+    try {
+      await page.goto(`${origin}/__steer?mode=${mode}`);
+      await page.getByText("OUTPUT BEFORE STEER", { exact: true }).waitFor();
+      const input = page.locator(".pane-bottom-chat textarea").first();
+      await input.fill("STEER NOW");
+      await input.press("Enter");
+      await page.locator(".queued-steer-message .chat-message-queue-status").waitFor();
+      const id = await page.evaluate(() => window.steerAudit.events[0].request_id);
+      const top = () => page.locator(".working-indicator-inner").evaluate(el => el.getBoundingClientRect().top);
+      const queued = await top();
+      await page.evaluate(id => window.steerAudit.receive(id, "accepted"), id);
+      await page.locator(".planner-steer-state").waitFor();
+      assert.equal(await top(), queued, "the acceptance label shares the queue toolbar");
+      await page.evaluate(id => window.steerAudit.receive(id, "consumed"), id);
+      await page.locator(".planner-steer-state").waitFor({ state: "detached" });
+      assert.equal(await top(), queued, "consumed before the transcript catches up");
+      await input.fill("SECOND STEER");
+      await input.press("Enter");
+      await page.locator(".queued-steer-message", { hasText: "SECOND STEER" }).waitFor();
+      const bothQueued = await top();
+      await page.evaluate(id => window.steerAudit.appendUser("STEER NOW", id), id);
+      await page.locator(".planner-user-turn", { hasText: "STEER NOW" }).waitFor();
+      assert.equal(await top(), bothQueued, "one steer inline, one pending");
+      await page.evaluate(() => window.steerAudit.appendUser("SECOND STEER", window.steerAudit.events.at(-1).request_id));
+      await page.locator(".planner-user-turn", { hasText: "SECOND STEER" }).waitFor();
+      assert.equal(await top(), bothQueued, "both steers inline");
+    } finally { await context.close(); }
+  });
+
   test(`${mode}: two identical queued steers hand off one at a time`, { timeout: 30_000 }, async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
     await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));

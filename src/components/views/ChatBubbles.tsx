@@ -146,6 +146,7 @@ export function EditableUserBubble({
   onDraftChange,
   onEdit,
   queued,
+  deliveryLabel,
   onQueueAction,
   onCancel,
   onSend,
@@ -163,6 +164,7 @@ export function EditableUserBubble({
   onDraftChange: (value: string) => void;
   onEdit?: () => void;
   queued?: boolean;
+  deliveryLabel?: string;
   onQueueAction?: (action: QueuedMessageAction) => Promise<void>;
   onCancel: () => void;
   onSend: (value: string, images?: ImageAttachment[]) => boolean | void | Promise<boolean | void>;
@@ -712,6 +714,9 @@ export function EditableUserBubble({
                 <Icon size={14} />
               </button>;
             })}
+            {deliveryLabel && <span className="chat-message-queue-status planner-steer-state" role="status" title={deliveryLabel}>
+              {deliveryLabel}
+            </span>}
             {queued && (
               <span className="chat-message-queue-status" role="status" title={t("等待当前步骤结束")}>
                 <Clock size={12} aria-hidden="true" />

@@ -31,7 +31,7 @@ import type { SteersForExecution } from "../../../features/workbench/selectors/t
 import { WorkspaceDetailsPanel } from "./WorkspaceDetailsPanel";
 import { PlannerSessionDetails } from "./PlannerSessionDetails";
 import { ExecutionOverview } from "./ExecutionOverview";
-import { backgroundBashStatusText, nodeCompletionStatusText, plannerSteerLabel } from "./workbenchLabels";
+import { isWaitingForBackgroundJobs, nodeCompletionStatusText, plannerSteerLabel } from "./workbenchLabels";
 
 export interface MainConversationViewProps {
   state: Snapshot;
@@ -428,12 +428,12 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
               onToggle={toggleDetailsPanel}
               label={t("会话信息")}
               showWorking={isMainViewWorking}
+              waitingForBackgroundJobs={isWaitingForBackgroundJobs(activity, serialExecution)}
               turnDurationMs={serialExecution?.id === inherited?.execution_id ? undefined : executionTurnDurationMs(serialExecution)}
               workingInPlace={Boolean(latestFollowUp)}
               holdWorkingForReply={holdWorkingForReply}
               compacting={isMainViewWorking && !!serialExecution?.id && !!compactingAttempts[serialExecution.id]}
-              workingLabel={backgroundBashStatusText(activity, serialExecution)
-                ?? nodeCompletionStatusText(activity, serialNode?.id) ?? publicationWorkingLabel}
+              workingLabel={nodeCompletionStatusText(activity, serialNode?.id) ?? publicationWorkingLabel}
               summaryAction={footerSummaryActions}
               scrollContainerRef={chatScrollRef}
               onBeforeToggle={handleWorkspaceDetailsBeforeToggle}
@@ -563,16 +563,18 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                 {pendingPlannerSteers.map(row => {
                   markUserTurnPresented(`msg-${row.id}`);
                   const label = plannerSteerLabel(row);
+                  const notice = row.status === "failed" || row.status === "unknown" || row.status === "handled";
                   return (
                     <div className={`planner-steer-entry ${row.status}`} key={row.id}>
                       <div className="chat-message-row user planner-steer-message">
                         <EditableUserBubble text={row.message.text.trim()} timestamp={row.message.timestamp}
                           images={row.message.images} files={row.message.files} queued={row.status === "queued"}
+                          deliveryLabel={notice ? undefined : label}
                           onQueueAction={row.status === "queued" && onPlannerQueueAction
                             ? action => onPlannerQueueAction(row.id, action) : undefined}
                           editing={false} draft="" onDraftChange={() => {}} onCancel={() => {}} onSend={() => false} />
                       </div>
-                      {label && <div className="planner-steer-state">{label}</div>}
+                      {notice && <div className="planner-steer-state">{label}</div>}
                     </div>
                   );
                 })}
@@ -587,10 +589,11 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
             onToggle={toggleDetailsPanel}
             label={t("规划会话信息")}
             showWorking={isMainViewWorking}
+            waitingForBackgroundJobs={isWaitingForBackgroundJobs(activity, "planner")}
             turnDurationMs={plannerActivityRunning ? undefined : plannerTurnDurationMs(failedPlanning ?? state.planning ?? plannerTurnHistory.at(-1))}
             workingInPlace={plannerStream.isContinuation && plannerStream.runId === state.runId}
             compacting={isMainViewCompacting}
-            workingLabel={backgroundBashStatusText(activity, 'planner') ?? publicationWorkingLabel}
+            workingLabel={publicationWorkingLabel}
             summaryAction={footerSummaryActions}
             scrollContainerRef={chatScrollRef}
             onBeforeToggle={handleWorkspaceDetailsBeforeToggle}

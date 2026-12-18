@@ -9,6 +9,7 @@ import { formatTimeTookDuration } from "../../ExecutionTimeTook";
 
 const WORKING_INDICATOR_HEIGHT = 24;
 const WORKING_INDICATOR_DURATION_MS = 200;
+const BACKGROUND_WAIT_LABEL = "Waiting background task…";
 
 function easeOutCubic(t: number): number {
   const inv = 1 - t;
@@ -43,42 +44,70 @@ function clearWorkingIndicatorStyles(element: HTMLDivElement, inner: HTMLDivElem
   }
 }
 
-/** Keep Work on the same baseline while the old suffix fades and the new
- * words appear in reading order. A custom phase has no shared prefix. */
+function WorkingDots({ fade }: { fade?: { duration: number } }) {
+  return <motion.span className="working-indicator-dots"
+    variants={fade && { leave: { opacity: 0, transition: fade } }}>
+    <span className="working-indicator-dot">.</span>
+    <span className="working-indicator-dot">.</span>
+    <span className="working-indicator-dot">.</span>
+  </motion.span>;
+}
+
+function RevealedWords({ text, reduceMotion, dots }: { text: string; reduceMotion: boolean; dots?: boolean }) {
+  const words = text.split(" ");
+  return <span className="worked-indicator-words">
+    {words.map((word, index) => (
+      <motion.span key={index} initial={{ opacity: 0 }} animate={{ opacity: 1 }}
+        transition={{ duration: reduceMotion ? 0 : 0.18, delay: reduceMotion ? 0 : index * 0.05, ease: "easeOut" }}>
+        {index ? ` ${word}` : word}
+        {dots && index === words.length - 1 && <WorkingDots />}
+      </motion.span>
+    ))}
+  </span>;
+}
+
+/** Keep W fixed across Working ↔ Waiting, and Work fixed across Working → Worked. */
 function WorkingLabel({ text, completed, reduceMotion }: {
   text: string; completed: boolean; reduceMotion: boolean;
 }) {
   const base = text.replace(/(?:…|\.\.\.)$/, "");
-  const lastBase = useRef(base);
-  useLayoutEffect(() => { if (!completed) lastBase.current = base; }, [completed, base]);
-  const prefix = (completed ? lastBase.current : base) === "Working" ? "Work" : "";
-  const suffix = base.slice(prefix.length);
+  const waiting = text === BACKGROUND_WAIT_LABEL;
+  const startsWithW = waiting || base === "Working";
+  const lastSharedW = useRef(startsWithW);
+  useLayoutEffect(() => { if (!completed) lastSharedW.current = startsWithW; }, [completed, startsWithW]);
+  const sharedW = completed ? lastSharedW.current : startsWithW;
+  const suffix = sharedW ? base.slice("Work".length) : base;
+  const fade = { duration: reduceMotion ? 0 : 0.14 };
+  // Fade the dots first, then “ork” and “ing” together one word beat later.
+  const wordVariants = { leave: { opacity: 0, transition: { ...fade, delay: reduceMotion ? 0 : 0.05 } } };
   return <span className="working-indicator-label">
-    {prefix && <span className="working-indicator-prefix">{prefix}</span>}
-    <span className="working-indicator-tail">
-      <AnimatePresence initial={false}>
-        {completed ? (
-          <motion.span key="elapsed" className="worked-indicator-words">
-            {suffix.split(" ").map((word, index) => (
-              <motion.span key={index} initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-                transition={{ duration: reduceMotion ? 0 : 0.18, delay: reduceMotion ? 0 : index * 0.05, ease: "easeOut" }}>
-                {index ? ` ${word}` : word}
-              </motion.span>
-            ))}
-          </motion.span>
-        ) : (
-          <motion.span key="active" className="working-indicator-active" exit={{ opacity: 0 }}
-            transition={{ duration: reduceMotion ? 0 : 0.14 }}>
-            {suffix}
-            {text !== base && <span className="working-indicator-dots">
-              <span className="working-indicator-dot">.</span>
-              <span className="working-indicator-dot">.</span>
-              <span className="working-indicator-dot">.</span>
-            </span>}
-          </motion.span>
-        )}
-      </AnimatePresence>
-    </span>
+    {sharedW && <span className="working-indicator-prefix">W</span>}
+    <AnimatePresence initial={false} mode="wait">
+      {waiting ? (
+        <motion.span key="waiting" exit={{ opacity: 0 }} transition={fade}>
+          <RevealedWords text={base.slice(1)} reduceMotion={reduceMotion} dots />
+        </motion.span>
+      ) : (
+        <motion.span key="work" className="working-indicator-active" initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }} exit="leave" transition={fade}>
+          {sharedW && <motion.span variants={wordVariants}>ork</motion.span>}
+          <span className="working-indicator-tail">
+            <AnimatePresence initial={false}>
+              {completed ? (
+                <motion.span key="elapsed">
+                  <RevealedWords text={suffix} reduceMotion={reduceMotion} />
+                </motion.span>
+              ) : (
+                <motion.span key="active" className="working-indicator-active" exit={{ opacity: 0 }} transition={fade}>
+                  <motion.span variants={wordVariants}>{suffix}</motion.span>
+                  {text !== base && <WorkingDots fade={fade} />}
+                </motion.span>
+              )}
+            </AnimatePresence>
+          </span>
+        </motion.span>
+      )}
+    </AnimatePresence>
   </span>;
 }
 
@@ -94,6 +123,7 @@ interface WorkspaceDetailsPanelProps {
   /** Keep an existing row until its replacement reply has been laid out. */
   holdWorkingForReply?: boolean;
   compacting?: boolean;
+  waitingForBackgroundJobs?: boolean;
   /** Overrides the generic Working label for a known lifecycle phase. */
   workingLabel?: string;
   /** Defaults to the node wording; Planner turns may use different workspaces. */
@@ -113,6 +143,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   workingInPlace = false,
   holdWorkingForReply = false,
   compacting,
+  waitingForBackgroundJobs,
   workingLabel,
   label,
   summaryAction,
@@ -135,7 +166,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   const workingProgressRef = useRef(visible ? 1 : 0);
   const workingTotalRef = useRef(visible ? WORKING_INDICATOR_HEIGHT : 0);
 
-  const workingText = compacting ? "Compacting…" : (workingLabel ?? "Working…");
+  const workingText = compacting ? "Compacting…" : waitingForBackgroundJobs ? BACKGROUND_WAIT_LABEL : (workingLabel ?? "Working…");
   const elapsed = !working && turnDurationMs != null
     ? `Worked for ${turnDurationMs < 1000 ? "<1s" : formatTimeTookDuration(turnDurationMs)}` : undefined;
   const lastLabelRef = useRef({ text: workingText, completed: false });

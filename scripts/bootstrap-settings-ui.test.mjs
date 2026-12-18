@@ -1202,8 +1202,9 @@ test("sidebar summaries seed live status and watchdogs without polling settled R
   } finally { await context.close(); }
 });
 
-test('sidebar pulse pauses only for a background Bash wait and returns on wake without a snapshot change', { timeout: 30_000 }, async () => {
+test('background Bash wait changes the footer and pauses the sidebar pulse until wake without a snapshot change', { timeout: 30_000 }, async () => {
   const direct = { ...fast, runId: 'direct', planType: 'serial', phase: 'running',
+    graph: { ...fast.graph, nodes: [{ id: 'task', task: 'Run command' }] }, nodes: { task: { status: 'running' } },
     executions: [{ id: 'current', node: 'task', status: 'running', output: '' }] };
   let activity = [];
   const { context, page, errors } = await app(async (route, command, body) => {
@@ -1213,20 +1214,59 @@ test('sidebar pulse pauses only for a background Bash wait and returns on wake w
       } } });
       return true;
     }
-    if (command !== 'snapshot_if_changed' || body.runId !== 'direct') return false;
+    if (body.runId !== 'direct') return false;
+    if (['history', 'snapshot', 'load_run'].includes(command)) {
+      await route.fulfill({ json: { result: direct } });
+      return true;
+    }
+    if (command !== 'snapshot_if_changed') return false;
     await route.fulfill({ json: { result: { version: 'same', snapshot: body.version ? null : direct, activity } } });
     return true;
-  }, undefined, undefined, true);
+  }, undefined, undefined, true, 'no-preference');
   try {
     const pulse = page.locator('[data-run-id="direct"] .running-pulse');
     await pulse.waitFor();
-    await page.clock.runFor(4500);
+    await page.locator('[data-run-id="direct"]').click();
+    const working = page.getByRole('status', { name: 'Working…', exact: true });
+    await working.waitFor();
+    const prefix = await working.locator('.working-indicator-prefix').elementHandle();
+    const before = await prefix.boundingBox();
+    const transition = await working.evaluateHandle(status => {
+      const observed = { staggeredExit: false, staggeredEntry: false };
+      const dots = status.querySelector('.working-indicator-dots');
+      const opacity = el => Number(getComputedStyle(el).opacity);
+      const sample = () => {
+        if (dots.isConnected) {
+          observed.staggeredExit ||= opacity(dots) < opacity(dots.previousElementSibling);
+        } else {
+          const words = status.querySelectorAll('.worked-indicator-words > span');
+          if (words.length) {
+            observed.staggeredEntry ||= opacity(words[0]) > opacity(words[1]);
+            if (opacity(words[words.length - 1]) === 1) return;
+          }
+        }
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+      return observed;
+    });
     activity = [{ kind: 'bash_wait', nodes: ['current'] }];
-    await page.clock.runFor(4500);
     await pulse.waitFor({ state: 'detached' });
+    const waiting = page.getByRole('status', { name: 'Waiting background task…', exact: true });
+    await page.waitForFunction(() => {
+      const last = document.querySelector('.working-indicator .worked-indicator-words > span:last-child');
+      return last && getComputedStyle(last).opacity === '1';
+    });
+    assert.deepEqual(await transition.jsonValue(), { staggeredExit: true, staggeredEntry: true });
+    assert.equal(await waiting.textContent(), 'Waiting background task...');
+    assert.equal(await prefix.textContent(), 'W');
+    assert.deepEqual(await prefix.boundingBox(), before);
+    assert.equal(await waiting.locator('.working-indicator-dot').count(), 3);
     activity = [];
-    await page.clock.runFor(4500);
     await pulse.waitFor();
+    await working.locator('.working-indicator-active .working-indicator-dots').waitFor();
+    assert.equal(await working.textContent(), 'Working...');
+    assert.deepEqual(await prefix.boundingBox(), before);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

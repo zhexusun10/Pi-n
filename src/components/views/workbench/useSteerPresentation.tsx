@@ -159,13 +159,14 @@ export function useSteerPresentation({ state, sourceEvents, index, allExecutions
         editing={editingMessage?.id === steer.id} draft={editPrefillText ?? ""} onDraftChange={onEditPrefillTextChange ?? (() => {})}
         onEdit={onEditMessage && !label && !readOnly && (selectedMerger || steer.delivery !== "node_messaged") && !(running && uncommitted)
           ? () => { setEditingTaskNode(""); onEditMessage(steer); } : undefined}
+        deliveryLabel={status === "accepted" ? label : undefined}
         queued={!label && status !== "consumed" && Boolean(queued || uncommitted)}
         onQueueAction={queued && onWithdrawMessages ? action => actOnQueuedMessage(queued.node, queued.id, action) : undefined}
         onCancel={() => onCancelEditMessage?.()}
         onSend={(value, images) => onEditMessageSubmit ? onEditMessageSubmit(steer, value, undefined, images) : onSendMessage(value)}
         disabled={locked} versions={steer.versions} currentVersionIndex={steer.currentVersionIndex}
         onSwitchVersion={idx => onSwitchMessageVersion?.(steer, idx)} />
-      {label && <div className="planner-steer-state">{label}</div>}
+      {label && status !== "accepted" && <div className="planner-steer-state">{label}</div>}
     </div>;
   }
   function restoreUncommittedSteerDrafts(node?: string) {

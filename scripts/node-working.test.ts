@@ -6,16 +6,16 @@ import { runHasActiveExecutions, runHasLiveWork } from "../src/lib/runPhase.ts";
 import { mergeSummaryIndicators } from "../src/services/runIndicators.ts";
 import { RunSnapshotStore } from "../src/services/runSnapshotStore.ts";
 import { emptySnapshot } from "../src/types.ts";
-import { backgroundBashStatusText } from "../src/components/views/workbench/workbenchLabels.ts";
+import { isWaitingForBackgroundJobs } from "../src/components/views/workbench/workbenchLabels.ts";
 
-test('background Bash waiting labels are scoped to the execution or Planner', () => {
+test('background waits only change the footer for the matching execution or Planner', () => {
   const activity = [{ kind: 'bash_wait', nodes: ['first', 'second'] }];
-  assert.match(backgroundBashStatusText(activity, { id: 'second' })!, /\/bg/);
-  assert.equal(backgroundBashStatusText(activity, { id: 'retry' }), undefined);
-  assert.equal(backgroundBashStatusText(activity, 'planner'), undefined);
+  assert.equal(isWaitingForBackgroundJobs(activity, { id: 'second' }), true);
+  assert.equal(isWaitingForBackgroundJobs(activity, { id: 'retry' }), false);
+  assert.equal(isWaitingForBackgroundJobs(activity, 'planner'), false);
   activity.push({ kind: 'planner_bash_wait', nodes: [] });
-  assert.match(backgroundBashStatusText(activity, 'planner')!, /\/bg/);
-  assert.equal(backgroundBashStatusText(activity, undefined), undefined);
+  assert.equal(isWaitingForBackgroundJobs(activity, 'planner'), true);
+  assert.equal(isWaitingForBackgroundJobs(activity, undefined), false);
 });
 
 test('background Bash wait does not stop polling, announce completion or hide concurrent work', () => {

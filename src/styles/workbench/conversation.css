@@ -146,7 +146,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin: var(--tool-inset) 6px 0 4px;
+  margin: 0 6px 0 4px;
   font-size: 12px;
   line-height: var(--tool-line-height);
   white-space: nowrap;
@@ -167,10 +167,13 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
   visibility: hidden;
 }
 
-.chat-bubble-tools button {
-  width: 24px;
+.chat-bubble-tools :is(button, .chat-message-queue-status) {
   height: 100%;
   padding: var(--tool-inset) 0 calc(var(--bubble-tool-height) - var(--tool-line-height) - var(--tool-inset));
+}
+
+.chat-bubble-tools button {
+  width: 24px;
   border-radius: var(--radius-compact);
   flex-shrink: 0;
 }
@@ -258,8 +261,8 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
 .planner-steer-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  margin-top: 16px;
+  gap: 10px;
+  margin-top: 28px;
 }
 
 .planner-steer-entry {
@@ -270,6 +273,16 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
 }
 
 .chat-message-row.user:is(.queued-steer-message, .planner-steer-message) { margin-bottom: 0; }
+/* Match an inline user turn: 16px below the bubble, with the remaining
+   10px of its 26px toolbar in the gap. Leave room for separate notices. */
+:is(.chat-messages-stream, .serial-turns-container) > .queued-steer-message:not(:has(> .planner-steer-state)),
+.planner-steer-entry:not(:has(> .planner-steer-state)) { margin-bottom: -10px; }
+.chat-bubble-tools:has(> .planner-steer-state) { max-width: 100%; }
+.chat-message-queue-status.planner-steer-state {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .queued-steer-message { flex-direction: column; align-items: flex-end; gap: 4px; }
 .planner-steer-state { color: var(--text-secondary); font-size: 12px; text-align: right; }
 .planner-steer-entry.failed .planner-steer-state,

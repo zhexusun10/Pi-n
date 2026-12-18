@@ -380,21 +380,27 @@
   }
 }
 
-/* Ease in just the new ranges, including the last batch after streaming ends. */
+/* In ::highlight, currentColor can start at black and compound the fade at
+   each nesting level. Read the foreground from the originating element instead. */
+.markdown-content {
+  --markdown-ink: var(--text-primary);
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .markdown-content ::highlight(pi-stream-new) { color: color-mix(in srgb, currentColor 45%, transparent); }
-  .markdown-content ::highlight(pi-stream-early) { color: color-mix(in srgb, currentColor 62%, transparent); }
-  .markdown-content ::highlight(pi-stream-mid) { color: color-mix(in srgb, currentColor 76%, transparent); }
-  .markdown-content ::highlight(pi-stream-late) { color: color-mix(in srgb, currentColor 86%, transparent); }
-  .markdown-content ::highlight(pi-stream-end) { color: color-mix(in srgb, currentColor 94%, transparent); }
-  .markdown-content ::highlight(pi-stream-soft) { color: color-mix(in srgb, currentColor 98%, transparent); }
+  .markdown-content ::highlight(pi-stream-new) { color: color-mix(in srgb, var(--markdown-ink) 45%, transparent); }
+  .markdown-content ::highlight(pi-stream-early) { color: color-mix(in srgb, var(--markdown-ink) 62%, transparent); }
+  .markdown-content ::highlight(pi-stream-mid) { color: color-mix(in srgb, var(--markdown-ink) 76%, transparent); }
+  .markdown-content ::highlight(pi-stream-late) { color: color-mix(in srgb, var(--markdown-ink) 86%, transparent); }
+  .markdown-content ::highlight(pi-stream-end) { color: color-mix(in srgb, var(--markdown-ink) 94%, transparent); }
+  .markdown-content ::highlight(pi-stream-soft) { color: color-mix(in srgb, var(--markdown-ink) 98%, transparent); }
 }
 
 /* Keep links distinct from prose even when the app accent is black. */
 .markdown-content a,
 .markdown-content .markdown-file-link,
 .markdown-content code.markdown-file-link:not(pre code) {
-  color: var(--blue-accent-color);
+  --markdown-ink: var(--blue-accent-color);
+  color: var(--markdown-ink);
   text-decoration: none;
   overflow-wrap: anywhere;
   cursor: pointer;
@@ -413,7 +419,7 @@
 }
 
 .markdown-content :is(a, .markdown-file-link):hover {
-  color: var(--blue-accent-hover);
+  --markdown-ink: var(--blue-accent-hover);
   text-decoration: underline 1px;
   text-underline-offset: 2px;
 }
@@ -563,6 +569,7 @@
 
 /* Use light thumbs against the dark code surface. */
 .markdown-content:not(.thinking-markdown) pre {
+  --markdown-ink: var(--text-on-code);
   --scrollbar-thumb: rgba(226, 232, 240, 0.75);
   --scrollbar-thumb-active: rgba(226, 232, 240, 0.9);
 }
@@ -570,7 +577,7 @@
 .markdown-content pre code {
   font-family: var(--font-mono, monospace);
   font-size: 12px;
-  color: var(--text-on-code);
+  color: var(--markdown-ink);
   line-height: 18px;
   background: transparent;
   padding: 0;
@@ -685,7 +692,8 @@
   padding-block: 2px;
   padding-inline-start: 12px;
   border-inline-start: 3px solid var(--border-hover);
-  color: color-mix(in srgb, var(--text-secondary) 70%, var(--text-primary));
+  --markdown-ink: color-mix(in srgb, var(--text-secondary) 70%, var(--text-primary));
+  color: var(--markdown-ink);
 }
 
 .markdown-content blockquote > :first-child {

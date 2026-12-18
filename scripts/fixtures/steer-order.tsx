@@ -50,6 +50,9 @@ function Fixture() {
   const drafts = useRef(new ComposerDrafts());
   const audit = ((window as any).steerAudit = { submissions: submissions.current, events });
   audit.consume = (text: string, requestId?: string) => setOutput(previous => previous + user(text, requestId) + assistant("OUTPUT AFTER STEER"));
+  audit.receive = (requestId: string, status: "accepted" | "consumed") => setEvents(previous => [...previous,
+    { type: "node_steer_status", sequence: previous.length + 1, timestamp: Date.now(), execution_id: "exec", request_id: requestId, status }]);
+  audit.appendUser = (text: string, requestId: string) => setOutput(previous => previous + user(text, requestId));
   audit.settle = () => setRunning(false);
   const state = { ...emptySnapshot, runId: "steer-run", config, phase: running ? "running" : "completed", approved: true,
     planType: graph ? "graph" : "serial", events, graph: { originalGoal: "Original task", nodes: [{ id: "task", task: "Original task" }], edges: [] },

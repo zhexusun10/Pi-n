@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Direct and Planner transition from **Working…** to **Waiting background task…** while the agent waits for a background job. The sidebar pulse stays off until the agent resumes.
 - Refreshed the macOS and Windows screenshots in the English and Chinese README galleries for the new Workbench and Settings layouts.
 - Tool, thinking and context compaction cards now use just a border at rest. Active tool and thinking cards keep a softer shadow.
 - Removed the top conversation fade in browsers and on Windows so the first message stays clear. The macOS desktop app keeps its 26px fade under the transparent titlebar.
@@ -33,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Streaming Markdown now fades in using the text’s own color, removing the brief black shadow in dark mode.
+- Fixed the **Working…** indicator jumping as steering messages are acknowledged and move into the conversation.
 - Background Code Mode calls no longer split a streaming Markdown reply, turn literal tags in code blocks into thinking cards or hide the final reply’s copy and branch actions.
 - Fixed flicker when scrolling up after clicking **Expand cards** at the bottom of a conversation. Scrolling during the animation no longer jumps from the last cards to the first.
 - Reduced flicker when scrolling through Settings. Moving the sidebar highlight no longer re-renders the form. Storage starts measuring just before it comes into view and reserves space for the usage breakdown.

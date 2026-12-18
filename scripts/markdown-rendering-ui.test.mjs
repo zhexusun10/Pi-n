@@ -92,6 +92,30 @@ test("streaming Markdown appends in place and shades only fresh text without mov
   } finally { await context.close(); }
 });
 
+test("streaming Markdown fades from each element's own foreground in dark and light mode", async () => {
+  const { context, page, errors } = await fixture("markdownCopy", undefined, "no-preference");
+  try {
+    await page.evaluate(() => window.audit.setMarkdown("正文 **加粗** [链接](https://example.org)\n\n```txt\ncode\n```", true));
+    const root = page.locator(".markdown-content.streaming");
+    await root.locator("pre code").waitFor();
+    for (const dark of [true, false]) {
+      const colors = await root.evaluate((el, dark) => {
+        document.documentElement.classList.toggle("dark", dark);
+        const probe = document.body.appendChild(document.createElement("span"));
+        const result = ["p", "strong", "a", "pre code"].map(selector => {
+          const node = el.querySelector(selector);
+          probe.style.color = `color-mix(in srgb, ${getComputedStyle(node).color} 45%, transparent)`;
+          return { selector, expected: getComputedStyle(probe).color, actual: getComputedStyle(node, "::highlight(pi-stream-new)").color };
+        });
+        probe.remove();
+        return result;
+      }, dark);
+      for (const { selector, expected, actual } of colors) assert.equal(actual, expected, `${selector}, dark=${dark}`);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("a final batch of paragraphs fades as one range without recoloring earlier text", async () => {
   const { context, page, errors } = await fixture("markdownCopy", undefined, "no-preference");
   try {

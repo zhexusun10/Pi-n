@@ -694,12 +694,16 @@ test("Planner shows generated tools immediately and moves a queued steer only wh
     await input.press("Alt+s");
     await expect.poll(() => sentQueued).toEqual([[initial.runId, undefined, requestId]]);
     emit({ type: "tool_execution_end", toolCallId: "tool-one", toolName: "bash", result: { content: [{ type: "text", text: "done" }], details: { exitCode: 0 } } });
+    await page.getByText("Running...", { exact: true }).waitFor({ state: "detached" });
+    const workingTop = () => page.locator(".working-indicator-inner").evaluate(el => el.getBoundingClientRect().top);
+    const queuedTop = await workingTop();
     const marked = `STEER WHILE TOOL RUNS\n\n<pi-n-steer-id>${requestId}</pi-n-steer-id>`;
     emit({ type: "message_start", message: { role: "user", content: [{ type: "text", text: marked }] } });
     emit({ type: "message_end", message: { role: "user", content: [{ type: "text", text: marked }] } });
     await page.locator(".planner-transcript .chat-bubble-user", { hasText: "STEER WHILE TOOL RUNS" }).waitFor();
     assert.equal(await page.locator(".chat-bubble-user", { hasText: "STEER WHILE TOOL RUNS" }).count(), 1);
     assert.equal(await page.locator(".planner-steer-list").count(), 0);
+    assert.equal(await workingTop(), queuedTop, "moving a queued Planner steer inline must not shift Working");
     assert.equal(await page.getByText(/pi-n-steer-id/).count(), 0);
     // Durable command replies still carry the previous committed graph. They
     // must not erase nodes previewed by the ongoing Planner SSE stream.

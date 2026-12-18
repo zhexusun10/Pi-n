@@ -240,6 +240,15 @@
   margin-top: 0;
 }
 
+/* A steer can move into the transcript before the next queued one. Keep
+   the same 10px list gap across that boundary (the outer gap is 12px). */
+:is(.chat-messages-stream, .serial-turns-container) > :is(
+  .queued-steer-message,
+  :has([data-transcript-at-end] > [data-transcript-id]:last-child > .planner-user-turn)
+) + :is(.chat-message-row.user.queued-steer-message, .planner-steer-list) {
+  margin-top: -2px;
+}
+
 /* Result cards stay at the very end of the conversation. During a new Planner
    turn they collapse/fade out smoothly; when the new plan settles they expand
    back with the updated summary instead of popping or jumping above the turn. */
