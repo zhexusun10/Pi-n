@@ -80,10 +80,15 @@ export const DiffLinesView = React.memo(function DiffLinesView({
   useLayoutEffect(() => {
     setStart(initialStart);
     setEnd(initialStart + INITIAL_VISIBLE_DIFF_LINES);
+  }, [path, target, initialStart]);
+  // A refreshed file can move the window. Measure the cited line only once
+  // React has committed that window, and leave manual paging undisturbed.
+  useLayoutEffect(() => {
+    if (start !== initialStart || end !== initialStart + INITIAL_VISIBLE_DIFF_LINES) return;
     if (box.current && selected.current) {
       box.current.scrollTop = selected.current.offsetTop - (box.current.clientHeight - selected.current.offsetHeight) / 2;
     }
-  }, [path, target, initialStart]);
+  }, [path, target, initialStart, start, end]);
   useLayoutEffect(() => {
     if (box.current && heightBeforePrepend.current) {
       box.current.scrollTop += box.current.scrollHeight - heightBeforePrepend.current;

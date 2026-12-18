@@ -1,6 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { addAbortListener } from 'node:events';
+import { writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { stripVTControlCharacters } from 'node:util';
+import { join } from './bash-output-path.mjs';
 import type { TimeoutTool } from './pi-compat.ts';
 
 type Execute = TimeoutTool['execute'];
@@ -9,6 +12,7 @@ type Result = Awaited<ReturnType<Execute>>;
 type Launched = (id: string, toolCallId: string, started: number, view?: (text: string) => string) => void;
 type Completed = (id: string, content: string, result: {
   text: string;
+  fullOutputPath?: string;
   truncated: boolean;
   exitCode: number | null;
   status: 'completed' | 'failed' | 'timed_out';
@@ -22,8 +26,7 @@ interface Running {
 }
 
 // Leave room within the plugin's 20 KiB notification limit for the envelope.
-function notificationTail(text: string) {
-  const clean = stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f]/g, '');
+function notificationTail(clean: string) {
   const entities: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;' };
   const escaped = clean.replace(/[&<>]/g, char => entities[char]);
   let excess = Buffer.byteLength(escaped) - 20000;
@@ -68,7 +71,9 @@ export class ForegroundBash {
   }
 
   async shutdown() {
+    const promoted = [...this.background.keys()];
     await Promise.all([...this.foreground, ...this.background.values()].map(job => job.stop()));
+    return promoted;
   }
 
   async run(execute: Execute, ...[callId, params, signal, update, ctx, view]: [...Parameters<Execute>, view?: (text: string) => string]): Promise<Result> {
@@ -109,32 +114,57 @@ export class ForegroundBash {
       this.foreground.delete(job);
       if (id) this.background.delete(id);
     };
-    const finish = (text: string, status: Parameters<Completed>[2]['status'], exitCode?: number, truncated = false) => {
+    const finish = (text: string, status: Parameters<Completed>[2]['status'], exitCode?: number,
+      truncated = false, output = text) => {
       if (!id || controller.signal.aborted) return;
       // Output stays data inside the same envelope used for explicit jobs.
       // Keep the tail (including failure status and any full-output path).
       const code = exitCode === undefined ? '' : ` exit_code="${exitCode}"`;
-      const tail = notificationTail(text);
+      let display = stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f]/g, '');
+      let tail = notificationTail(display);
+      let fullOutputPath: string | undefined;
+      if (tail.truncated && !truncated) {
+        // XML escaping alone can exceed the notification limit. The plugin
+        // has no log for this case. Persist its bounded (<= 20 KiB) original
+        // before publishing completion, without a shutdown race in between.
+        const path = join(tmpdir(), `pi-bash-${randomBytes(8).toString('hex')}.log`);
+        try {
+          writeFileSync(path, output, { flag: 'wx', mode: 0o600 });
+          fullOutputPath = path;
+          display += `\n\nFull output: ${path}`;
+        } catch {
+          display += '\n\nCould not save the full output.';
+        }
+        tail = notificationTail(display);
+      }
       this.completed(id, `<background-result id="${id}"${code}>\n${tail.escaped}\n</background-result>`, {
-        text: tail.escaped.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&'),
+        text: display, fullOutputPath,
         exitCode: exitCode ?? null, status, truncated: truncated || tail.truncated,
       });
     };
-    const done = Promise.resolve().then(() => execute(callId, params, controller.signal,
-      update && (value => { if (!id) update(value); }), ctx)).then(result => {
+    // Pi throws on timeout. Its last progress snapshot still has the raw
+    // output and the truncation flag, including a line-limited short tail.
+    let last: Result | undefined;
+    const done = Promise.resolve().then(() => execute(callId, params, controller.signal, value => {
+      last = value;
+      if (!id) update?.(value);
+    }, ctx)).then(result => {
       retire();
       if (id) {
         const value = result.structuredContent;
         const code = value && typeof value === 'object' && 'exit_code' in value ? value.exit_code : undefined;
         finish(result.content.map(block => block.type === 'text' ? block.text : '').join('\n'),
           result.isError || (typeof code === 'number' && code !== 0) ? 'failed' : 'completed',
-          typeof code === 'number' ? code : undefined, result.details?.truncation?.truncated);
+          typeof code === 'number' ? code : undefined, result.details?.truncation?.truncated,
+          value && typeof value === 'object' && 'output' in value && typeof value.output === 'string' ? value.output : undefined);
       }
       return result;
     }, error => {
       retire();
       const message = error instanceof Error ? error.message : String(error);
-      finish(`failed: ${message}`, /(?:^|\n)(?:Default timeout: )?Command timed out after [^\n]+$/.test(message) ? 'timed_out' : 'failed');
+      const block = last?.content[0];
+      finish(`failed: ${message}`, /(?:^|\n)(?:Default timeout: )?Command timed out after [^\n]+$/.test(message) ? 'timed_out' : 'failed',
+        undefined, last?.details?.truncation?.truncated, block?.type === 'text' ? block.text : undefined);
       throw error;
     });
     return Promise.race([done, receipt.promise]);

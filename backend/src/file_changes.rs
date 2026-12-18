@@ -903,10 +903,11 @@ pub(super) fn file_content_fingerprint(path: &Path) -> Option<String> {
     file_fingerprint(path, true)
 }
 
+const EDGE_SAMPLE: usize = 8 * 1024;
+
 fn file_fingerprint(path: &Path, include_mtime: bool) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
     const SMALL_LIMIT: u64 = 256 * 1024;
-    const EDGE_SAMPLE: usize = 8 * 1024;
     let metadata = fs::symlink_metadata(path).ok()?;
     if crate::workspace_symlinks::is_link(&metadata) {
         let target = fs::read_link(path).ok()?;
@@ -925,6 +926,12 @@ fn file_fingerprint(path: &Path, include_mtime: bool) -> Option<String> {
         }
         let _ = file.seek(SeekFrom::Start(0));
     }
+    edge_fingerprint(&mut file, &metadata, include_mtime)
+}
+
+fn edge_fingerprint(file: &mut fs::File, metadata: &fs::Metadata, include_mtime: bool) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = metadata.len();
     let mut hash = fnv1a64(&len.to_le_bytes());
     if let Some(elapsed) = include_mtime
         .then(|| metadata.modified().ok())
@@ -934,15 +941,12 @@ fn file_fingerprint(path: &Path, include_mtime: bool) -> Option<String> {
         hash = fnv1a64_extend(hash, &elapsed.as_nanos().to_le_bytes());
     }
     let mut buf = [0u8; EDGE_SAMPLE];
-    if let Ok(n) = file.read(&mut buf) {
-        hash = fnv1a64_extend(hash, &buf[..n]);
-    }
-    if len > EDGE_SAMPLE as u64
-        && file.seek(SeekFrom::End(-(EDGE_SAMPLE as i64))).is_ok()
-    {
-        if let Ok(n) = file.read(&mut buf) {
-            hash = fnv1a64_extend(hash, &buf[..n]);
-        }
+    file.read_exact(&mut buf).ok()?;
+    hash = fnv1a64_extend(hash, &buf);
+    if len > EDGE_SAMPLE as u64 {
+        file.seek(SeekFrom::End(-(EDGE_SAMPLE as i64))).ok()?;
+        file.read_exact(&mut buf).ok()?;
+        hash = fnv1a64_extend(hash, &buf);
     }
     Some(format!("b:{hash:016x}"))
 }
@@ -1693,7 +1697,7 @@ fn merge_operation_item(acc: &mut ChangeAccumulator, item: FileChangeItem) {
             }
             merge_file_item_into(&mut acc.committed, item);
             if let Some(merged) = acc.committed.get_mut(&path) {
-                if let Some(source) = &merged.source {
+                if let Some(source) = merged.source.as_ref().filter(|_| review_source(merged).is_none()) {
                     merged.source = Some(format!("{REVIEW_SOURCE_PREFIX}{source}"));
                 }
             }
@@ -1727,6 +1731,7 @@ fn commit_items(acc: &mut ChangeAccumulator, items: Vec<FileChangeItem>, failed:
         let candidate = is_candidate(&item);
         if failed
             && !candidate
+            && review_source(&item) != Some(operations::SOURCE)
             && !matches!(
                 item.source.as_deref(),
                 Some("bash-delta" | operations::SOURCE)

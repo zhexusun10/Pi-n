@@ -156,13 +156,14 @@ export class Session {
     return { configOptions: this.config() };
   }
 
-  async acquire(turn) {
+  async acquire(turn, timeoutCommand) {
     await this.closing;
     const settings = enabledSettings();
     const trusted = this.options.trusted || settings.trustProject;
     if (this.rpc && (this.rpc.error || this.trusted !== trusted || !this.lease.wake(settings.maxWorkers))) await this.release();
     turn.cancellation.signal.throwIfAborted();
-    if (!this.rpc) {
+    const starting = !this.rpc;
+    if (starting) {
       if (this.options.file && !existsSync(this.options.file)) throw RequestError.sessionNotFound(this.id);
       this.lease = claimWorker(settings.maxWorkers);
       this.trusted = trusted;
@@ -170,8 +171,15 @@ export class Session {
       const rpc = this.rpc = new PiRpc({ ...this.options, trusted },
         event => { if (this.rpc === rpc) this.event(event); },
         error => { if (this.rpc === rpc) this.turn?.settled.reject(error); });
-      const { commands } = await rpc.request('get_commands');
+    }
+    // A reused worker may have reloaded its extensions. Pi would send an
+    // unknown slash command to the model, so check the live registry first.
+    if (starting || timeoutCommand) {
+      const { commands } = await this.rpc.request('get_commands');
       await this.publishCommands(commands);
+      if (timeoutCommand && !commands.some(command => command.name === 'timeout' && command.source === 'extension')) {
+        throw invalid('/timeout requires pi-simple-timeout with Code Mode inactive.');
+      }
     }
     const state = await this.rpc.request('get_state');
     // Pi can keep running after a broken extension. Fail closed without the approval hook.
@@ -238,8 +246,11 @@ export class Session {
     signal?.addEventListener('abort', cancel, { once: true });
     try {
       if (this.mode === 'compile') return await this.compile(input, turn);
-      const rpc = await this.acquire(turn);
+      const timeoutCommand = /^\/timeout(?:\s|$)/.test(input.message);
+      const rpc = await this.acquire(turn, timeoutCommand);
       turn.cancellation.signal.throwIfAborted();
+      // Pi separates extension commands from arguments at the first ASCII space.
+      if (timeoutCommand) input.message = input.message.replace(/^\/timeout\s+/, '/timeout ');
       // A package skill may only have appeared after binding extensions.
       if (/^\/?\$/.test(input.message)) input.message = promptContent(prompt, this.skills).message;
       // RPC acknowledges preflight, NOT completion. Wait through tools, retries and /goal.

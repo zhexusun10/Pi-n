@@ -24,7 +24,7 @@ import {
   createBashTimeoutBridge, createBashToolDefinition, createLocalBashOperations, loadBundledSimpleTimeout,
   createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
   assertCurrentPiDirectories, assertCurrentPiSettings, DefaultPackageManager, installQueueIdentity,
-  runPiCli,
+  runPiCli, type TimeoutTool,
 } from '../engine/pi-compat.ts';
 
 test('Pi session export CLI writes only the resumable active branch without changing its source', () => {
@@ -1047,24 +1047,30 @@ test('a prewarmed session restores its previous Bash timeout from the saved tool
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const factory = await loadBundledSimpleTimeout(createBashTimeoutBridge('direct'));
+  const prepared = await prepareHostExtensions(dir, 'direct');
+  assert.ok(prepared?.timeout && typeof prepared.timeout !== 'function');
   const starts: Function[] = [];
   const commands = new Map();
-  await factory({
+  await prepared.timeout.factory({
     on(name: string, handler: Function) { if (name === 'session_start') starts.push(handler); },
     registerCommand(name: string, command: unknown) { commands.set(name, command); },
+    getActiveTools: () => ['bash'],
     registerTool() {}, appendEntry() {},
   } as any);
   for (const [run, field, expected] of [
     ['numeric', 'default 0.25s for foreground commands, no default for background commands', 0.25],
+    ['with-code-mode', 'default 600s for foreground commands, no default for background commands', 600],
     ['disabled', 'no default timeout', null],
   ] as const) {
     const bash = { name: 'bash', description: 'Output is truncated to 20 KiB.',
       parameters: { properties: { timeout: { description: `Timeout in seconds (optional, ${field})` } } } };
-    const message = { role: 'system', toolsAdded: [bash] };
+    const message = { role: 'system', toolsAdded: run === 'numeric' ? [bash] : [{ name: 'codemode' }, bash] };
     const sessionManager = {
       getHeader: () => ({ piNRunId: run, id: 'pi-session' }),
-      getBranch: () => run === 'numeric' ? [{ type: 'message', message }] : [{ type: 'compaction', systemMessage: message }],
+      getBranch: () => run === 'disabled' ? [{ type: 'compaction', systemMessage: message }]
+        : run === 'with-code-mode' ? [{ type: 'message', message },
+          { type: 'message', message: { role: 'system', toolsAdded: [createBashToolDefinition(dir)] } }]
+        : [{ type: 'message', message }],
     };
     for (const start of starts) await start({}, { cwd: dir, sessionManager });
     const path = join(dir, 'timeout-sessions', run + '.json');
@@ -1075,6 +1081,36 @@ test('a prewarmed session restores its previous Bash timeout from the saved tool
     assert.match(title, /30s/, 'an idle command is visible before the next model turn');
   }
   assert.equal(existsSync(process.env.PI_TIMEOUT_SETTINGS), false, 'migration keeps the new-session default untouched');
+});
+
+test('a promoted Bash timeout retains the line limit and the original log', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-n-promoted-timeout-'));
+  const prior = process.env.PI_TIMEOUT_SETTINGS;
+  process.env.PI_TIMEOUT_SETTINGS = join(dir, 'timeout.json');
+  t.after(() => {
+    if (prior === undefined) delete process.env.PI_TIMEOUT_SETTINGS; else process.env.PI_TIMEOUT_SETTINGS = prior;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  let tool: TimeoutTool | undefined;
+  const factory = await loadBundledSimpleTimeout(createBashTimeoutBridge('direct'));
+  await factory({
+    on() {}, registerCommand() {}, registerTool(value: typeof tool) { tool = value; },
+  } as any);
+  assert.ok(tool);
+  const finished = Promise.withResolvers<{ text: string; status: string; truncated: boolean }>();
+  const jobs = new ForegroundBash(() => {}, (_id, _text, result) => finished.resolve(result));
+  const receipt = jobs.run(tool.execute, 'call', { command: "printf '%s\\n' {1..3000}; sleep 5", timeout: 0.5 },
+    undefined, undefined, { cwd: dir, sessionManager: SessionManager.inMemory(dir) } as any);
+  jobs.steer();
+  assert.ok((await receipt).details?.jobId);
+  const result = await finished.promise;
+  const log = /Full output: (.+)\]/.exec(result.text)?.[1];
+  assert.ok(log, result.text.slice(-250));
+  t.after(() => rmSync(log, { force: true }));
+  assert.equal(result.status, 'timed_out');
+  assert.equal(result.truncated, true);
+  assert.match(result.text, /3000\n/);
+  assert.equal(readFileSync(log, 'utf8'), Array.from({ length: 3000 }, (_, i) => `${i + 1}\n`).join(''));
 });
 
 test('foreground Bash chooses one delivery path when two steers race with exit', async () => {
@@ -1111,6 +1147,7 @@ test('foreground Bash chooses one delivery path when two steers race with exit',
         assert.ok(delivered[0].text.includes(failed ? failure.message : 'final output'));
       }
       assert.deepEqual(jobs.list(), []);
+      assert.deepEqual(await jobs.shutdown(), [], 'shutdown must not cancel a completed command');
     }
   }
 });
@@ -1148,7 +1185,7 @@ test('foreground Bash hands cancellation to the background job only when steer w
   assert.deepEqual(await Promise.all([jobs.stop(launched[0]), jobs.stop(launched[0])]), [true, false]);
   assert.equal(second.signal.aborted, true);
   assert.equal(third.signal.aborted, false);
-  await jobs.shutdown();
+  assert.deepEqual(await jobs.shutdown(), [launched[1]], 'only the remaining promoted call needs a cancellation result');
   assert.equal(third.signal.aborted, true);
   assert.deepEqual(jobs.list(), []);
   assert.deepEqual(completed, []);

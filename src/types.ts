@@ -381,6 +381,7 @@ type PlannerAssistantUpdate =
 export type PlannerAgentEvent =
   | { type: "extension_error"; extensionPath?: unknown; event?: unknown; error?: unknown }
   | { type: "agent_end" | "agent_settled" }
+  | { type: "pi_n_bash_backgrounded"; toolCallId: string }
   | { type: "message_start" | "message_end"; piNReceivedAt?: number; timestamp?: number | string;
       piNTiming?: import('./services/turnTiming').TurnTiming;
       message?: { role: string; content?: unknown; [key: string]: unknown } }
@@ -468,13 +469,18 @@ export interface TranscriptItem {
   toolCallId?: string;
   parentToolCallId?: string;
   /** Terminal Code Mode summary. Failed includes cancelled calls. */
-  codeModeCalls?: { total: number; failed: number };
+  codeModeCalls?: {
+    total: number;
+    failed: number;
+    /** Failures without a corresponding tool execution, indexed in launch order. */
+    issues?: { index: number; name: string; status: "error" | "cancelled"; error?: string; durationMs?: number }[];
+  };
   /** Recorded session calls, merged with available executions for display. */
   codeModeChildren?: TranscriptItem[];
   /** Assistant content block identity before the provider finalizes a call ID. */
   toolContentIndex?: number;
   /** Generating a call is not evidence that the tool has started executing. */
-  toolPhase?: "generating" | "pending" | "executing";
+  toolPhase?: "generating" | "pending" | "executing" | "backgrounded";
   args?: Record<string, any>;
   /** Display preview only: `write`/`edit` arguments can carry whole file bodies. */
   argsTruncated?: boolean;

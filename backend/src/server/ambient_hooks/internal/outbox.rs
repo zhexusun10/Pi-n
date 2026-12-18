@@ -230,13 +230,23 @@ fn seal_candidate(
 // Later candidates are owned by the live planner/driver settlement barrier.
 pub(in crate::server) struct Recovery {
     pending: Vec<(String, i64)>,
+    through: i64,
     retry_at: Instant,
     delay: Duration,
 }
 
 pub(in crate::server) fn recover(store: &Store, root: &Path) -> Result<Recovery, String> {
+    // Include teardown and in-flight work after the candidate, up to the
+    // last event before accepting input. A Direct follow-up can change phase
+    // without replacing the candidate until the next execution finishes.
+    let through = store.head_stamp()?.sequence;
     let mut recovery = Recovery {
-        pending: store.unsealed(TURN)?,
+        pending: store
+            .unsealed(TURN)?
+            .into_iter()
+            .filter(|(_, seq)| *seq <= through)
+            .collect(),
+        through,
         retry_at: Instant::now(),
         delay: Duration::from_secs(1),
     };
@@ -250,7 +260,7 @@ impl Recovery {
             return;
         }
         self.pending.retain(|(run, seq)| {
-            if let Err(error) = recover_turn(store, root, run, *seq) {
+            if let Err(error) = recover_turn(store, root, run, *seq, self.through) {
                 eprintln!("Cannot recover Hook turn for {run}:{seq}: {error}");
                 return true;
             }
@@ -261,14 +271,20 @@ impl Recovery {
     }
 }
 
-fn recover_turn(store: &Store, root: &Path, run: &str, expected: i64) -> Result<(), String> {
+fn recover_turn(
+    store: &Store,
+    root: &Path,
+    run: &str,
+    expected: i64,
+    through: i64,
+) -> Result<(), String> {
     let Some((seq, payload)) = store.provisional(run, TURN)? else {
         return Ok(());
     };
     if seq != expected {
         return Ok(());
     }
-    let Some(state) = store.load_optional(run)? else {
+    let Some(state) = store.load_for_outbox(run, through)? else {
         return Ok(());
     };
     // Resolve by the same sequence even if the Run advances during replay.

@@ -460,9 +460,12 @@ test('Direct MCP Code Mode filters child results and falls back to tool search w
   });
 });
 
-for (const steer of [false, true]) test(steer
-  ? 'a user steer backgrounds running Bash in the original RPC session and wakes idle Pi exactly once'
-  : 'background Bash keeps /bg in the original RPC session and wakes idle Pi exactly once', { timeout: 45000 }, async () => {
+for (const [scenario, name] of [
+  ['explicit', 'background Bash keeps /bg in the original RPC session and wakes idle Pi exactly once'],
+  ['steer', 'a user steer backgrounds running Bash in the original RPC session and wakes idle Pi exactly once'],
+  ['reload', 'reloading cancels explicit and promoted Bash once before releasing RPC without waking Pi'],
+]) test(name, { timeout: 45000 }, async () => {
+  const steer = scenario !== 'explicit';
   const directory = mkdtempSync(join(tmpdir(), 'pi-n-background-bash-'));
   const agent = join(directory, 'agent');
   const timeoutFile = join(agent, 'pi-timeout.json');
@@ -497,6 +500,10 @@ for (const steer of [false, true]) test(steer
     for (const role of ['node', 'planner']) {
       requests.length = 0;
       delayedCommand = role === 'node' ? "printf 'job-done <&> Full output:'; exit 7" : "printf '%030000d' 1; printf 'job-done <&> Full output:'";
+      // The foreground plugin fits this output into its normal budget. XML
+      // escaping in the deferred model notification expands it past 20 KiB.
+      const escapedOutput = steer && role === 'node';
+      if (escapedOutput) delayedCommand = "printf '%06000d' 0 | tr 0 '&'; " + delayedCommand;
       rmSync(join(directory, 'finish'), { force: true });
       const sessionDir = join(directory, role + '-session');
       mkdirSync(sessionDir);
@@ -533,9 +540,11 @@ for (const steer of [false, true]) test(steer
           child.stdin.write(input('steer', 'Handle the new instruction') + input('steer-2', 'Also check the result'));
         }
         if (event.type === 'agent_settled') {
-          if (++settled === 1) prompt('timeout', role === 'node' ? '/timeout off' : '/timeout reset');
+          if (++settled === 1 && scenario === 'reload') prompt('reload', '/reload');
+          else if (settled === 1) prompt('timeout', role === 'node' ? '/timeout off' : '/timeout reset');
           else settleRpc(child, role);
         }
+        if (event.type === 'response' && event.id === 'reload') settleRpc(child, role);
         if (event.type === 'response' && event.id === 'timeout') prompt('list', '/bg');
         if (event.type === 'extension_ui_request' && event.method === 'notify') {
           const stop = /^([a-f0-9]+): "exec sleep 30"/m.exec(event.message);
@@ -548,6 +557,18 @@ for (const steer of [false, true]) test(steer
       const code = await new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
       const jobs = events.filter(event => event.type === 'pi_n_bash_jobs');
       assert.equal(code, 0, `${role}: ${stderr} ${JSON.stringify(jobs)}`);
+      const results = events.filter(event => event.type === 'pi_n_bash_result');
+      if (scenario === 'reload') {
+        assert.ok(events.some(event => event.type === 'response' && event.id === 'reload' && event.success), stderr);
+        assert.deepEqual(results.map(event => event.toolCallId).sort(), ['job-1', 'job-4']);
+        assert.ok(results.every(event => event.isError && event.result.details.bashStatus === 'cancelled'));
+        assert.deepEqual(jobs.map(event => [event.pending, event.waking]), [[1, false], [2, false], [0, false]]);
+        assert.ok(results.every(event => events.indexOf(event) < events.indexOf(jobs.at(-1))));
+        assert.equal(requests.length, 2);
+        assert.equal(settled, 1);
+        assert.ok(!events.some(event => event.message?.customType === 'bash-background-result'));
+        continue;
+      }
       assert.deepEqual(jobs.map(event => [event.pending, event.waking]), [[1, false], [2, false], [1, false], [0, true], [0, false]]);
       assert.ok(events.indexOf(jobs.at(-2)) < events.findLastIndex(event => event.type === 'agent_start'),
         'the wake reservation must precede the new turn');
@@ -562,7 +583,6 @@ for (const steer of [false, true]) test(steer
       const inline = events.find(event => event.type === 'tool_execution_end' && event.toolCallId === 'job-0');
       assert.equal(inline.result.details.bashStatus, 'completed');
       assert.equal(inline.result.details.truncation.truncated, false);
-      const results = events.filter(event => event.type === 'pi_n_bash_result');
       assert.equal(results.length, 2, 'only long jobs have a deferred display result');
       const [stopped, finished] = results;
       assert.equal(stopped.toolCallId, 'job-1');
@@ -572,7 +592,7 @@ for (const steer of [false, true]) test(steer
       assert.equal(finished.result.details.exitCode, role === 'node' ? 7 : 0);
       assert.equal(finished.result.details.bashStatus, role === 'node' ? 'failed' : 'completed');
       assert.equal(finished.isError, role === 'node');
-      assert.equal(finished.result.details.truncation.truncated, role === 'planner');
+      assert.equal(finished.result.details.truncation.truncated, role === 'planner' || escapedOutput);
       assert.match(finished.result.content[0].text, /job-done <&> Full output:/);
       assert.ok(finished.durationMs >= (steer ? 0 : 500));
       assert.ok(events.indexOf(finished) < events.indexOf(jobs.at(-2)));
@@ -596,6 +616,26 @@ for (const steer of [false, true]) test(steer
       const completions = events.filter(event => event.type === 'message_end' && event.message.customType === 'bash-background-result');
       const delayed = receipts.find(event => event.toolCallId === 'job-4');
       assert.deepEqual(completions.map(event => event.message.details.jobId), [delayed.result.details.jobId]);
+      const session = readdirSync(sessionDir).find(name => name.endsWith('.jsonl'));
+      const saved = readFileSync(join(sessionDir, session), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+      const notification = saved.find(entry => entry.type === 'custom_message' && entry.customType === 'bash-background-result');
+      const launch = saved.find(entry => entry.type === 'message' && entry.message.role === 'toolResult' &&
+        entry.message.toolName === 'bash' && entry.message.toolCallId === finished.toolCallId);
+      assert.equal(launch.message.details.jobId, notification.details.jobId);
+      assert.ok(saved.indexOf(launch) < saved.indexOf(notification));
+      assert.equal(notification.details.jobId, delayed.result.details.jobId);
+      assert.deepEqual(notification.details.piNBashResult, finished);
+      assert.doesNotMatch(JSON.stringify(requests[2].messages), /piNBashResult/);
+      if (escapedOutput) {
+        const { content, details } = completions[0].message;
+        const raw = 'ready' + '&'.repeat(6000) + 'job-done <&> Full output:';
+        assert.ok(Buffer.byteLength(content) <= 20 * 1024);
+        assert.match(content, /\[Output truncated; showing tail\]\n&amp;/);
+        assert.ok(content.includes(`Full output: ${details.fullOutputPath}`));
+        assert.equal(dirname(details.fullOutputPath), sessionDir);
+        assert.deepEqual(readFileSync(details.fullOutputPath), Buffer.from(raw));
+        assert.ok(finished.result.content[0].text.startsWith(raw), 'the display keeps the original text');
+      }
       assert.deepEqual(readdirSync(directory).filter(name => name.startsWith('pi-bash-')), []);
       if (steer) {
         const inspection = events.findIndex(event => event.type === 'response' && event.id === 'inspect');

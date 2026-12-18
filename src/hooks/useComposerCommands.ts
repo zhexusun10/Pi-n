@@ -50,7 +50,8 @@ export function useComposerCommands({ text, repository, runId, node, nodeSession
   setText: (text: string) => void;
 }) {
   const context = useContext(ComposerModels);
-  const role = node || (planMode ?? context?.snapshot.planType) === "serial" ? "nodeAgent" : "planner";
+  const commandMode = planMode ?? context?.snapshot.planType;
+  const role = node || commandMode === "serial" ? "nodeAgent" : "planner";
   const modelNode = conversationModel ? undefined : node;
   const commandRepository = repository || context?.config.repository;
   const scopeKey = JSON.stringify([commandRepository, runId, node, nodeSessionId, role, conversationModel]);
@@ -148,8 +149,8 @@ export function useComposerCommands({ text, repository, runId, node, nodeSession
       const current = () => generation.current === startedGeneration && catalogIdentity.current === catalogKey
         && catalogRequest.current?.task === task && extensionDraftIds.get(draftKey) === activeDraftId;
       const read = (draftId?: string) => runtimeService.extensionCommand<PiCommandCatalog & { draftExpired?: boolean; draftId?: string }>({
-        repository: commandRepository, model: settings.model, operation: 'catalog', nodeScope: !!modelNode,
-        ...(home ? { home, draftId, mode: planMode, plannerWriteTools, thinkingLevel: settings.thinkingLevel, refresh } : {}),
+        repository: commandRepository, model: settings.model, operation: 'catalog', nodeScope: !!modelNode, mode: commandMode,
+        ...(home ? { home, draftId, plannerWriteTools, thinkingLevel: settings.thinkingLevel, refresh } : {}),
       });
       let draftId = home ? activeDraftId ?? menuDraft.current : undefined;
       let catalog = await read(draftId);
@@ -187,7 +188,7 @@ export function useComposerCommands({ text, repository, runId, node, nodeSession
     catalogRequest.current = { key, task };
     return task;
   }, [catalogKey, refreshRevision, runId, node, modelNode, commandRepository, settings.model, settings.thinkingLevel,
-    draftKey, extensionDraftIds, home, planMode, plannerWriteTools]);
+    draftKey, extensionDraftIds, home, commandMode, plannerWriteTools]);
   const commandTrigger = slashQuery(text) !== undefined || !!argument || loginQuery !== undefined;
   useEffect(() => {
     if (!commandTrigger) return;
@@ -439,7 +440,7 @@ export function useComposerCommands({ text, repository, runId, node, nodeSession
           menuDraft.current = undefined;
           extensionDraftIds.set(draftKey, resolved.draftId);
         }
-        await runtimeService.extensionCommand({ ...fields, operation: 'execute', model: settings.model, home, nodeScope: !!modelNode,
+        await runtimeService.extensionCommand({ ...fields, operation: 'execute', model: settings.model, home, nodeScope: !!modelNode, mode: commandMode,
           // The Planner may be idle while the rest of the graph is running.
           ...(speedCommand && runId && !runId.startsWith('pending-') && !modelNode
             ? { fastRunId: runId } : {}),

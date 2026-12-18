@@ -138,6 +138,30 @@ test('standalone /timeout binds an idle Run or an existing Compile node session'
   assert.equal(existsSync(join(paths.own, 'sessions')), false);
 }));
 
+test('idle Planner ignores project MCP in both command discovery and /timeout execution', { timeout: 30_000 }, () => fixture(async (host, paths) => {
+  const repository = paths.a;
+  writeFileSync(join(repository, '.pi/mcp.json'), JSON.stringify({
+    mcpServers: { project: { command: process.execPath, args: ['-e', 'process.exit(0)'] } },
+  }));
+  const names = async (mode: string, nodeScope = false) => {
+    const catalog: any = await host.dispatch({ operation: 'catalog', repository, mode, nodeScope });
+    return catalog.commands.map((item: { name: string }) => item.name);
+  };
+  const planner = await names('graph');
+  assert.ok(planner.includes('timeout') && planner.includes('bg'));
+  assert.ok(!planner.includes('project-a-command'));
+  for (const commands of [await names('serial'), await names('graph', true)]) {
+    assert.ok(commands.includes('project-a-command'));
+    assert.ok(!commands.includes('timeout'));
+  }
+  const fields = { repository, instance: host.instance, commandId: randomUUID() };
+  const timeoutRunId = randomUUID();
+  await host.dispatch({ ...fields, operation: 'execute', mode: 'graph', text: '/timeout 75s', timeoutRunId });
+  await poll(host, fields, state => state.status === 'complete');
+  const file = join(paths.own, 'timeout-sessions', timeoutRunId + '.json');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).defaultTimeoutSeconds, 75);
+}));
+
 test('standalone Fast can update the selected Run while its Planner is idle', { timeout: 30_000 }, () => fixture(async (host, paths) => {
   writeFileSync(join(paths.own, 'extensions.json'), JSON.stringify({ overrides: { 'pi-n:fast': true }, fastScope: 'session' }));
   const fastRunId = randomUUID();

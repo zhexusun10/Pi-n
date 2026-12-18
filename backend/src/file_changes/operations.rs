@@ -92,8 +92,16 @@ pub(crate) struct ToolEvidence {
     origin_bytes: usize,
 }
 
-fn probe(root: &Path, path: &str, budget: &mut usize) -> Option<OperationFileSnapshot> {
-    probe_with_limit(root, path, budget, MAX_OPERATION_SNAPSHOT_FILE_BYTES)
+fn probe(root: &Path, item: &FileChangeItem, budget: &mut usize) -> Option<OperationFileSnapshot> {
+    // Even without a patch, Bash outputs can prove changes in length or
+    // sampled bytes. Other callers require the complete contents.
+    probe_file(
+        root,
+        &item.path,
+        budget,
+        MAX_OPERATION_SNAPSHOT_FILE_BYTES,
+        super::is_candidate(item),
+    )
 }
 
 pub(super) fn probe_with_limit(
@@ -101,6 +109,16 @@ pub(super) fn probe_with_limit(
     path: &str,
     budget: &mut usize,
     file_limit: u64,
+) -> Option<OperationFileSnapshot> {
+    probe_file(root, path, budget, file_limit, false)
+}
+
+fn probe_file(
+    root: &Path,
+    path: &str,
+    budget: &mut usize,
+    file_limit: u64,
+    allow_partial: bool,
 ) -> Option<OperationFileSnapshot> {
     file_diff::validate_relative_diff_path(path).ok()?;
     // Reject symlinked descendants and special files before opening anything.
@@ -118,24 +136,35 @@ pub(super) fn probe_with_limit(
     let mut file = options.open(target).ok()?;
     let meta = file.metadata().ok()?;
     let limit = file_limit.min(*budget as u64);
-    if !meta.is_file() || meta.len() > limit {
+    if !meta.is_file() {
         return None;
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    (&mut file).take(limit + 1).read_to_end(&mut bytes).ok()?;
+    let (fingerprint, bytes) = if meta.len() <= limit {
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        (&mut file).take(limit + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 != meta.len() {
+            return None;
+        }
+        *budget -= bytes.len();
+        (Some(git_blob_oid_hex(&bytes)), Some(bytes))
+    } else if allow_partial {
+        let fingerprint = budget.checked_sub(2 * super::EDGE_SAMPLE).and_then(|remaining| {
+            *budget = remaining;
+            super::edge_fingerprint(&mut file, &meta, false)
+        });
+        (fingerprint, None)
+    } else {
+        return None;
+    };
     let after = file.metadata().ok()?;
-    if bytes.len() as u64 != meta.len()
-        || after.len() != meta.len()
-        || after.modified().ok()? != meta.modified().ok()?
-    {
+    if after.len() != meta.len() || after.modified().ok()? != meta.modified().ok()? {
         return None;
     }
-    *budget -= bytes.len();
     Some(OperationFileSnapshot {
         exists: true,
-        file_len: Some(bytes.len() as u64),
-        fingerprint: Some(git_blob_oid_hex(&bytes)),
-        bytes: Some(bytes),
+        file_len: Some(meta.len()),
+        fingerprint,
+        bytes,
     })
 }
 
@@ -261,7 +290,10 @@ impl ToolEvidence {
                     all_sampled = false;
                     break;
                 }
-                if let Some(sample) = probe(root, &path, &mut budget).filter(|sample| sample.exists) {
+                if let Some(sample) =
+                    probe_with_limit(root, &path, &mut budget, MAX_OPERATION_SNAPSHOT_FILE_BYTES)
+                        .filter(|sample| sample.exists)
+                {
                     before.removals.insert(path, sample);
                 } else {
                     all_sampled = false;
@@ -298,9 +330,15 @@ impl ToolEvidence {
         let snapshot = if overlaps {
             None
         } else {
-            budget.as_mut().and_then(|remaining| probe(root, &item.path, remaining))
+            budget.as_mut().and_then(|remaining| probe(root, &item, remaining))
         };
         paths.insert(item.path.clone(), (item, snapshot));
+    }
+
+    pub(crate) fn promote_background(&mut self, id: &str) {
+        if let Some(pending) = self.pending.get_mut(id) {
+            pending.background = true;
+        }
     }
 
     pub(crate) fn finish(&mut self, root: &Path, id: &str) {
@@ -315,7 +353,7 @@ impl ToolEvidence {
             .into_iter()
             .filter_map(|(path, (item, before))| {
                 let before = before?;
-                let after = probe(root, &path, &mut budget)?;
+                let after = probe(root, &item, &mut budget)?;
                 Some((path, (item, before, after)))
             })
             .collect();
@@ -333,9 +371,7 @@ impl ToolEvidence {
                 break;
             }
         }
-        if !before.incomplete && samples.len() == expected {
-            self.complete.insert(id.to_owned());
-        }
+        let mut complete = !before.incomplete && samples.len() == expected;
         let mut rename_sources = BTreeMap::new();
         for (source, target) in before.renames {
             let (Some((_, source_before, source_after)), Some((_, target_before, target_after))) =
@@ -357,10 +393,21 @@ impl ToolEvidence {
         }
         for (path, (mut item, before, after)) in samples {
             item.old_path = rename_sources.remove(&path);
-            let changed = item.old_path.is_some()
-                || before.exists != after.exists
-                || before.bytes != after.bytes;
+            let changed = if before.bytes.is_none() || after.bytes.is_none() {
+                complete = false;
+                // Matching samples cannot prove a no-op. Leave the lead
+                // available for baseline verification in that case.
+                if !super::operation_snapshot_changed(&before, &after) {
+                    continue;
+                }
+                true
+            } else {
+                item.old_path.is_some() || before.exists != after.exists || before.bytes != after.bytes
+            };
             result.insert(path, changed.then_some((item, before, after)));
+        }
+        if complete {
+            self.complete.insert(id.to_owned());
         }
         let mut all_checked = true;
         for (path, old) in before.removals {
@@ -396,7 +443,14 @@ impl ToolEvidence {
         // timed-out finish) must not bridge two otherwise unrelated patches.
         for (path, sample) in self.finished.remove(id)? {
             let observation = sample.and_then(|(mut item, before, after)| {
-                let (old, new) = (before.bytes.as_deref()?, after.bytes.as_deref()?);
+                let (Some(old), Some(new)) = (before.bytes.as_deref(), after.bytes.as_deref()) else {
+                    self.forget_origin(&path);
+                    let mut item = materialize_operation_item(item, &before, &after, None);
+                    // Git can still supply line counts. Without a baseline,
+                    // keep the proven change without inventing a patch.
+                    item.source = Some(format!("{}{SOURCE}", super::REVIEW_SOURCE_PREFIX));
+                    return Some(Change { item, patch: None, net: None });
+                };
                 let old_path = item.old_path.take();
                 let (counts, mut rendered) = file_diff::operation_preview(old, new);
                 let mut item = materialize_operation_item(item, &before, &after, Some(counts));

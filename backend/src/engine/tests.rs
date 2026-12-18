@@ -366,11 +366,11 @@ observe('begin')
 Path('file.txt').write_text('old\nnew\n', encoding='utf-8')
 observe('finish')
 emit(type='tool_execution_end', toolCallId='tool', toolName='bash')
-args = {'command':'cat input > late.txt', 'background':True}
+args = {'command':'cat input > late.txt', 'background':False}
 emit(type='tool_execution_start', toolCallId='later', toolName='bash', args=args)
 observe('begin', 'later')
 Path('late.txt').write_text('first\n', encoding='utf-8')
-emit(type='pi_n_bash_jobs', pending=1, waking=False, toolCallId='later')
+for _ in range(2): emit(type='pi_n_bash_jobs', pending=1, waking=False, toolCallId='later')
 # A third-party hook can replace the receipt and request an early finish.
 observe('finish', 'later')
 receipt = {'details':{}, 'content':[{'type':'text','text':'receipt-only'}]}
@@ -423,6 +423,17 @@ sys.stdin.read()
         crate::file_changes::parse_jsonl_file_changes(&output, "worker", "exec", root, root, false);
     assert_eq!((summary.total_files, summary.total_additions), (2, 3));
     assert!(!output.contains("receipt-only") && !output.contains("pi_n_bash_result"));
+    let compact = crate::compact_transcript::compact_transcript_chunk(&output, 0, false);
+    for log in [&output, &compact] {
+        let calls: Vec<_> = log.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|e| e["toolCallId"] == "later")
+            .collect();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0]["args"]["background"], false);
+        assert_eq!(calls[1]["type"], "pi_n_bash_backgrounded");
+        assert_eq!(calls[2]["type"], "tool_execution_end");
+    }
     let ends: Vec<_> = output.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|e| e["type"] == "tool_execution_end" && e["toolCallId"] == "later").collect();
     assert_eq!(ends.len(), 1);
@@ -1675,11 +1686,11 @@ fn background_bash_ignores_duplicate_completions_and_late_receipts() {
     let mut jobs = host::BackgroundBash::default();
     let launch = serde_json::json!({"pending":1, "toolCallId":"slow"});
     let receipt = serde_json::json!({"type":"tool_execution_end","toolName":"bash","toolCallId":"slow"});
-    jobs.update(&launch);
+    assert_eq!(jobs.update(&launch), Some("slow"));
     assert_eq!(jobs.interrupted().collect::<Vec<_>>(), vec!["slow"]);
     assert!(!jobs.finish("unrelated"));
     assert!(jobs.finish("slow"));
-    jobs.update(&launch);
+    assert_eq!(jobs.update(&launch), None);
     assert!(!jobs.finish("slow"));
     assert!(jobs.is_intermediate(&receipt));
     assert!(jobs.interrupted().next().is_none());

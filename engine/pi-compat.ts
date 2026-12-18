@@ -43,7 +43,7 @@ import { fileURLToPath } from 'node:url';
 import { withPiNSearchPreferences, withInheritedSearchCredentials } from './search-credentials.mjs';
 import { resolveAgentDir } from './agent-dir.mjs';
 import { bundledGoalRail, goalTask } from './goal.ts';
-import { createSessionTimeout } from './bash-timeout-session.ts';
+import { createSessionTimeout, timeoutDeclaration } from './bash-timeout-session.ts';
 
 function extensionLoaderModules() {
   return Promise.all([
@@ -225,7 +225,12 @@ export function timeoutStartupContext(ctx: ExtensionContext): ExtensionContext {
           if (message?.role !== 'system') return true;
           if (message.toolsRemoved?.some(tool => tool.name === 'codemode')) codeMode = false;
           if (message.toolsAdded?.some(tool => tool.name === 'codemode')) codeMode = true;
-          return !codeMode || !message.toolsAdded?.some(tool => tool.name === 'bash');
+          if (!codeMode) return true;
+          // Before the two tools became mutually exclusive, Code Mode could
+          // coexist with the plugin's 20 KiB Bash. Its schema still carries
+          // the session's background preference and legacy timeout.
+          const bash = message.toolsAdded?.find(tool => tool.name === 'bash');
+          return !bash || timeoutDeclaration(bash) !== undefined;
         });
       };
     },
@@ -275,12 +280,16 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
 
     constructor(pi: ExtensionAPI) {
       const deliver: ExtensionAPI['sendMessage'] = (message, options) => {
-        this.finish((message.details as { jobId: string }).jobId, String(message.content));
+        const details = message.details as { jobId: string };
+        const frame = this.finish(details.jobId, String(message.content));
+        // Direct forks rebuild the transcript from Pi's saved branch. Keep
+        // the mapped display result alongside the model's bounded notification.
+        const notification = frame ? { ...message, details: { ...details, piNBashResult: frame } } : message;
         const session = this.session;
         if (!session || session.isStreaming) {
           // Streaming results enter Pi's steering queue synchronously.
           try {
-            pi.sendMessage(message, options);
+            pi.sendMessage<unknown>(notification, options);
           } catch (error) {
             this.publish(true);
             throw error;
@@ -290,7 +299,7 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
         }
         this.deliveries++;
         this.publish();
-        void this.wake(session, message, options).then(
+        void this.wake(session, notification, options).then(
           () => this.delivered(session, false),
           () => this.delivered(session, true),
         );
@@ -308,7 +317,7 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
           job.exitCode = result.exitCode;
           job.promoted = result;
         }
-        deliver({ customType: 'bash-background-result', display: false, content, details: { jobId } },
+        deliver({ customType: 'bash-background-result', display: false, content, details: { jobId, fullOutputPath: result.fullOutputPath } },
           { triggerTurn: true, deliverAs: 'steer' });
       });
       pi.on('session_start', (_event, ctx) => {
@@ -349,6 +358,7 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
         },
       };
       writeRawStdout(`${JSON.stringify(frame)}\n`);
+      return frame;
     }
 
     private async wake(session: AgentSession, ...args: Parameters<AgentSession['sendCustomMessage']>) {
@@ -385,7 +395,11 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
       const release = this.session && (this.pending.size > 0 || this.deliveries > 0);
       if (this.session) foregroundBySession.delete(this.session);
       this.session = undefined;
-      await Promise.all([super.shutdown(), this.foreground.shutdown()]);
+      const [, promoted] = await Promise.all([super.shutdown(), this.foreground.shutdown()]);
+      // The plugin stops explicit jobs through this.stop(). Promoted jobs
+      // have a separate controller and suppress their wake on cancellation.
+      // Close their display calls too, after drain and before lease release.
+      for (const id of promoted) this.finish(id);
       if (release) writeRawStdout('{"type":"pi_n_bash_jobs","pending":0,"waking":false}\n');
     }
 

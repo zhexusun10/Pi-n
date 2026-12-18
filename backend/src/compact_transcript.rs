@@ -394,19 +394,64 @@ fn detect_interrupted_output(text: &str) -> bool {
     lower.contains("terminated") || lower.contains("interrupted")
 }
 
-/// New display logs store just the counts. Older logs and Pi session imports
-/// can still contain the full set of nested calls.
-pub(crate) fn codemode_counts(details: &Value) -> Option<Value> {
-    if let Some(calls) = details["calls"].as_array() {
+/// A pending MCP namespace can fail before Pi dispatches a tool. Model calls
+/// also have no execution events. Preserve bounded diagnostics for those rows,
+/// never their arguments, in both new logs and older session projections.
+pub(crate) fn codemode_summary(details: &Value) -> Option<Value> {
+    let (total, failed, records) = if let Some(calls) = details["calls"].as_array() {
         let failed = calls
             .iter()
             .filter(|call| matches!(call["status"].as_str(), Some("error" | "cancelled")))
             .count();
-        return Some(json!({ "total": calls.len(), "failed": failed }));
+        (calls.len() as u64, failed as u64, Some(calls))
+    } else {
+        let counts = &details["piNCalls"];
+        let total = counts["total"].as_u64()?;
+        let failed = counts["failed"].as_u64()?;
+        if failed > total {
+            return None;
+        }
+        (total, failed, counts["issues"].as_array())
+    };
+    let mut summary = json!({ "total": total, "failed": failed });
+    let mut issues = Vec::new();
+    let mut remaining = DISPLAY_TOOL_PREVIEW_BYTES;
+    for (index, call) in records.into_iter().flatten().enumerate() {
+        if issues.len() >= 256 || issues.len() as u64 >= failed {
+            break;
+        }
+        let (Some(name), Some(status @ ("error" | "cancelled"))) =
+            (call["name"].as_str(), call["status"].as_str())
+        else {
+            continue;
+        };
+        // Pi assigns a real child ID only after executeTool returns. Multiple
+        // connection failures can therefore share the same "<parent>/?" ID.
+        if call["id"].as_str().is_some_and(|id| !id.ends_with("/?") && !name.starts_with("models.")) {
+            continue;
+        }
+        let ordinal = call["index"].as_u64().unwrap_or(index as u64);
+        if ordinal >= total {
+            continue;
+        }
+        let mut issue = json!({"index": ordinal, "name": truncate_inline(name, MAX_COMPACT_ARG_CHARS).0, "status": status});
+        if let Some(error) = call["error"].as_str() {
+            issue["error"] = truncate_inline(error, 500).0.into();
+        }
+        if let Some(ms) = call["durationMs"].as_f64().filter(|ms| *ms >= 0.0) {
+            issue["durationMs"] = (ms.round() as u64).into();
+        }
+        let bytes = issue.to_string().len() + 1;
+        if bytes > remaining {
+            break;
+        }
+        remaining -= bytes;
+        issues.push(issue);
     }
-    let total = details["piNCalls"]["total"].as_u64()?;
-    let failed = details["piNCalls"]["failed"].as_u64()?;
-    (failed <= total).then(|| json!({ "total": total, "failed": failed }))
+    if !issues.is_empty() {
+        summary["issues"] = Value::Array(issues);
+    }
+    Some(summary)
 }
 
 // Keep the same lifecycle in RPC output and saved Pi session entries. The
@@ -420,9 +465,9 @@ fn compact_result_details(
     if let Some(code) = source.and_then(|d| d["exitCode"].as_i64()) {
         details.insert("exitCode".into(), Value::Number(code.into()));
     }
-    // Only project counts into display logs. Child arguments can contain sensitive data.
+    // Child arguments can contain sensitive data.
     if tool.and_then(Value::as_str) == Some("codemode") {
-        if let Some(counts) = source.and_then(codemode_counts) {
+        if let Some(counts) = source.and_then(codemode_summary) {
             details.insert("piNCalls".into(), counts);
         }
     }
@@ -451,6 +496,8 @@ fn compact_result_details(
         text.contains("[Showing lines")
             || text.contains("[Showing last ")
             || text.contains("[Output truncated")
+            || (text.contains("Warning: truncated output (original token count: ")
+                && text.contains("\nTotal output lines: "))
             || (text.contains("[Line 1 is ") && text.contains("Full output:"))
     });
     (details, truncated)
@@ -1504,6 +1551,7 @@ fn compact_json_line(
         | "compaction"
         | "compaction_start"
         | "compaction_end"
+        | "pi_n_bash_backgrounded"
         | "pi_n_process_started"
         | "pi_n_process_exited"
         | "pi_n_planning_source"
@@ -2309,6 +2357,24 @@ mod tests {
         assert!(compacted.contains(r#""piNByteOffset":100"#));
         assert!(compacted.contains(r#""piNRawRange":"#));
         assert!(compacted.contains(r#""piNBodyOmitted":true"#));
+    }
+
+    #[test]
+    fn codemode_and_mcp_keep_native_truncation_warnings() {
+        let warning = "Warning: truncated output (original token count: 9000)\nTotal output lines: 5\n\n...";
+        for (tool, prefix) in [
+            ("codemode", "Script completed\nWall time 0.2 seconds\nOutput:\n"),
+            ("mcp__docs__read", ""),
+        ] {
+            let text = format!("{prefix}{warning}\n\n[Full output: report.txt (read with offset/limit)]");
+            let raw = json!({"type":"tool_execution_end","toolName":tool,"toolCallId":"output",
+                "result":{"content":[{"type":"text","text":text}]}}).to_string();
+            let compact = compact_transcript_chunk(&raw, 0, false);
+            let event: Value = serde_json::from_str(&compact).unwrap();
+            assert_eq!(event["piNTruncated"], true);
+            let explicit = json!({"truncation":{"truncated":false}});
+            assert!(!compact_result_details(None, Some(&explicit), &text).1);
+        }
     }
 
     #[test]

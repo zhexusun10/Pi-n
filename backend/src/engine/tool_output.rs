@@ -70,10 +70,10 @@ fn project_bash_metadata(result: &mut Value) {
     }
 }
 
-// Each child already has its own execution events. Keep the parent summary
-// without repeating all child arguments in the result and message_end.
+// Keep counts and failures without child events. Do not repeat child arguments
+// in the result and message_end.
 fn project_codemode(result: &mut Value) {
-    let Some(counts) = crate::compact_transcript::codemode_counts(&result["details"]) else {
+    let Some(counts) = crate::compact_transcript::codemode_summary(&result["details"]) else {
         return;
     };
     if let Some(details) = result["details"].as_object_mut() {
@@ -501,8 +501,38 @@ mod tests {
         for result in [&end["result"], &message["message"]] {
             assert!(result.get("nestedCalls").is_none());
             assert_eq!(result["details"], json!({"piNCalls":{"total":2,"failed":1}}));
-            assert_eq!(crate::compact_transcript::codemode_counts(&result["details"]),
+            assert_eq!(crate::compact_transcript::codemode_summary(&result["details"]),
                 Some(json!({"total":2,"failed":1})));
+        }
+    }
+
+    #[test]
+    fn codemode_preserves_failures_without_child_events_in_compact_replay() {
+        let calls = json!([
+            {"id":"batch/?", "name":"docs__search", "status":"error", "args":"private",
+                "error":"connection refused", "durationMs":1.6},
+            {"id":"batch/1", "name":"read", "status":"error", "error":"already logged"},
+            {"id":"batch/?", "name":"docs__search", "status":"cancelled", "args":"private"},
+            {"id":"batch/models.classify/1", "name":"models.classify", "status":"error",
+                "error":"x".repeat(PREVIEW_BYTES)}
+        ]);
+        let mut event = json!({"type":"tool_execution_end","toolName":"codemode","toolCallId":"batch",
+            "result":{"details":{"calls":calls}}});
+        let original = event.to_string();
+        assert!(ToolOutputProjection::default().project(&mut event));
+        let summary = &event["result"]["details"]["piNCalls"];
+        assert_eq!(summary["failed"], 4);
+        assert_eq!(summary["issues"].as_array().unwrap().len(), 3);
+        assert_eq!(summary["issues"][0], json!({"index":0,"name":"docs__search",
+            "status":"error","error":"connection refused","durationMs":2}));
+        assert_eq!(summary["issues"][1]["index"], 2);
+        assert_eq!(summary["issues"][2]["name"], "models.classify");
+        assert!(event.to_string().len() < 2048);
+        for raw in [original, event.to_string()] {
+            let compact = crate::compact_transcript::compact_transcript_chunk(&raw, 0, false);
+            assert!(!compact.contains("private") && !compact.contains("already logged"));
+            let replay: Value = serde_json::from_str(&compact).unwrap();
+            assert_eq!(&replay["result"]["details"]["piNCalls"], summary);
         }
     }
 

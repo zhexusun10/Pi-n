@@ -134,6 +134,99 @@ fn checkpoint_import_replays_only_the_selected_path_and_resumes_independently() 
 }
 
 #[test]
+fn fork_background_bash_replays_only_delivered_results_on_the_selected_path() {
+    let (_temp, runtime, path) = source();
+    let receipt = |job: &str, parent: &str, call: &str| {
+        line(json!({
+            "type":"message", "id":job, "parentId":parent, "message":{
+                "role":"toolResult","toolName":"bash","toolCallId":call,
+                "content":[{"type":"text","text":"Started background bash job"}],
+                "details":{"jobId":job, "bashStatus":"background"}
+            }
+        }))
+    };
+    let delivery = |id: &str, parent: &str, details: Value, content: &str| {
+        line(json!({
+            "type":"custom_message","id":id,"parentId":parent,
+            "customType":"bash-background-result","display":false,"details":details,"content":content
+        }))
+    };
+    let frame = json!({
+        "jobId":"new", "piNBashResult":{
+            "type":"pi_n_bash_result","toolCallId":"second","durationMs":732,"isError":true,
+            "result":{"content":[{"type":"text","text":"full <output>"}],
+                "details":{"bashStatus":"failed","exitCode":7,"truncation":{"truncated":false}}},
+            "piNFileEvidence":{"private":"unrelated metadata"}
+        }
+    });
+    let old = "<background-result id=\"legacy\" exit_code=\"0\">\nCommand: \"secret\"\nFull output: old.log\ncompleted (exit code 0)\n\n&lt;ok&gt;&amp;lt;\n</background-result>";
+    let records = fs::read_to_string(&path).unwrap()
+        + &receipt("legacy", "a2", "first")
+        + &receipt("new", "legacy", "second")
+        + &reply("a3", "new", 30, "Waiting")
+        + &delivery("wrong", "a3", json!({"jobId":"new"}), old)
+        + &delivery("done", "wrong", frame.clone(), "private envelope")
+        + &delivery("duplicate", "done", frame, "private envelope")
+        + &delivery(
+            "late",
+            "duplicate",
+            json!({"jobId":"legacy","fullOutputPath":"old.log"}),
+            old,
+        )
+        + &reply("a4", "late", 40, "Done");
+    fs::write(&path, &records).unwrap();
+    let fork_at = |time| {
+        let point = Checkpoint {
+            execution_id: None,
+            timestamp: Some(time),
+            entry_id: None,
+        };
+        let fork = import(&runtime, Some(&point)).unwrap();
+        let child = runtime.open_run(&fork.run_id).unwrap();
+        let page = runtime
+            .store
+            .execution_log_page(&fork.run_id, &child.state.executions[0].id, 0, 10000)
+            .unwrap();
+        let (file, _) = session_export::main_session_file(&child.root, &child.state)
+            .unwrap()
+            .unwrap();
+        (page.content, fs::read_to_string(file).unwrap())
+    };
+    let (earlier, prefix) = fork_at(30);
+    assert!(earlier.contains("Started background"));
+    assert!(!earlier.contains("tool_execution_end") && !prefix.contains("background-result"));
+    let (later, copied) = fork_at(40);
+    assert!(copied.contains("private envelope") && copied.contains("background-result"));
+    assert_eq!(fs::read_to_string(path).unwrap(), records);
+    for private in [
+        "private envelope",
+        "background-result",
+        "secret",
+        "unrelated metadata",
+    ] {
+        assert!(!later.contains(private), "{private}");
+    }
+    let ends: Vec<Value> = later
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .filter(|event| event["type"] == "tool_execution_end")
+        .collect();
+    assert_eq!(ends.len(), 2);
+    assert_eq!(ends[0]["toolCallId"], "second");
+    assert_eq!(ends[0]["durationMs"], 732);
+    assert_eq!(ends[0]["isError"], true);
+    assert_eq!(ends[0]["result"]["details"]["exitCode"], 7);
+    assert_eq!(ends[0]["result"]["content"][0]["text"], "full <output>");
+    assert_eq!(ends[1]["toolCallId"], "first");
+    assert_eq!(ends[1]["isError"], false);
+    assert_eq!(ends[1]["result"]["details"]["exitCode"], 0);
+    assert_eq!(
+        ends[1]["result"]["content"][0]["text"],
+        "completed (exit code 0)\n\n<ok>&lt;\n\nFull output: old.log"
+    );
+}
+
+#[test]
 fn fork_read_image_keeps_session_bytes_and_owns_its_display_snapshot() {
     let (_temp, runtime, path) = source();
     let bytes = b"\x89PNG\r\n\x1a\nimage";

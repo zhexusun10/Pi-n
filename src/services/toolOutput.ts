@@ -32,6 +32,7 @@ interface ResultDetails {
 export function toolResultTruncated(details: ResultDetails | undefined, text: string): boolean {
   return details?.truncation?.truncated ??
     (text.includes("[Showing lines") || text.includes("[Showing last ") || text.includes("[Output truncated") ||
+      (text.includes("Warning: truncated output (original token count: ") && text.includes("\nTotal output lines: ")) ||
       (text.includes("[Line 1 is ") && text.includes("Full output:")));
 }
 

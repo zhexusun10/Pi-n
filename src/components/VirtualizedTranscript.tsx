@@ -483,7 +483,9 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
           const merged = annotateSegmentItems([...closedPrependedItems, ...tailItems], previousItems,
             "prepend", settled, inline, liveThinkingIdsRef.current, liveThinkingKeysRef.current, suppressInitialAppear);
           state.byteOffset = parsed.endByteOffset;
-          state.assistantStartIndex += closedPrependedItems.length;
+          // A prepended start can relocate an existing nested result. Only
+          // newly inserted rows shift the live assistant message boundary.
+          state.assistantStartIndex = Math.max(0, state.assistantStartIndex + merged.length - previousItems.length);
           state.items = shareJson(previousItems, merged);
           // The prepended bytes end exactly where the old window began, so the
           // old parse cursor stays valid after shifting by the prepend length.
@@ -605,7 +607,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       inputStartRef.current = startOffset;
       lastRawOutputRef.current = rawOutput;
       lastProcessedPosRef.current = prependedLength + lastProcessedPosRef.current;
-      assistantStartIndexRef.current += closedPrependedItems.length;
+      assistantStartIndexRef.current = Math.max(0, assistantStartIndexRef.current + currentItems.length - previousItems.length);
       return itemsRef.current !== previousItems;
     }
 

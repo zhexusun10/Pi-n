@@ -110,6 +110,6 @@ export function HarnessSettings({ disabled, repository }: { disabled: boolean; r
       <button type="button" className="secondary" disabled={disabled}
         onClick={() => void piExtensions.catalog(true).catch(error => setLoadError(String(error)))}>{t("重试")}</button>
     </p>}
-    {value && <ProjectMcpServers key={repository} repository={repository} preference={value} />}
+    {value && <ProjectMcpServers key={JSON.stringify([repository, value])} repository={repository} preference={value} />}
   </section>;
 }

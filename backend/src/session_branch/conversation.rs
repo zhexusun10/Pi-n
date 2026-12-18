@@ -4,6 +4,8 @@ use super::*;
 use crate::model::{BranchPoint, ImageAttachment};
 use serde::Deserialize;
 
+mod background;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Checkpoint {
@@ -175,6 +177,7 @@ impl Prefix<'_> {
         writeln!(file, "{}", self.header).map_err(|e| e.to_string())?;
         let mut history = History::default();
         let mut opening = true;
+        let mut calls = background::BackgroundCalls::default();
         for (entry, raw) in &self.entries {
             let user = entry.message.as_ref().filter(|msg| msg.role == "user");
             let mut line = std::borrow::Cow::Borrowed(*raw);
@@ -217,11 +220,18 @@ impl Prefix<'_> {
                 line = std::borrow::Cow::Owned(display.to_string());
             }
             if entry.message.as_ref().is_some_and(|msg| msg.role == "toolResult")
-                && line.contains("\"image\"")
+                && (line.contains("\"image\"") || line.contains("\"jobId\""))
             {
                 let mut display: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+                calls.receipt(&display["message"]);
                 if crate::engine::project_session_read_image(&mut display["message"], root, run) {
                     line = std::borrow::Cow::Owned(display.to_string());
+                }
+            }
+            if entry.kind == "custom_message" {
+                if let Some(end) = calls.completion(raw) {
+                    history.output.push_str(&end.to_string());
+                    history.output.push('\n');
                 }
             }
             // The outer Direct bubble owns the opening text and images.

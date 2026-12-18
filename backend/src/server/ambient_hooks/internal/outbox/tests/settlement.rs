@@ -389,3 +389,100 @@ fn ambient_outbox_startup_retry_excludes_the_next_planner_turn() {
         );
     }
 }
+
+#[test]
+fn ambient_outbox_startup_retry_freezes_direct_state_before_accepting_followups() {
+    for active_at_startup in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let repo = project.path().to_str().unwrap();
+        let mut runtime = Runtime::open(&root).unwrap();
+        runtime.store.producer = Some(Box::new(Turns(root.clone())));
+        let file = root.join("events.sqlite");
+        let store = Store::open_outbox(&file).unwrap();
+        let db = initialize_database(&root).unwrap();
+        let _inbox = changes::Inbox::register(&root);
+        let encoded = json!({"repository":repo, "definition":{
+            "name":"inspect", "wakeEvent":EVENT, "source":{"type":"internal"}, "triggerScript":"scripts/log.cjs"
+        }}).to_string();
+        changes::subscription(&root, "inspect", Some((repo, &encoded, true)));
+        let graph = Graph {
+            original_goal: "test".into(),
+            nodes: vec![Node {
+                id: "task".into(),
+                task: "test".into(),
+            }],
+            edges: vec![],
+        };
+        let config =
+            serde_json::from_value(json!({"repository":repo,"model":"test/model"})).unwrap();
+        runtime.create(graph, config).unwrap();
+        let run = runtime.state.run_id.clone();
+        runtime.set_route("serial").unwrap();
+        runtime.approve().unwrap();
+        let first = runtime.jobs().unwrap().remove(0);
+        let dir = root.join("sessions").join(&first.execution.id);
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join(format!("pi_{}.jsonl", first.execution.session_id));
+        fs::write(&log, "first\n").unwrap();
+        runtime
+            .finish(&first.execution, Ok((String::new(), "first".into())))
+            .unwrap();
+        runtime.jobs().unwrap();
+        let (seq, _) = store.provisional(&run, TURN).unwrap().unwrap();
+        assert_eq!(terminal(&runtime.state, false), Some((seq, "completed")));
+
+        let follow_up = |rt: &mut Runtime| {
+            rt.intervene("task", "next turn").unwrap();
+            let next = rt.jobs().unwrap().remove(0);
+            assert_eq!(first.execution.session_id, next.execution.session_id);
+            assert_eq!(store.provisional(&run, TURN).unwrap().unwrap().0, seq);
+            fs::write(&log, "first\nnext\n").unwrap();
+            next
+        };
+        let next = active_at_startup.then(|| follow_up(&mut runtime));
+        let source = Connection::open(file).unwrap();
+        source
+            .execute("UPDATE events SET timestamp=-1 WHERE sequence=?1", [seq])
+            .unwrap();
+        let mut recovery = recover(&store, &root).unwrap();
+        assert_eq!(recovery.pending, [(run.clone(), seq)]);
+        source
+            .execute("UPDATE events SET timestamp=1 WHERE sequence=?1", [seq])
+            .unwrap();
+        let next = next.unwrap_or_else(|| follow_up(&mut runtime));
+        assert!(runtime.active());
+        recovery.retry_at = Instant::now();
+        recovery.retry_due(&store, &root);
+        forward(&store, &db, 32).unwrap();
+        assert!(recovery.pending.is_empty());
+        if active_at_startup {
+            // A newer execution already existed at the crash. Replaying only
+            // through the candidate would falsely settle a busy Run.
+            assert!(pending(&db).is_empty());
+        } else {
+            assert_eq!(
+                pending(&db),
+                [(format!("turn:{run}:{seq}"), "inspect".into())]
+            );
+            let path: String = db
+                .query_row("SELECT path FROM internal_pending", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                Origin::from_queue(&path).unwrap().source_log,
+                Some((crate::native::host_path(&log), 6))
+            );
+        }
+
+        runtime
+            .finish(&next.execution, Ok((String::new(), "second".into())))
+            .unwrap();
+        runtime.jobs().unwrap();
+        let (next_seq, _) = store.provisional(&run, TURN).unwrap().unwrap();
+        assert!(next_seq > seq);
+        seal(&store, &root, &runtime.state, false).unwrap();
+        forward(&store, &db, 32).unwrap();
+        assert!(pending(&db).contains(&(format!("turn:{run}:{next_seq}"), "inspect".into())));
+    }
+}

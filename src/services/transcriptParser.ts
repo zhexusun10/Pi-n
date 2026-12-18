@@ -173,7 +173,7 @@ export function parseTranscriptChunkLines(
     flaggedTruncated = false,
     contentIndex?: number,
     phase?: ToolCallPhase,
-    argsMeta?: { parentToolCallId?: string; rawArgsRange?: [number, number]; argsOmitted?: boolean },
+    argsMeta?: { parentToolCallId?: string; restoreStart?: boolean; rawArgsRange?: [number, number]; argsOmitted?: boolean },
   ) => {
     const boundedArgs = truncateToolArgs(args);
     args = boundedArgs.args;
@@ -203,7 +203,15 @@ export function parseTranscriptChunkLines(
           ...(argsOmitted ? { argsOmitted: true } : { argsOmitted: undefined }),
           ...(bodyOmitted ? { bodyOmitted: true } : { bodyOmitted: undefined }),
         };
-        tailItems[tailItems.indexOf(existingInTail)] = updated;
+        const tailIndex = tailItems.indexOf(existingInTail);
+        // Concurrent children can finish in reverse order. When an older
+        // page supplies their starts, restore the order of the original log.
+        if (argsMeta?.restoreStart) {
+          tailItems.splice(tailIndex, 1);
+          currentItems.push(updated);
+        } else {
+          tailItems[tailIndex] = updated;
+        }
         if (updated.status === "running") pendingTools.set(toolCallId, updated);
         else pendingTools.delete(toolCallId);
         return updated;
@@ -557,6 +565,11 @@ export function parseTranscriptChunkLines(
         continue;
       }
 
+      if (event.type === "pi_n_bash_backgrounded") {
+        if (event.toolCallId) addToolCall(event.toolCallId, "bash", {}, "running", false, undefined, "backgrounded");
+        continue;
+      }
+
       // A bounded tail can open in the middle of a long-running tool. Progress
       // still identifies its card even when the start is many megabytes earlier.
       // Do not accumulate cumulative partialResult snapshots as transcript rows.
@@ -573,6 +586,7 @@ export function parseTranscriptChunkLines(
         resetThinkingTags();
         addToolCall(event.toolCallId, event.toolName || "tool", event.args || {}, "running", !!event.argsTruncated, undefined, "executing", {
           parentToolCallId: event.parentToolCallId,
+          restoreStart: Boolean(event.parentToolCallId || event.toolName === "codemode"),
           rawArgsRange: parseRawRange(event.piNRawRange),
           argsOmitted: Boolean(event.piNBodyOmitted),
         });
@@ -603,11 +617,13 @@ export function parseTranscriptChunkLines(
         // actual execution_end when present; its result may carry more detail.
         if (message?.role === "toolResult") {
           const id = message.toolCallId;
-          // A history tail can begin at the standalone image result. Its
-          // matching call may arrive later when earlier pages are prepended.
-          const orphanImage = typeof id === "string" && id && toolReadImage(message.toolName, message.content)
+          // A history tail can begin at a standalone image or Code Mode
+          // diagnostic. Its matching call may arrive on an earlier page.
+          const orphanResult = typeof id === "string" && id &&
+            (toolReadImage(message.toolName, message.content) ||
+              (message.toolName === "codemode" && (message.details?.piNCalls?.issues?.length || message.details?.calls?.length)))
             && findToolCallIndex(currentItems, id) < 0 && (!tailItems || findToolCallIndex(tailItems, id) < 0);
-          if (pendingTools.has(id) || orphanImage) {
+          if (pendingTools.has(id) || orphanResult) {
             pushSessionMessage(message, undefined, undefined, rawRange);
           } else if (message.nestedCalls) {
             // A cold tail may only include the parent's final call record.

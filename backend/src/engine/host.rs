@@ -141,16 +141,16 @@ impl BackgroundBash {
         self.waking || (self.active && !failed)
     }
 
-    pub(super) fn update(&mut self, event: &Value) {
-        if let Some(count) = event["pending"].as_u64() {
-            if let Some(id) = event["toolCallId"].as_str().filter(|id| !id.is_empty()) {
-                self.reported.entry(id.to_owned()).or_insert(false);
-            }
-            self.active = count != 0;
-            // Absolute state makes repeated frames idempotent. Only the
-            // owning extension can acknowledge its own delivery.
-            self.waking = event["waking"] == true;
+    // Project each registration once, even if Pi repeats the absolute job count.
+    pub(super) fn update<'a>(&mut self, event: &'a Value) -> Option<&'a str> {
+        self.active = event["pending"].as_u64()? != 0;
+        self.waking = event["waking"] == true;
+        let id = event["toolCallId"].as_str()?;
+        if !self.active || id.is_empty() || self.owns(id) {
+            return None;
         }
+        self.reported.insert(id.to_owned(), false);
+        Some(id)
     }
 
     pub(super) fn owns(&self, id: &str) -> bool {

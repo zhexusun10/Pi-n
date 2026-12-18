@@ -1,7 +1,8 @@
 import type { TranscriptItem } from "../types";
 
 export function isExecutingBackgroundBash(item: TranscriptItem): boolean {
-  return item.toolName === "bash" && item.toolPhase === "executing" && item.args?.background === true;
+  return item.toolName === "bash" && (item.toolPhase === "backgrounded" ||
+    (item.toolPhase === "executing" && item.args?.background === true));
 }
 
 /**

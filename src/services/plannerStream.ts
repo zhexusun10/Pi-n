@@ -306,7 +306,7 @@ export function applyPlannerToolExecutionStart(
     toolName: pEvent.toolName,
     args: pEvent.args,
     argsTruncated: !!pEvent.argsTruncated,
-    phase: "executing",
+    phase: pEvent.type === "pi_n_bash_backgrounded" ? "backgrounded" : "executing",
   }, prev.plannerMessageStart);
   return {
     ...prev,

@@ -21,7 +21,8 @@ for (const mode of ["serial", "node"]) {
         const body = route.request().postDataJSON();
         requests.push(body);
         const path = body.path.replace(/^\/project\//, "");
-        const lines = Array.from({ length: 850 }, (_, i) => `let n = ${i + 1};`);
+        // Growing the file shifts the 300-line preview window around line 538.
+        const lines = Array.from({ length: revised ? 850 : 550 }, (_, i) => `let n = ${i + 1};`);
         if (revised) lines[537] = "let revised = true;";
         await route.fulfill({ json: { result: { path, content: lines.join("\r\n") } } }).catch(() => {});
       });
@@ -40,6 +41,7 @@ for (const mode of ["serial", "node"]) {
       revised = true;
       await links.first().click();
       await expect(active.locator(".diff-line-code")).toHaveText("let revised = true;");
+      await expect(active).toBeInViewport();
       await links.nth(1).press("Enter");
       await expect(active).toHaveAttribute("data-line", "7");
       assert.equal(requests.at(-1).path, "docs/guide.md");

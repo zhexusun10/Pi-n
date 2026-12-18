@@ -51,6 +51,18 @@ function saveTimeout(path: string, defaultTimeoutSeconds: Timeout, seed = false)
 }
 
 // Older sessions stored the effective timer only in the model's Bash schema.
+// Native Bash and the plugin both say "no default timeout" when the timer
+// is off. The plugin adds a background field or advertises its 20 KiB limit.
+export function timeoutDeclaration(bash: { parameters: unknown; description?: string }) {
+  const schema = bash.parameters as { properties?: { timeout?: { description?: string }; background?: unknown } };
+  const field = schema?.properties?.timeout?.description ?? '';
+  const seconds = /\bdefault ([\d.]+)s\b/.exec(field)?.[1];
+  if (seconds) return { seconds: Number(seconds) };
+  if (schema?.properties?.background || bash.description?.includes('20 KiB')) {
+    return { seconds: field.includes('no default timeout') ? null : undefined };
+  }
+}
+
 function recordedTimeout(manager: Manager, config: Config): Timeout | undefined {
   const entries = manager.getBranch();
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -59,12 +71,8 @@ function recordedTimeout(manager: Manager, config: Config): Timeout | undefined 
     if (message?.role !== 'system') continue;
     const bash = message.toolsAdded?.find(tool => tool.name === 'bash');
     if (!bash) continue;
-    const schema = bash.parameters as { properties?: { timeout?: { description?: string } } };
-    const field = schema?.properties?.timeout?.description ?? '';
-    const seconds = Number(/\bdefault ([\d.]+)s\b/.exec(field)?.[1]);
-    if (config.isValidTimeoutSeconds(seconds)) return seconds;
-    // Native Bash uses the same "no default" field but a different output limit.
-    if (field.includes('no default timeout') && bash.description?.includes('20 KiB')) return null;
+    const seconds = timeoutDeclaration(bash)?.seconds;
+    if (seconds === null || config.isValidTimeoutSeconds(seconds)) return seconds;
     return;
   }
 }

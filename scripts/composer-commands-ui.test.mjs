@@ -859,13 +859,17 @@ test('idle /timeout uses the shared Direct and Planner Run or a specific Compile
   const page = await browser.newPage();
   try {
     const executions = [];
+    let catalogMode;
     await page.route('**/api/*', async route => {
       const body = route.request().postDataJSON();
       let result = {};
       if (route.request().url().endsWith('/provider_auth')) result = { providers: [], models: [] };
       if (route.request().url().endsWith('/extension_command')) {
-        if (body.operation === 'catalog') result = { instance: 'host', commands: [{ name: 'timeout', source: 'extension' }] };
-        if (body.operation === 'execute') executions.push([body.timeoutRunId, body.nodeScope, body.timeoutNodeSessionId]);
+        if (body.operation === 'catalog') {
+          catalogMode = body.mode;
+          result = { instance: 'host', commands: [{ name: 'timeout', source: 'extension' }] };
+        }
+        if (body.operation === 'execute') executions.push([body.timeoutRunId, body.nodeScope, body.timeoutNodeSessionId, catalogMode, body.mode]);
         if (body.operation === 'poll') result = { status: 'complete', events: [] };
       }
       await route.fulfill({ json: { result } });
@@ -882,7 +886,11 @@ test('idle /timeout uses the shared Direct and Planner Run or a specific Compile
       else await expect(composer).toHaveValue('');
       assert.deepEqual(JSON.parse(await page.locator('output').textContent()).calls, []);
     }
-    assert.deepEqual(executions, [['run-a', false, undefined], ['run-a', false, undefined], ['run-a', true, 'session-a']]);
+    assert.deepEqual(executions, [
+      ['run-a', false, undefined, 'graph', 'graph'],
+      ['run-a', false, undefined, 'serial', 'serial'],
+      ['run-a', true, 'session-a', 'graph', 'graph'],
+    ]);
   } finally { await page.close(); }
 });
 

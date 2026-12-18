@@ -125,6 +125,8 @@ export function createPlannerTurn() {
         }
         break;
       }
+      case "pi_n_bash_backgrounded":
+        return { immediate: true, stream: prev => applyPlannerToolExecutionStart(prev, { ...event, toolName: "bash" }) };
       case "tool_execution_start": {
         if (event.args) pending.set(toolKey(event.toolCallId, event.toolName), event.args);
         if (event.toolName === "edit_graph" && !authoritative) edits.start(event.toolCallId);

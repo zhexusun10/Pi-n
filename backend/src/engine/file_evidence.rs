@@ -44,6 +44,10 @@ impl EvidenceBridge {
         }
     }
 
+    pub(super) fn promote_background(&mut self, id: &str) {
+        self.evidence.promote_background(id);
+    }
+
     pub(super) fn finish_background(&mut self, id: &str) {
         self.evidence.finish(&self.root, id);
     }
@@ -203,6 +207,30 @@ mod tests {
         assert_eq!(end[FIELD]["notes.txt"]["item"]["additions"], 1);
         assert!(end[FIELD].get("shared.txt").is_none());
         assert_eq!(end[INCOMPLETE], true);
+    }
+
+    #[test]
+    fn promoted_background_bash_yields_its_sample_slot_to_foreground_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut bridge = EvidenceBridge::new(root.to_owned());
+        for i in 0..8 {
+            let args = json!({"command":format!("echo delayed > job-{i}")});
+            bridge.evidence.begin(root, &i.to_string(), "bash", &args);
+        }
+        bridge.promote_background("3");
+        bridge.evidence.begin(root, "fg", "write", &json!({"path":"notes.txt"}));
+        fs::write(root.join("notes.txt"), "change\n").unwrap();
+        bridge.evidence.finish(root, "fg");
+        let mut end = json!({"type":"tool_execution_end","toolName":"write","toolCallId":"fg"});
+        bridge.insert_result(&mut end);
+        assert_eq!(end[FIELD]["notes.txt"]["item"]["additions"], 1);
+
+        bridge.finish_background("3");
+        let mut done = json!({"type":"tool_execution_end","toolName":"bash","toolCallId":"3"});
+        bridge.insert_result(&mut done);
+        assert_eq!(done[INCOMPLETE], true);
+        assert!(done.get(FIELD).is_none());
     }
 
     #[test]

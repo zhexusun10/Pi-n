@@ -712,6 +712,64 @@ mod tests {
     }
 
     #[test]
+    fn background_bash_oversized_output_in_a_plain_folder_keeps_proven_changes() {
+        use super::super::{operations, parse_jsonl_file_changes};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let work = root.to_str().unwrap();
+        let mut evidence = operations::ToolEvidence::default();
+        for (id, background, size, byte, status) in [
+            ("create", true, 600, b'a', Some("added")),
+            ("append", false, 610, b'a', Some("modified")),
+            ("edge", true, 610, b'b', Some("modified")),
+            ("noop", true, 610, b'b', None),
+        ] {
+            let args = serde_json::json!({"command":"cat source > big.bin", "background":background});
+            let start = serde_json::json!({"type":"tool_execution_start", "toolName":"bash",
+                "toolCallId":id, "args":args});
+            evidence.begin(root, id, "bash", &args);
+            fs::write(root.join("big.bin"), vec![byte; size * 1024]).unwrap();
+            evidence.finish(root, id);
+            assert!(!evidence.take_complete(id));
+            let mut end = serde_json::json!({"type":"tool_execution_end", "toolName":"bash",
+                "toolCallId":id, "isError":id == "edge", "piNFileCoverageIncomplete":true});
+            if let Some(value) = evidence.take(id) {
+                end[operations::FIELD] = value;
+            }
+            let log = format!("{start}\n{end}");
+            let parsed = parse_jsonl_file_changes(&log, "task", "exec", work, work, false);
+            let summary = verify_inner(parsed, &[], &fallback(root), Mode::Freeze).unwrap();
+            assert!(summary.incomplete);
+            if let Some(status) = status {
+                assert_eq!(rows(&summary), [("big.bin".into(), status.into(), 0, 0)]);
+                assert!(end[operations::FIELD]["big.bin"]["patch"].is_null());
+            } else {
+                assert!(end.get(operations::FIELD).is_none());
+                assert!(summary.files.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn background_bash_oversized_output_still_uses_git_line_counts() {
+        use super::super::{operations, parse_jsonl_file_changes};
+        let temp = repo();
+        let root = temp.path();
+        let work = root.to_str().unwrap();
+        let mut evidence = operations::ToolEvidence::default();
+        let args = serde_json::json!({"command":"cat source > src/tracked.css", "background":true});
+        evidence.begin(root, "job", "bash", &args);
+        fs::write(root.join("src/tracked.css"), vec![b'a'; 600 * 1024]).unwrap();
+        evidence.finish(root, "job");
+        let mut end = serde_json::json!({"type":"tool_execution_end", "toolName":"bash",
+            "toolCallId":"job", "piNFileCoverageIncomplete":true});
+        end[operations::FIELD] = evidence.take("job").unwrap();
+        let parsed = parse_jsonl_file_changes(&end.to_string(), "task", "exec", work, work, false);
+        let summary = verify_inner(parsed, &[], &fallback(root), Mode::Freeze).unwrap();
+        assert_eq!(rows(&summary), [("src/tracked.css".into(), "modified".into(), 1, 3)]);
+    }
+
+    #[test]
     fn changing_snapshot_budget_does_not_report_an_untouched_file() {
         let temp = repo();
         let root = temp.path();

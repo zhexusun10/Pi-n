@@ -951,7 +951,13 @@ impl Store {
     }
 
     pub(crate) fn load_weighted(&self, run_id: &str) -> Result<Option<ReplayedRun>, String> {
-        self.replay(run_id, None)
+        self.replay(run_id, None, None)
+    }
+
+    /// Recover the business state visible at startup. A retry may run after a
+    /// new input changed the phase or replaced the current checkpoint.
+    pub(crate) fn load_for_outbox(&self, run_id: &str, through: i64) -> Result<Option<Snapshot>, String> {
+        Ok(self.replay(run_id, None, Some(through))?.map(|replay| replay.state))
     }
 
     pub(crate) fn head_stamp(&self) -> Result<heads::HeadStamp, String> {
@@ -962,7 +968,7 @@ impl Store {
     /// not the complete event list, attachment bodies, logs or accounting.
     pub(crate) fn load_for_retention(&self, run_id: &str) -> Result<(Snapshot, BTreeSet<String>), String> {
         let mut heads = BTreeSet::new();
-        let replay = self.replay(run_id, Some(&mut heads))?.ok_or("Run not found")?;
+        let replay = self.replay(run_id, Some(&mut heads), None)?.ok_or("Run not found")?;
         Ok((replay.state, heads))
     }
 
@@ -970,8 +976,10 @@ impl Store {
         &self,
         run_id: &str,
         mut covered_heads: Option<&mut BTreeSet<String>>,
+        through: Option<i64>,
     ) -> Result<Option<ReplayedRun>, String> {
         let restore_details = covered_heads.is_none();
+        let restore_metrics = restore_details && through.is_none();
         let mut replay_bytes = std::mem::size_of::<Snapshot>();
         #[cfg(test)]
         ACCESS_COUNTS.with_borrow_mut(|counts| counts.replays += 1);
@@ -993,6 +1001,7 @@ impl Store {
             let Some(repairs) = repairs else { return Ok(None) };
             let checkpoint = if restore_details {
                 self.load_valid_checkpoint(run_id)
+                    .filter(|(seq, _)| through.is_none_or(|end| *seq <= end))
             } else {
                 self.read_checkpoint(run_id, false)
             };
@@ -1018,7 +1027,7 @@ impl Store {
             // RecoveryQueued also checks earlier passive NodeMessaged records
             // to distinguish queued messages from active follow-ups.
             let sql = if restore_details {
-                "SELECT sequence, timestamp, payload FROM events WHERE run_id=?1 ORDER BY sequence"
+                "SELECT sequence, timestamp, payload FROM events WHERE run_id=?1 AND sequence<=?2 ORDER BY sequence"
             } else {
                 // Never deserialize an entire checkpointed graph just for its
                 // Git reference. A missing *required* head must fail the scan;
@@ -1038,7 +1047,7 @@ impl Store {
             };
             let mut statement = self.connection.prepare_cached(sql).map_err(|e| e.to_string())?;
             let mut rows = if restore_details {
-                statement.query([run_id])
+                statement.query(params![run_id, through.unwrap_or(i64::MAX)])
             } else {
                 statement.query(params![run_id, sequence])
             }.map_err(|e| e.to_string())?;
@@ -1095,13 +1104,14 @@ impl Store {
                 };
                 if retain { state.events.push(event); }
             }
-            if restore_details {
+            // Accounting and transcript lengths describe the current Run only.
+            if restore_metrics {
                 state.warm_usage = self.warm_usage(run_id)?;
                 self.restore_log_bytes(&mut state)?;
             }
             (state, sequence, repairs)
         };
-        if restore_details {
+        if restore_metrics {
             state.rebuild_planning_turns();
             state.backfill_consumed_tokens();
             state.rebuild_run_metrics();
@@ -1418,6 +1428,22 @@ mod load_snapshot_tests {
         store.save_checkpoint(&state, false);
         assert!(store.load_valid_checkpoint("inline").is_some());
         assert_eq!(sequences(), [1, 3]);
+    }
+
+    #[test]
+    fn history_replay_outbox_ignores_a_checkpoint_written_after_startup() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let mut state = Snapshot { run_id: "run".into(), ..Default::default() };
+        store.append(&mut state, EventKind::Paused { paused: true }).unwrap();
+        let through = store.head_stamp().unwrap().sequence;
+        store.append(&mut state, EventKind::Paused { paused: false }).unwrap();
+        store.save_checkpoint(&state, false);
+        assert!(store.load_valid_checkpoint("run").unwrap().0 > through);
+
+        let startup = store.load_for_outbox("run", through).unwrap().unwrap();
+        assert!(startup.paused);
+        assert_eq!(startup.events.last().unwrap().sequence, through);
+        assert!(!store.load("run").unwrap().paused);
     }
 
     #[test]

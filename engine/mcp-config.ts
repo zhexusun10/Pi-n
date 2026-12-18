@@ -8,8 +8,13 @@ import { CONFIG_DIR_NAME, loadMcpConfig, mcpNamespace, validateMcpServerConfig,
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// Apply the session's policy to a copy after merging all trusted overrides.
-export function withoutCodemode(config: McpServerEntry['config']): McpServerEntry['config'] {
+// File entries and pi.registerMcpServer() use the same session policy.
+export function applyMcpExposure(config: McpServerEntry['config'], mode: CodeMode | undefined,
+  autoEnableCodemode: boolean | undefined): McpServerEntry['config'] {
+  if (mode !== 'off') {
+    return autoEnableCodemode === false && config.exposure === undefined
+      ? { ...config, exposure: 'deferred' } : config;
+  }
   const result = { ...config };
   if (!result.exposure || result.exposure === 'codemode') result.exposure = 'deferred';
   if (result.toolExposure) {
@@ -97,13 +102,9 @@ function resolveMcpConfig(options: McpOptions, onAccepted?: (name: string, scope
   }
   // Resolve the preference after all layers. Without a discovery tool, Pi's
   // default codemode exposure would advertise tools the model can't reach.
-  if (options.codeMode === 'off') {
-    autoEnableCodemode = false;
-    for (const entry of servers.values()) entry.config = withoutCodemode(entry.config);
-  } else if (autoEnableCodemode === false) {
-    for (const entry of servers.values()) {
-      if (entry.config.exposure === undefined) entry.config = { ...entry.config, exposure: 'deferred' };
-    }
+  if (options.codeMode === 'off') autoEnableCodemode = false;
+  for (const entry of servers.values()) {
+    entry.config = applyMcpExposure(entry.config, options.codeMode, autoEnableCodemode);
   }
   const config: LoadedMcpConfig = {
     servers: [...servers.values()], errors,

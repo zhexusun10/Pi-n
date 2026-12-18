@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- ACP checks `/timeout` against the running session before dispatch. Unavailable commands stay out of model prompts. Idle Planner commands respect the same project settings as the active Planner.
+- Code Mode only lists connected MCP tools in the first script prompt and hides their direct declarations. Servers registered by extensions follow the same discovery settings as file-based servers.
+- Code Mode shows caught connection errors and truncated output. Loading earlier pages keeps nested calls with the script that started them.
+- Bash commands moved to the background stay visible until completion. Reload cancels them once, large escaped notifications retain a full log, and Direct forks show results delivered before the selected reply.
+- Resuming a legacy Code Mode session preserves its Bash timeout. Folders without Git retain verified large-file changes even when a full diff is unavailable.
+- Hook retries preserve the completed Direct turn when a follow-up starts during recovery.
+- Harness clears stale MCP settings when the mode changes. Reopening a file link centers the cited line after the file grows.
 - Planner and Graph workspaces preserve structured results from Bash, image tools, MCP and extensions when mapping paths for Code Mode scripts.
 - In Auto mode, switching Code Mode during a session refreshes the Bash instructions and preserves the session’s background job setting when the timeout plugin resumes.
 - `/timeout` changes the current session and the default for new sessions. Other sessions keep their timers across reloads and resumes. Changing the timer preserves the Bash tool definition used for prompt caching.

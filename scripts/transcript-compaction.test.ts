@@ -12,6 +12,7 @@ import { translate } from "../src/i18n/index.ts";
 import { dispatchTiming, markTextPaint, timingPercentiles } from "../src/services/turnTiming.ts";
 import { createPlannerTurn } from "../src/features/planner/domain/plannerTurn.ts";
 import { summarizeActivityGroup } from "../src/services/activitySummary.ts";
+import { extractHydratedCardPatches } from "../src/services/cardHydration.ts";
 import {
   applyPlannerAssistantMessageEnd,
   applyPlannerCompaction,
@@ -43,6 +44,79 @@ const parse = (events: unknown[], state = freshState()) =>
     state,
     { showUserTurns: false, skipFirstUser: false },
   );
+
+test("Code Mode keeps caught MCP failures without executions in Planner and session replay", () => {
+  const script = { toolName: "codemode", toolCallId: "script" };
+  const missing = { id: "script/?", name: "docs__search", status: "error", args: "private", error: "connection refused" };
+  const calls = [missing, { id: "script/1", name: "read", status: "ok" }, { ...missing, status: "cancelled" }];
+  const issues = [
+    { index: 0, name: missing.name, status: "error", error: missing.error },
+    { index: 2, name: missing.name, status: "cancelled", error: missing.error },
+  ];
+  for (const details of [{ calls }, { piNCalls: { total: 3, failed: 2, issues } }]) {
+    const child = { toolName: "read", toolCallId: "script/1", parentToolCallId: script.toolCallId };
+    const events = [
+      { type: "tool_execution_start", ...script },
+      { type: "tool_execution_end", ...child, result: { content: [{ type: "text", text: "file" }] } },
+      { type: "tool_execution_end", ...script, result: { details, content: [{ type: "text", text: "done" }] } },
+    ] as const;
+    const consume = createPlannerTurn();
+    let live = initialPlannerStream;
+    for (const event of events) live = consume({ type: "planner", event }, true).stream!(live);
+    const result = { role: "toolResult", ...script, details };
+    const coldTail = parse([{ type: "message_end", message: result }]).currentItems;
+    assert.equal(visibleTranscriptRows(coldTail).rows[0].codeModeChildren?.[0].result, missing.error);
+    const session = parse([{ type: "message", message: { ...result,
+      nestedCalls: { calls: [{ id: "script/1", name: "read", status: "ok" }] } } }]).currentItems;
+    for (const items of [live.items, parse([...events]).currentItems, session]) {
+      const [item] = visibleTranscriptRows(items).rows;
+      assert.equal(item.status, "success");
+      const children = item.codeModeChildren!;
+      assert.deepEqual(children.map(child => child.status), ["error", "success", "interrupted"]);
+      assert.equal(children[0].result, "connection refused");
+      assert.notEqual(children[0].id, children[2].id);
+      assert.ok(!JSON.stringify(item).includes("private"));
+    }
+  }
+});
+
+test("Code Mode restores indirect children and parallel launch order after prepending starts", () => {
+  const script = { toolName: "codemode", toolCallId: "script" };
+  const first = { toolName: "custom", toolCallId: "script/1", parentToolCallId: "script" };
+  const second = { toolName: "read", toolCallId: "script/2", parentToolCallId: "script" };
+  const grandchild = { toolName: "read", toolCallId: "script/1/1", parentToolCallId: "script/1" };
+  const starts = [script, first, second, grandchild].map(call => ({ type: "tool_execution_start", ...call }));
+  const ends = [second, grandchild, first, script].map(call => ({
+    type: "tool_execution_end", ...call, result: { content: [{ type: "text", text: call.toolCallId }] },
+  }));
+  const tail = parse(ends).currentItems;
+  const partial = visibleTranscriptRows(tail).rows;
+  assert.equal(partial.length, 1);
+  assert.equal(partial[0].codeModeChildren?.length, 3);
+  const front = parseTranscriptChunkLines(starts.map(line), [], new Map(), freshState(),
+    { showUserTurns: false, skipFirstUser: false }, tail).currentItems;
+  for (const items of [[...front, ...tail], parse([...starts, ...ends]).currentItems]) {
+    const rows = visibleTranscriptRows(items).rows;
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].codeModeChildren?.map(child => child.result), ["script/1", "script/2", "script/1/1"]);
+  }
+});
+
+test("Code Mode and MCP preserve Pi truncation warnings in Planner, replay and hydration", () => {
+  const warning = "Warning: truncated output (original token count: 80000)\nTotal output lines: 1\n\n...";
+  for (const toolName of ["codemode", "mcp__docs__search"]) {
+    const prefix = toolName === "codemode" ? "Script completed\nWall time 0.1 seconds\nOutput:\n" : "";
+    for (const details of [{}, { truncation: { truncated: false } }]) {
+      const event = { type: "tool_execution_end" as const, toolName, toolCallId: "call", result: { details,
+        content: [{ type: "text", text: prefix + warning + "\n\n[Full output: full.txt (read with offset/limit)]" }] } };
+      const live = createPlannerTurn()({ type: "planner", event }, true).stream!(initialPlannerStream);
+      const expected = !("truncation" in details);
+      assert.equal(live.items[0].truncated, expected);
+      assert.equal(parse([event]).currentItems[0].truncated, expected);
+      assert.equal(extractHydratedCardPatches(line(event), []).get("tool:call")?.truncated, expected);
+    }
+  }
+});
 
 test("standalone read image results agree in the live Planner, replay and a paged tail", () => {
   const start = { type: "tool_execution_start" as const, toolName: "read", toolCallId: "shot", args: { path: "shot.png" } };

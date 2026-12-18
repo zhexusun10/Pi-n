@@ -13,7 +13,7 @@ import {
   type BashTimeoutBridge, type ExtensionAPI, type ExtensionContext, type InlineExtension, type SessionStartEvent,
 } from './pi-compat.ts';
 import { fastId, readExtensionPreferences } from './extension-preferences.mjs';
-import { loadPiNMcpConfig, withoutCodemode } from './mcp-config.ts';
+import { applyMcpExposure, loadPiNMcpConfig } from './mcp-config.ts';
 import { hasConfiguredDedicatedSearchApiInDir, publicConsentInDir } from './search-credentials.mjs';
 import workspacePolicy, { createWorkspacePolicy } from './prompt-extension.ts';
 
@@ -386,6 +386,70 @@ export async function prepareHostExtensions(directory: string, role: string) {
 
 export type PreparedExtensions = Awaited<ReturnType<typeof prepareHostExtensions>>;
 
+// Pi lists Code Mode namespaces before MCP so MCP can skip duplicate listings.
+// MCP then waits for direct servers, which may add tools or activate Code Mode.
+// Keep Pi's own section and its hidden-declaration set in sync for this prompt.
+function discoveryExtensions(mode: CodeMode, directory: string, bridge?: BashTimeoutBridge) {
+  const refresh = new WeakMap<object, () => void>();
+  let registration = 0;
+  const codemode = (pi: ExtensionAPI) => {
+    if (mode === 'off') return;
+    if (mode !== 'auto') {
+      const activate = () => {
+        const active = pi.getActiveTools();
+        if (!active.includes('codemode')) pi.setActiveTools([...active, 'codemode']);
+      };
+      pi.on('session_start', activate);
+      pi.on('before_agent_start', activate);
+    }
+    const install = createCodemodeExtension(mode === 'auto' ? {} : { mode });
+    return install({
+      ...pi,
+      on: new Proxy(pi.on, {
+        apply(register, _, [name, handler]) {
+          if (name !== 'before_agent_start') return Reflect.apply(register, pi, [name, handler]);
+          return pi.on('before_agent_start', (event, ctx) => {
+            bridge?.suspendForCodeMode?.(ctx);
+            const listed = registration;
+            const active = pi.getActiveTools().includes('codemode');
+            refresh.set(event.systemPromptOptions, () => {
+              if (active && listed === registration) return;
+              if (!pi.getActiveTools().includes('codemode')) return;
+              bridge?.suspendForCodeMode?.(ctx);
+              return handler(event, ctx);
+            });
+            return handler(event, ctx);
+          });
+        },
+      }),
+    });
+  };
+  const mcp = async (pi: ExtensionAPI) => {
+    let autoEnableCodemode: boolean | undefined;
+    await createMcpExtension({
+      loadConfig: ctx => {
+        const config = loadPiNMcpConfig({
+          codeMode: mode, globalDir: globalAgentDir(), agentDir: directory, cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted(),
+        });
+        autoEnableCodemode = config.autoEnableCodemode;
+        return config;
+      },
+    })({
+      ...pi,
+      // Demoted direct tools add a script namespace without changing active names.
+      registerTool(tool) {
+        pi.registerTool(tool);
+        registration++;
+      },
+      getMcpServers: () => pi.getMcpServers().map(server => ({
+        ...server, config: applyMcpExposure(server.config, mode, autoEnableCodemode),
+      })),
+    });
+    pi.on('before_agent_start', event => refresh.get(event.systemPromptOptions)?.());
+  };
+  return { codemode, mcp };
+}
+
 export async function executionResources(args: string[], directory: string, role = process.env.PI_N_MODE,
   prepared?: PreparedExtensions) {
   // Standalone main-composer commands share Direct's settings surface, not
@@ -517,45 +581,18 @@ export async function executionResources(args: string[], directory: string, role
     if (discoverExtensions && (getOverride(state, fastId) ?? bundledDefault(fastId))) {
       extensions.push(bundledFast);
     }
-    // In auto mode the built-in writes its tool list before MCP and timeout
-    // run. Restore native Bash first so the very first script gets the right
-    // schema after a late activation. Preserve the built-in's opt-out/replacement.
-    if (codeMode === 'auto' && bashTimeoutBridge && extensions.includes('builtin:codemode')) {
-      extensionFactories.push({ name: 'codemode', builtin: true, replaceable: true, factory: pi => {
-        pi.on('before_agent_start', (_event, ctx) => bashTimeoutBridge.suspendForCodeMode?.(ctx));
-        return createCodemodeExtension()(pi);
-      } });
-    }
-    // Explicit modes use Pi's implementation with a per-session override.
-    if (discoverExtensions && codeMode !== 'auto') {
-      const index = extensions.indexOf('builtin:codemode');
+    const discovery = discoveryExtensions(codeMode, directory, bashTimeoutBridge);
+    const index = extensions.indexOf('builtin:codemode');
+    if (codeMode === 'auto' && index >= 0) {
+      // Preserve Pi's built-in opt-out and replacement semantics.
+      extensionFactories.push({ name: 'codemode', builtin: true, replaceable: true, factory: discovery.codemode });
+    } else if (discoverExtensions && codeMode !== 'auto') {
       if (index >= 0) extensions.splice(index, 1);
-      if (forceCodeMode) {
-        extensionFactories.push({ name: 'pi-n-codemode', factory: async pi => {
-          const activate = () => {
-            const active = pi.getActiveTools();
-            if (!active.includes('codemode')) pi.setActiveTools([...active, 'codemode']);
-          };
-          pi.on('session_start', activate);
-          pi.on('before_agent_start', activate);
-          await createCodemodeExtension({ mode: codeMode })(pi);
-        } });
-      }
+      if (forceCodeMode) extensionFactories.push({ name: 'pi-n-codemode', factory: discovery.codemode });
     }
-    // Keep credentials in Pi^n's dedicated agent directory; read global MCP
-    // config fresh, then let dedicated/project entries win name collisions.
     if (extensions.includes('builtin:mcp')) {
       extensions.splice(extensions.indexOf('builtin:mcp'), 1);
-      const mcp = createMcpExtension({
-        loadConfig: ctx => loadPiNMcpConfig({
-          codeMode,
-          globalDir: globalAgentDir(), agentDir: directory, cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted(),
-        }),
-      });
-      extensionFactories.push({ name: 'pi-n-mcp', factory: codeMode !== 'off' ? mcp : pi => mcp({
-        ...pi,
-        getMcpServers: () => pi.getMcpServers().map(server => ({ ...server, config: withoutCodemode(server.config) })),
-      }) });
+      extensionFactories.push({ name: 'pi-n-mcp', factory: discovery.mcp });
     }
   }
   if (simpleTimeoutEnabled && bashTimeoutBridge) {

@@ -1098,6 +1098,91 @@ test('Code Mode uses native Bash and hides direct declarations only for the scri
   }
 });
 
+test('first prompt includes late MCP tools in Code Mode and discovers extension servers with auto activation disabled', async t => {
+  const { createHarness } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { DefaultResourceLoader } = await import('../pi/packages/coding-agent/src/index.ts');
+  const { parsePiArgs } = await import('../engine/pi-compat.ts');
+  const { builtInExtensions } = await import('../pi/packages/coding-agent/src/extensions/index.ts');
+  const { fauxAssistantMessage, getCurrentTools, getCurrentSystemPrompt } = await import('../pi/packages/ai/src/index.ts');
+  const f = fixture();
+  const env = { PI_N_AGENT_KIND: 'serial', PI_N_MODE: 'node', PI_CODING_AGENT_DIR: f.own,
+    PI_N_EXECUTION_KIND: 'source', PI_TIMEOUT_SETTINGS: join(f.own, 'timeout.json') };
+  const original = new Map(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const [key, value] of original) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    f.close();
+  });
+  const stub = join(f.base, 'tools.mjs');
+  writeFileSync(stub, `
+    import { createInterface } from 'node:readline';
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method, params } = JSON.parse(line);
+      if (id === undefined) continue;
+      let result = {};
+      if (method === 'initialize') result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} },
+        serverInfo: { name: 'demo', version: '1.0.0' } };
+      if (method === 'tools/list') result = { tools: [{ name: 'lookup', description: 'Look up a document',
+        inputSchema: { type: 'object', properties: { [process.argv[2]]: { type: 'integer' } } } }] };
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    }
+  `);
+  for (const source of ['direct', 'demoted', 'only-demoted', 'extension', 'late-extension'] as const) {
+    const registered = source.endsWith('extension');
+    // A parameter name with spaces forces Pi to demote a direct tool to Code Mode.
+    const server = { command: process.execPath, args: [stub, source.endsWith('demoted') ? 'document id' : 'id'] };
+    const codeMode = source === 'direct' || source === 'only-demoted' ? 'only' : 'auto';
+    writeFileSync(join(f.own, 'extensions.json'), JSON.stringify({ codeMode, overrides: { [webSearchId]: false } }));
+    writeFileSync(join(f.global, 'mcp.json'), JSON.stringify(registered ? { autoEnableCodemode: false }
+      : { mcpServers: { demo: { ...server, exposure: 'direct' } } }));
+    const resources = await executionResources([], f.own, 'node');
+    const args = parsePiArgs(resources.args);
+    let register!: () => void;
+    const resourceLoader = new DefaultResourceLoader({
+      cwd: f.workspace, agentDir: f.own, noExtensions: true, noSkills: true, additionalExtensionPaths: args.extensions,
+      extensionFactories: [...builtInExtensions, ...resources.extensionFactories, pi => {
+        register = () => pi.registerMcpServer('demo', server);
+        if (source === 'extension') register();
+      }],
+    });
+    await resourceLoader.reload();
+    assert.deepEqual(resourceLoader.getExtensions().errors, []);
+    const harness = await createHarness({ resourceLoader, excludedToolNames: args.excludeTools,
+      settings: { codemode: { mode: source === 'demoted' ? 'only' : 'on' } } });
+    const { session } = harness;
+    try {
+      await session.bindExtensions({});
+      if (source === 'late-extension') {
+        assert.ok(!session.getActiveToolNames().includes('tool_search'));
+        register();
+      }
+      if (registered) await t.waitFor(() => assert.ok(session.getToolDefinition('mcp__demo__lookup')));
+      let declared: string[] = [];
+      let prompt = '';
+      harness.setResponses([context => {
+        declared = getCurrentTools(context.messages).map(tool => tool.name);
+        prompt = getCurrentSystemPrompt(context.messages);
+        return fauxAssistantMessage('done');
+      }]);
+      await session.prompt('probe');
+      if (registered) {
+        assert.ok(declared.includes('tool_search') && !declared.includes('codemode'), source);
+        assert.match(prompt, /mcp__demo \(tool_search\)/);
+      } else {
+        assert.deepEqual(declared, ['codemode'], source);
+        assert.match(prompt, /<codemode>[\s\S]*### `bash`/);
+        assert.doesNotMatch(prompt, /20 KiB|background=true/);
+        assert.match(prompt, source === 'direct' ? /mcp__demo__lookup/ : /mcp__demo/);
+      }
+    } finally {
+      await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+      harness.cleanup();
+    }
+  }
+});
+
 test('MCP Code Mode defaults on for one server and Settings can select tool search', async () => {
   const f = fixture();
   try {

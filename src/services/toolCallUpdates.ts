@@ -1,7 +1,7 @@
 import type { TranscriptItem } from "../types";
 import { createUuid } from "../lib/uuid";
 
-export type ToolCallPhase = "generating" | "pending" | "executing";
+export type ToolCallPhase = NonNullable<TranscriptItem["toolPhase"]>;
 
 /** Content indices are only unique within one assistant message. An ID, when
  * present, remains authoritative across message_end and execution events. */
@@ -19,21 +19,34 @@ export function findToolCallIndex(items: readonly TranscriptItem[], toolCallId?:
     (!item.toolCallId || !toolCallId || item.toolCallId === toolCallId));
 }
 
-/** Raw events include nested arguments and errors. Keep just the same counts
- * as the compact transcript so large batches do not duplicate child data. */
+/** Match the compact projection for raw Pi session entries, including pending
+ * MCP failures and model calls that never produced child execution events. */
 export function codeModeSummary(toolName: string, details?: {
-  calls?: unknown; piNCalls?: { total: number; failed: number };
+  calls?: unknown; piNCalls?: { total: number; failed: number; issues?: unknown };
 }): TranscriptItem["codeModeCalls"] {
   if (toolName !== "codemode") return;
+  const raw = Array.isArray(details?.calls) ? details.calls : undefined;
   const counts = details?.piNCalls;
-  if (counts && Number.isSafeInteger(counts.total) && Number.isSafeInteger(counts.failed) &&
-      counts.failed >= 0 && counts.failed <= counts.total) return { total: counts.total, failed: counts.failed };
-  if (!Array.isArray(details?.calls)) return;
-  let failed = 0;
-  for (const call of details.calls) {
-    if (call?.status === "error" || call?.status === "cancelled") failed++;
+  if (!raw && (!counts || !Number.isSafeInteger(counts.total) || !Number.isSafeInteger(counts.failed) ||
+      counts.failed < 0 || counts.failed > counts.total)) return;
+  const total = raw?.length ?? counts!.total;
+  let failed = raw ? 0 : counts!.failed;
+  const issues: NonNullable<TranscriptItem["codeModeCalls"]>["issues"] = [];
+  const records = raw ?? (Array.isArray(counts?.issues) ? counts.issues : []);
+  for (const [index, call] of records.entries()) {
+    if (call?.status !== "error" && call?.status !== "cancelled") continue;
+    if (raw) failed++;
+    if (issues.length >= Math.min(failed, 256) || typeof call.name !== "string") continue;
+    if (typeof call.id === "string" && !call.id.endsWith("/?") && !call.name.startsWith("models.")) continue;
+    const ordinal = raw ? index : call.index;
+    if (!Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= total) continue;
+    issues.push({
+      index: ordinal, name: call.name.slice(0, 200), status: call.status,
+      error: typeof call.error === "string" ? call.error.slice(0, 500) : undefined,
+      durationMs: Number.isFinite(call.durationMs) && call.durationMs >= 0 ? Math.round(call.durationMs) : undefined,
+    });
   }
-  return { total: details.calls.length, failed };
+  return { total, failed, ...(issues.length ? { issues } : {}) };
 }
 
 export interface ToolCallUpdate {
@@ -46,7 +59,7 @@ export interface ToolCallUpdate {
   phase: ToolCallPhase;
 }
 
-const phaseOrder: Record<ToolCallPhase, number> = { generating: 0, pending: 1, executing: 2 };
+const phaseOrder: Record<ToolCallPhase, number> = { generating: 0, pending: 1, executing: 2, backgrounded: 3 };
 
 /** A later event never rewinds a card that already advanced. Undefined updates
  * keep whatever the row already knows (for example a bare execution update). */

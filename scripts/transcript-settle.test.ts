@@ -7,7 +7,8 @@ import { t } from "../src/i18n/index.ts";
 import { extractHydratedCardPatches } from "../src/services/cardHydration.ts";
 import { settleInterruptedItems } from "../src/services/transcriptSettle.ts";
 import { applyPlannerAssistantMessageEnd, applyPlannerToolExecutionStart, applyPlannerUserMessageStart, initialPlannerStream } from "../src/services/plannerStream.ts";
-import type { TranscriptItem } from "../src/types.ts";
+import { createPlannerTurn } from "../src/features/planner/domain/plannerTurn.ts";
+import type { PlannerAgentEvent, TranscriptItem } from "../src/types.ts";
 
 const line = (event: unknown) => JSON.stringify(event) + "\n";
 const update = (type: string, contentIndex: number, extra = {}) => ({
@@ -81,6 +82,40 @@ test("background Bash runs across model turns and settles once with its actual o
     assert.ok(html.includes(`>${label}<`));
     assert.equal(extractHydratedCardPatches(line(end), []).get("tool:job")?.truncated, false);
   }
+});
+
+test("steered Bash stays live through follow-ups and replay without rewriting the command", () => {
+  const args = { command: "echo late > file", background: false };
+  const call = { toolName: "bash", toolCallId: "later" };
+  const promoted = { type: "pi_n_bash_backgrounded", toolCallId: "later" } as const;
+  const waiting: PlannerAgentEvent[] = [
+    { type: "tool_execution_start", ...call, args },
+    { type: "tool_execution_start", toolName: "bash", toolCallId: "other", args },
+    promoted, promoted,
+    { type: "message_start", message: { role: "user", content: "continue" } },
+    { type: "agent_end" }, { type: "agent_settled" },
+  ];
+  const end: PlannerAgentEvent = { type: "tool_execution_end", ...call, durationMs: 700,
+    result: { content: [{ type: "text", text: "done" }], details: { bashStatus: "completed", exitCode: 0 } } };
+  const live = render(waiting, false);
+  assert.ok(live.includes(t("后台执行中…")));
+  assert.equal(live.match(/tool-status interrupted/g)?.length, 1);
+  assert.ok(render(waiting.slice(2), false).includes(t("后台执行中…")), "tail starts after launch");
+  assert.equal(render([...waiting, { type: "pi_n_process_exited" }], false).match(/tool-status interrupted/g)?.length, 2);
+  const complete = render([...waiting, end, promoted], false);
+  assert.equal(complete.match(/tool-status success/g)?.length, 1);
+  assert.doesNotMatch(complete, /tool-status running/);
+
+  const consume = createPlannerTurn();
+  let planner = initialPlannerStream;
+  for (const event of waiting) planner = consume({ type: "planner", event }, false).stream!(planner);
+  assert.deepEqual(planner.tools.map(t => t.status), ["running", "interrupted"]);
+  assert.deepEqual(planner.tools[0].args, args);
+  assert.equal(planner.tools[0].toolPhase, "backgrounded");
+  planner = consume({ type: "planner", event: end }, false).stream!(planner);
+  assert.equal(planner.tools[0].status, "success");
+  assert.equal(planner.tools[0].result, "done");
+  assert.deepEqual(planner.tools[0].args, args);
 });
 
 test("a follow-up in the same live execution settles only the preceding unfinished calls", () => {

@@ -418,12 +418,17 @@ test("Harness offers four Code Mode options and persists the selection across Se
   let codeMode;
   const writes = [];
   const refresh = Promise.withResolvers();
+  let failDiscovery = false;
   let reads = 0;
   const { context, page } = await app(async (route, command, body) => {
     if (command !== "pi_extensions") return false;
     if (body.operation === "mcp_catalog") {
       if (++reads === 2) await refresh.promise;
       assert.equal(body.repository, repository);
+      if (failDiscovery) {
+        await route.fulfill({ status: 400, json: { error: "MCP list unavailable" } });
+        return true;
+      }
       const override = reads >= 2;
       const enabled = codeMode !== "off";
       await route.fulfill({ json: { result: { errorCount: 0, autoEnableCodemode: enabled && !override,
@@ -468,6 +473,7 @@ test("Harness offers four Code Mode options and persists the selection across Se
     const modes = ["Off", "Auto", "Always on", "Code Mode only"];
     for (const label of modes) {
       const previousReads = reads;
+      failDiscovery = label === "Auto";
       await field.click();
       const menu = page.getByRole("listbox", { name: "Code Mode" });
       assert.deepEqual(await menu.getByRole("option").allInnerTexts(), modes);
@@ -475,6 +481,15 @@ test("Harness offers four Code Mode options and persists the selection across Se
       await until(async () => await field.isEnabled() && await field.innerText() === label);
       assert.equal((await harness.innerText()).includes("pi-simple-timeout"), label !== "Off");
       await until(() => reads > previousReads && reload.isEnabled());
+      if (failDiscovery) {
+        await harness.getByText(/MCP list unavailable/).waitFor();
+        assert.equal(await search.count(), 0, "Off's tool search preview must not appear under Auto");
+        assert.equal(await harness.getByText(/mcp.json file for Project disables/).count(), 0);
+        failDiscovery = false;
+        await reload.click();
+        await search.waitFor();
+        await harness.getByText(/MCP list unavailable/).waitFor({ state: "hidden" });
+      }
       assert.match(await search.innerText(), label === "Off" ? /Tool search · Per-tool overrides/ : /Code Mode · Per-tool overrides/);
       assert.equal(await page.getByText(/Enable Code Mode manually/).count(), label === "Auto" ? 1 : 0);
       assert.equal(await page.getByText(/mcp.json file for Project disables/).count(), label === "Auto" ? 1 : 0);
