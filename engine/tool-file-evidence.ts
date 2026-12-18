@@ -1,4 +1,5 @@
 import { isBackgroundScriptCall, executionToolCallId, type ExtensionAPI } from './pi-compat.ts';
+import { isPromotedResult } from './steer-tools.ts';
 type EvidenceUI = { confirm(title: string, message: string, options: { signal: AbortSignal }): Promise<boolean> };
 
 // The pinned Pi RPC transport exposes an awaitable request/response through
@@ -44,7 +45,15 @@ export function registerToolFileEvidence(pi: ExtensionAPI) {
       else if (needsFinish === undefined) discard(ctx.ui, id);
     }
   });
+  // Steer receipts bypass result middleware. Retire the local marker here;
+  // the RPC owner takes the exit sample even if the command is stopped.
+  pi.on('tool_execution_end', (event, ctx) => {
+    if (event.toolName === 'bash' && event.result.details?.bashStatus === 'background') {
+      pending.delete(executionToolCallId(ctx.sessionManager, event.toolCallId));
+    }
+  });
   pi.on('tool_result', async (event, ctx) => {
+    if (isPromotedResult(event.toolCallId)) return;
     const id = executionToolCallId(ctx?.sessionManager, event.toolCallId);
     if (ctx.mode !== 'rpc' || !pending.delete(id)) return;
     // Only a launch receipt defers the second sample to the RPC owner.

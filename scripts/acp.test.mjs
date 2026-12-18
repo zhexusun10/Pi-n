@@ -227,6 +227,34 @@ test('ACP Bash honors the session trust decision with the timeout plugin in and 
   }
 });
 
+for (const version of [1, 2]) test(`ACP v${version} keeps repeated provider tool IDs distinct and stable for approvals, live events and replay`, { timeout: 30000 }, async t => {
+  const f = await fixture();
+  let api = await connect(f, version);
+  t.after(async () => { try { await api.close(); } finally { f.close(); } });
+  const project = { cwd: f.project, mcpServers: [] };
+  const { sessionId } = await api.call('session/new', project);
+  f.allow = true;
+  const ids = [];
+  for (let n = 0; n < 2; n++) {
+    // The fixture derives IDs from the request count. Force the same raw ID.
+    f.requests.length = 0;
+    api.updates.length = 0;
+    await ask(api, sessionId, 'write-proof');
+    if (version === 2) await t.waitFor(() => assert.equal(api.updates.at(-1)?.state, 'idle'), { timeout: 12000 });
+    const approval = api.approvals.at(-1);
+    const id = (version === 2 ? approval.subject : approval).toolCall.toolCallId;
+    ids.push(id);
+    assert.deepEqual(api.updates.filter(u => u.toolCallId).map(u => u.toolCallId), [id, id, id]);
+    assert.equal(f.requests.at(-1).messages.at(-1).tool_call_id, 'call-1');
+  }
+  assert.notEqual(ids[0], ids[1]);
+  await api.close();
+  api = await connect(f, version);
+  if (version === 2) await api.call('session/resume', { ...project, sessionId, replayFrom: { type: 'start' } });
+  else await api.call('session/load', { ...project, sessionId });
+  assert.deepEqual(api.updates.filter(u => u.toolCallId).map(u => u.toolCallId), ids.flatMap(id => [id, id]));
+});
+
 test('ACP v1 switches models, streams, gates tools, reloads and cancels Direct turns', { timeout: 45000 }, async t => {
   const f = await fixture();
   let api;

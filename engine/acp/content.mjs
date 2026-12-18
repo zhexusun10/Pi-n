@@ -79,19 +79,21 @@ export function* replay(cwd, { entries, leafId }) {
   for (const { id: entryId, message } of messages.reverse()) {
     const id = message.piNAcpMessageId ?? entryId;
     if (message.role === 'toolResult') {
-      yield toolResult(message.toolCallId, message, message.isError ? 'failed' : 'completed', calls.get(message.toolCallId));
+      const call = calls.get(message.toolCallId);
+      yield toolResult(call?.toolCallId ?? message.toolCallId, message, message.isError ? 'failed' : 'completed', call);
       calls.delete(message.toolCallId);
       continue;
     }
     if (!['user', 'assistant'].includes(message.role)) continue;
     const role = message.role === 'user' ? 'user_message' : 'agent_message';
+    const aliases = new Map(message.piNAcpToolIds);
     const blocks = typeof message.content === 'string' ? [text(message.content)] : message.content;
     for (const block of blocks) {
       if (block.type === 'text') yield messageChunk(role, id, text(block.text));
       if (block.type === 'image') yield messageChunk(role, id, image(block));
       if (block.type === 'thinking' && block.thinking) yield messageChunk('agent_thought', id, text(block.thinking));
       if (block.type === 'toolCall' && !['error', 'aborted'].includes(message.stopReason)) {
-        const call = toolCall(cwd, block.id, block.name, block.arguments);
+        const call = toolCall(cwd, aliases.get(block.id) ?? block.id, block.name, block.arguments);
         calls.set(block.id, call);
         yield { sessionUpdate: 'tool_call', status: 'in_progress', ...call };
       }

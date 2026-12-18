@@ -1910,16 +1910,18 @@ fn run_turn(
                         // A worker must never acquire a background lease, even
                         // if an older session or extension emits a stale frame.
                         if allow_background {
-                            if let Some((id, "bash")) = background.update(current) {
+                            if let Some((id, tool)) = background.update(current) {
                                 if let Some(bridge) = file_evidence.as_mut() {
                                     bridge.promote_background(id);
                                 }
-                                // Retain the original arguments and keep the sampling window open.
-                                // The launch receipt is still private to Pi.
-                                output_buffer.push(serde_json::json!({
-                                    "type":"pi_n_bash_backgrounded", "toolCallId":id,
-                                    "piNReceivedAt":crate::model::now(),
-                                }), &mut *on_output)?;
+                                // Code Mode has a visible launch receipt. Only Bash needs a
+                                // separate event to keep its original sampling window open.
+                                if tool == "bash" {
+                                    output_buffer.push(serde_json::json!({
+                                        "type":"pi_n_bash_backgrounded", "toolCallId":id,
+                                        "piNReceivedAt":crate::model::now(),
+                                    }), &mut *on_output)?;
+                                }
                             }
                             delivery_failed |= current["failed"] == true;
                             if let Some(tracker) = source_write_tracker.as_mut() {

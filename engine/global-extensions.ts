@@ -10,7 +10,7 @@ import { bundledGoalRail } from './goal.ts';
 import {
   parsePiArgs, DefaultPackageManager, SettingsManager, createBashTimeoutBridge,
   createCodemodeExtension, createMcpExtension, composerCommandsExtension, loadBundledSimpleTimeout, loadBundledWebSearch,
-  timeoutStartupContext,
+  onNextLoadout, timeoutStartupContext,
   type BashTimeoutBridge, type ExtensionAPI, type ExtensionContext, type InlineExtension, type SessionStartEvent,
 } from './pi-compat.ts';
 import { fastId, readExtensionPreferences } from './extension-preferences.mjs';
@@ -198,10 +198,6 @@ export function setPublicSearchConsent(directory: string, keenablePublic: boolea
   writeExtensionState(directory, { ...readExtensionState(directory), webSearch: { keenablePublic } });
 }
 
-export function codeModePreference(directory: string) {
-  return resolveCodeMode(readExtensionState(directory));
-}
-
 async function resolveGlobal() {
   const agentDir = globalAgentDir();
   const path = join(agentDir, 'settings.json');
@@ -385,6 +381,7 @@ function discoveryExtensions(mode: CodeMode, directory: string, bridge: BashTime
     }
     const install = createCodemodeExtension(mode === 'auto' ? {} : { mode });
     if (!shared && bridge.allowBackground) startJobs = ctx => enableScriptJobs(pi, bridge, ctx);
+    let next: (() => Promise<void>) | undefined;
     return install({
       // Keep the script job lifecycle out of the section refresh below.
       ...withBackgroundCodemode(pi, bridge, shared),
@@ -392,15 +389,25 @@ function discoveryExtensions(mode: CodeMode, directory: string, bridge: BashTime
         apply(register, _, [name, handler]) {
           if (name !== 'before_agent_start') return Reflect.apply(register, pi, [name, handler]);
           return pi.on('before_agent_start', (event, ctx) => {
-            const listed = registration;
-            const active = pi.getActiveTools().includes('codemode');
+            let listed = registration;
+            let active = pi.getActiveTools().includes('codemode');
             bridge.setCodeMode?.(active);
-            refresh.set(event.systemPromptOptions, () => {
-              if (active && listed === registration) return;
-              if (!pi.getActiveTools().includes('codemode')) return;
-              bridge.setCodeMode?.(true);
-              return handler(event, ctx);
-            });
+            const sync = async (systemPromptOptions = event.systemPromptOptions) => {
+              const enabled = pi.getActiveTools().includes('codemode');
+              if (active === enabled && (!enabled || listed === registration)) return;
+              bridge.setCodeMode?.(enabled);
+              if (enabled) await startJobs?.(ctx);
+              active = enabled;
+              listed = registration;
+              // Rebuild Pi's section and its hidden declarations together.
+              await handler({ ...event, systemPromptOptions }, ctx);
+            };
+            refresh.set(event.systemPromptOptions, sync);
+            if (!onNextLoadout(ctx, sync)) {
+              // SDK sessions without the RPC loop adapter expose a turn boundary.
+              if (!next) pi.on('turn_end', () => next?.());
+              next = sync;
+            }
             return handler(event, ctx);
           });
         },

@@ -4,7 +4,7 @@ import type { McpServer } from '@agentclientprotocol/sdk';
 import { resolveAgentDir } from '../agent-dir.mjs';
 import { executionResources } from '../global-extensions.ts';
 import { controlLine } from '../prepared-host.ts';
-import { createBashTimeoutBridge, runPiCli, validateMcpServerConfig,
+import { claimToolCallId, createBashTimeoutBridge, executionToolCallId, runPiCli, validateMcpServerConfig,
   type InlineExtension } from '../pi-compat.ts';
 
 function literalValues(entries: { name: string; value: string }[]) {
@@ -40,10 +40,18 @@ export async function runAcpWorker(args: string[]) {
       pi.on('agent_settled', (_event, ctx) => ctx.ui.setStatus('pi-n:acp:rss', String(process.memoryUsage.rss())));
       // Keep live and replay IDs identical without changing upstream Pi or
       // making a second, non-atomic write for a prompt's retry identity.
-      if (v2) pi.on('message_end', async ({ message }, ctx) => {
+      pi.on('message_end', async ({ message }, ctx) => {
         if (message.role !== 'user' && message.role !== 'assistant') return;
-        const piNAcpMessageId = await ctx.ui.input('pi-n:acp:message-id', message.role);
-        if (piNAcpMessageId) return { message: { ...message, piNAcpMessageId } };
+        const piNAcpMessageId = v2 && await ctx.ui.input('pi-n:acp:message-id', message.role);
+        // Store only remapped display identities, never rewrite provider blocks.
+        const aliases = message.role === 'assistant' ? message.content.flatMap(block => {
+          if (block.type !== 'toolCall') return [];
+          const id = claimToolCallId(ctx.sessionManager, block.id);
+          return id === block.id ? [] : [[block.id, id]];
+        }) : [];
+        if (piNAcpMessageId || aliases.length) return { message: { ...message,
+          ...(piNAcpMessageId ? { piNAcpMessageId } : {}), ...(aliases.length ? { piNAcpToolIds: aliases } : {}),
+        } };
       });
       pi.on('before_agent_start', ({ systemPromptOptions }) => {
         systemPromptOptions.promptGuidelines.push(
@@ -52,7 +60,7 @@ export async function runAcpWorker(args: string[]) {
       });
       pi.on('tool_call', async ({ toolName, toolCallId, input }, ctx) => {
         if (toolName === 'read') return;
-        const request = JSON.stringify({ toolCallId, toolName, input });
+        const request = JSON.stringify({ toolCallId: executionToolCallId(ctx.sessionManager, toolCallId), toolName, input });
         const allowed = await ctx.ui.confirm('pi-n:acp:permission', request, { signal: ctx.signal });
         if (!allowed || ctx.signal?.aborted) return { block: true, reason: 'Permission denied by the ACP client.' };
       });

@@ -30,9 +30,9 @@ A previously enabled MCP switch maps to Auto. A disabled switch maps to Off. The
 
 Code Mode keeps Pi’s native Bash output and limits. With `pi-simple-timeout` enabled, each Bash call uses the session timeout (initially 120 seconds), including calls inside a background script. Set `/timeout 5m` to change the limit for subsequent commands or `/timeout off` to remove it. An explicit `timeout` in seconds takes precedence for that command. Disabling the plugin removes the default timeout.
 
-Code Mode disables the Bash `background` parameter, automatic backgrounding on steer and `/bg on|off`. A Bash job started before switching modes can still finish.
+In Direct and Planner, scripts start in the foreground by default. When you steer, each running script moves to the background so the agent can handle your instruction without waiting for it to finish. The script continues where it left off, including any Bash calls it’s waiting for. This works even with the Bash plugin disabled. Code Mode disables the Bash `background` parameter and `/bg on|off`. A Bash job started before switching modes can still finish.
 
-In Direct and Planner the model can run a whole script in the background, even with the Bash plugin disabled. Scripts run in the foreground by default. To opt in, put `// @options: {"background":true}` on the first line. There is no default script timeout. An optional `timeout_ms` limits the whole script, including time spent in the foreground. For example, this script has a 30-second deadline.
+To start a script in the background, put `// @options: {"background":true}` on the first line. There is no default script timeout. An optional `timeout_ms` limits the whole script, including time spent in the foreground. For example, this script has a 30-second deadline.
 
 ```js
 // @options: {"background":true,"timeout_ms":30000}
@@ -40,7 +40,7 @@ const result = await tools.bash({command: "git status --short"})
 return result.output
 ```
 
-Scripts must await the calls they start. A script that finishes within 500 ms returns its result inline. Otherwise the agent gets a job ID and can continue other work or end the turn. The result arrives after the current tool batch or wakes the idle agent. In the same conversation, use `/bg` to list running jobs and `/bg stop <id>` to stop one without waking the agent. Reloading or closing the Pi process stops its jobs. Use the workspace terminal for persistent services.
+Scripts must await the calls they start. With `background:true`, scripts that finish within 500 ms return their results inline. Otherwise the agent gets a job ID. Scripts moved to the background by a steer get a job ID immediately. In both cases, the result arrives after the current tool batch or wakes the idle agent. In the same conversation, use `/bg` to list running jobs and `/bg stop <id>` to stop one without waking the agent. Reloading or closing the Pi process stops its jobs. Use the workspace terminal for persistent services.
 
 Expand a Code Mode card to inspect the script and its calls. When history contains only Pi’s summary, successful calls may have no saved output. Scripts can use the structured result from `tools.bash()` directly. Check `exit_code` for failed commands and `truncated` before relying on large outputs.
 

@@ -11,7 +11,7 @@ import workspacePolicy from '../engine/prompt-extension.ts';
 import { registerWorkspaceTools, workspacePathMapper } from '../engine/workspace-tools.ts';
 import { registerToolFileEvidence } from '../engine/tool-file-evidence.ts';
 import { NestedToolCallRunner } from '../pi/packages/coding-agent/src/core/nested-tool-calls.ts';
-import { backgroundScriptContext, installQueueIdentity, type ExtensionAPI } from '../engine/pi-compat.ts';
+import { scriptContext, installQueueIdentity, type ExtensionAPI } from '../engine/pi-compat.ts';
 import { createWorkspacePaths } from '../engine/workspace-paths.mjs';
 import { isCaseInsensitive } from '../engine/path-identity.mjs';
 
@@ -74,8 +74,10 @@ test('Direct tool evidence maps background script children and finishes them ind
       return { toolCall, result: { content: [], details: {} }, isError: false };
     },
   });
-  const script = backgroundScriptContext(ctx as unknown as Parameters<typeof backgroundScriptContext>[0], 'script');
+  const job = { toolCallId: 'script', background: false };
+  const script = scriptContext(ctx as unknown as Parameters<typeof scriptContext>[0], job);
   await script.executeTool('bash', { command: 'echo one > one' });
+  job.background = true;
   assert.deepEqual(runner.takeRecord('script')?.calls?.calls.map(call => call.id), ['script/1']);
   await script.executeTool('write', { path: 'two', content: 'private body' });
   runner.clear(); // agent_end must not reset the background script's counter.
@@ -86,7 +88,7 @@ test('Direct tool evidence maps background script children and finishes them ind
     ['begin', 'script/3'], ['finish', 'script/3'],
   ]);
   assert.deepEqual(requests.filter(r => r.phase === 'begin').map(r => r.args), [
-    { command: 'echo one > one', background: true },
+    { command: 'echo one > one', background: false },
     { path: 'two', background: true },
     { path: 'three', background: true },
   ]);

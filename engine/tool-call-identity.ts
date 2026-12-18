@@ -30,7 +30,7 @@ export class ToolCallIds {
     }
   }
 
-  private allocate(raw: string) {
+  allocate(raw: string) {
     if (!raw) return raw;
     const binding = this.reply.get(raw);
     if (binding) return binding.id;

@@ -351,8 +351,15 @@ impl ToolEvidence {
     }
 
     pub(crate) fn promote_background(&mut self, id: &str) {
-        if let Some(pending) = self.pending.get_mut(id) {
-            pending.background = true;
+        // A steer promotes a script while its children may already be sampling.
+        // Only Pi's nested calls have /<ordinal> suffixes in the execution log.
+        for (call, pending) in &mut self.pending {
+            let child = call.strip_prefix(id).and_then(|s| s.strip_prefix('/')).is_some_and(|s| {
+                s.split('/').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            });
+            if call == id || child {
+                pending.background = true;
+            }
         }
     }
 

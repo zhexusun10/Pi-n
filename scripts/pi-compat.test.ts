@@ -10,7 +10,7 @@ import { join, relative, isAbsolute } from 'node:path';
 import { Agent } from '../pi/packages/agent/src/index.ts';
 import { InMemoryCredentialStore } from '../pi/packages/ai/src/auth/credential-store.ts';
 import { withBackgroundCodemode } from '../engine/codemode-background.ts';
-import { ForegroundBash } from '../engine/foreground-bash.ts';
+import { ForegroundJobs } from '../engine/foreground-jobs.ts';
 import { configureAgentDir } from '../engine/agent-dir.mjs';
 import { createPiNModelRuntime } from '../engine/pi-provider-compat.ts';
 import { createEventBus } from '../pi/packages/coding-agent/src/core/event-bus.ts';
@@ -1075,7 +1075,9 @@ test('codemode preserves Pi options and delivers background results with the Bas
   assert.deepEqual(charges, [usage, usage], 'the model call before launch cancellation is charged once');
 });
 
-test('background codemode meters calls crossing or following the receipt without recounting early calls', { timeout: 15000 }, async t => {
+for (const launch of ['explicit', 'steer', 'steer past the call limit']) test(`${launch} background codemode meters calls crossing or following the receipt without recounting early calls`, { timeout: 15000 }, async t => {
+  const { NESTED_CALL_LIMITS } = await import('../pi/packages/coding-agent/src/core/nested-tool-calls.ts');
+  const padding = launch === 'steer past the call limit' ? NESTED_CALL_LIMITS.maxCalls - 1 : 0;
   const { createHarness } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
   const { fauxAssistantMessage, fauxToolCall } = await import('../pi/packages/ai/src/index.ts');
   t.after(installQueueIdentity());
@@ -1096,7 +1098,8 @@ test('background codemode meters calls crossing or following the receipt without
       pi => pi.registerTool({
         name: 'metered', label: 'Metered', description: 'Test usage', parameters: obj({}),
         async execute() {
-          const count = ++calls;
+          const count = ++calls - padding;
+          if (count <= 0) return { content: [], details: {} };
           if (count === 2) { second.resolve(); await release.promise; }
           const usage = { ...fauxAssistantMessage('').usage, input: count, totalTokens: count };
           return { content: [{ type: 'text', text: 'ok' }], details: {}, usage };
@@ -1108,22 +1111,130 @@ test('background codemode meters calls crossing or following the receipt without
   const { session } = harness;
   await session.bindExtensions({ mode: 'rpc' });
   session.sendCustomMessage = async () => { delivered.resolve(); };
-  const code = '// @options: {"background":true}\nawait tools.metered({}); await tools.metered({}); await tools.metered({});';
+  const code = (launch === 'explicit' ? '// @options: {"background":true}\n' : '') +
+    `for (let i = 0; i < ${padding + 3}; i++) await tools.metered({});`;
   harness.setResponses([
     fauxAssistantMessage([fauxToolCall('codemode', { code })], { stopReason: 'toolUse' }), fauxAssistantMessage('waiting'),
   ]);
-  await session.prompt('meter', { source: 'rpc' });
+  const turn = session.prompt('meter', { source: 'rpc' });
+  if (launch !== 'explicit') {
+    await second.promise;
+    assert.equal(await session.steer('new instruction', undefined, { source: 'rpc' }), 'queued');
+  }
+  await turn;
   const receipt = session.messages.find(message => message.role === 'toolResult' && message.toolName === 'codemode');
   release.resolve();
   assert.ok(receipt?.role === 'toolResult');
   assert.equal(receipt.usage?.totalTokens, 1);
-  assert.deepEqual(receipt.nestedCalls?.calls.map(call => call.status), ['ok', 'unfinished']);
-  const log = (receipt.details as { fullOutputPath: string }).fullOutputPath;
-  t.after(() => rmSync(log, { force: true }));
+  assert.deepEqual(receipt.nestedCalls?.calls.slice(padding).map(call => call.status), padding ? ['ok'] : ['ok', 'unfinished']);
+  const log = (receipt.details as { fullOutputPath?: string }).fullOutputPath;
+  if (log) t.after(() => rmSync(log, { force: true }));
+  assert.equal(!!log, launch === 'explicit');
   await delivered.promise;
   const late = session.sessionManager.getBranch().flatMap(entry =>
     entry.type === 'usage' && entry.kind === 'codemode' ? [entry.usage.totalTokens] : []);
   assert.deepEqual(late, [2, 3]);
+});
+
+test('a foreground codemode result cannot be promoted while an aborted child is cleaning up', { timeout: 10000 }, async t => {
+  const { createHarness, getToolResult } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage, fauxToolCall } = await import('../pi/packages/ai/src/index.ts');
+  t.after(installQueueIdentity());
+  const bridge = createBashTimeoutBridge('direct');
+  const running = Promise.withResolvers<void>();
+  const returned = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const cleaned = Promise.withResolvers<void>();
+  const harness = await createHarness({
+    initialActiveToolNames: ['codemode', 'slow_cleanup'],
+    extensionFactories: [
+      pi => withBackgroundCodemode(pi, bridge, false).registerTool({
+        name: 'codemode', label: 'Script', description: 'Test sandbox', parameters: obj({ code: { type: 'string' } }),
+        async execute(_id, _args, _signal, _update, ctx) {
+          // Pi cancels outstanding calls when a script ends, without waiting for their cleanup.
+          const child = new AbortController();
+          void ctx.executeTool('slow_cleanup', {}, { signal: child.signal }).then(() => cleaned.resolve());
+          await running.promise;
+          child.abort();
+          returned.resolve();
+          return { content: [{ type: 'text', text: 'native result' }], details: { calls: [] } };
+        },
+      }),
+      pi => pi.registerTool({
+        name: 'slow_cleanup', label: 'Slow', description: 'Hold cleanup', parameters: obj({}),
+        async execute() {
+          running.resolve();
+          await release.promise;
+          return { content: [], details: {} };
+        },
+      }),
+    ],
+  });
+  t.after(() => harness.cleanup());
+  const { session } = harness;
+  await session.bindExtensions({ mode: 'rpc' });
+  let deliveries = 0;
+  session.sendCustomMessage = async () => { deliveries++; };
+  harness.setResponses([
+    fauxAssistantMessage([fauxToolCall('codemode', { code: 'return 1' })], { stopReason: 'toolUse' }), fauxAssistantMessage('done'),
+  ]);
+  const turn = session.prompt('run', { source: 'rpc' });
+  await returned.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  bridge.jobs!.foreground.steer();
+  release.resolve();
+  await Promise.all([turn, cleaned.promise]);
+  assert.deepEqual(getToolResult(harness, 'codemode').content, [{ type: 'text', text: 'native result' }]);
+  assert.equal(deliveries, 0);
+});
+
+test('a promoted codemode script keeps its deadline, partial output and child cancellation', { timeout: 10000 }, async t => {
+  const { createHarness, getToolResult } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage, fauxToolCall } = await import('../pi/packages/ai/src/index.ts');
+  t.after(installQueueIdentity());
+  const bridge = createBashTimeoutBridge('direct');
+  const running = Promise.withResolvers<AbortSignal>();
+  const harness = await createHarness({
+    initialActiveToolNames: ['codemode', 'hold'],
+    extensionFactories: [
+      pi => createCodemodeExtension()(withBackgroundCodemode(pi, bridge, false)),
+      pi => pi.registerTool({
+        name: 'hold', label: 'Hold', description: 'Wait for abort', parameters: obj({}),
+        async execute(_id, _args, signal) {
+          running.resolve(signal!);
+          await new Promise(resolve => signal!.addEventListener('abort', resolve, { once: true }));
+          throw new Error('cancelled');
+        },
+      }),
+    ],
+  });
+  t.after(() => harness.cleanup());
+  const { session } = harness;
+  await session.bindExtensions({ mode: 'rpc' });
+  const delivered = Promise.withResolvers<Parameters<typeof session.sendCustomMessage>[0]>();
+  session.sendCustomMessage = async message => { delivered.resolve(message); };
+  const code = '// @options: {"timeout_ms":1500}\ntext("partial-" + "<&>".repeat(2100)); await tools.hold({});';
+  harness.setResponses([
+    fauxAssistantMessage([fauxToolCall('codemode', { code })], { stopReason: 'toolUse' }), fauxAssistantMessage('waiting'),
+  ]);
+  const turn = session.prompt('start', { source: 'rpc' });
+  const child = await running.promise;
+  await session.prompt('new instruction', { source: 'rpc', streamingBehavior: 'steer' });
+  await turn;
+  const receipt = getToolResult(harness, 'codemode');
+  assert.equal((receipt.details as any).backgroundStatus, 'launched');
+  assert.equal(child.aborted, false, 'the child outlives the foreground turn');
+  const message = await delivered.promise;
+  assert.equal(child.aborted, true, 'the original script deadline still cancels its child');
+  const { fullOutputPath, jobId, piNJobResult } = message.details as any;
+  assert.ok(fullOutputPath);
+  t.after(() => rmSync(fullOutputPath, { force: true }));
+  assert.equal(jobId, (receipt.details as any).jobId);
+  assert.equal(piNJobResult.result.details.backgroundStatus, 'failed');
+  assert.equal(piNJobResult.result.details.truncation.truncated, true);
+  assert.ok(Buffer.byteLength(String(message.content)) <= 20 * 1024);
+  assert.match(String(message.content), /failed[\s\S]*&lt;&amp;&gt;[\s\S]*Script timed out/);
+  assert.ok(readFileSync(fullOutputPath, 'utf8').includes('partial-' + '<&>'.repeat(2100)));
 });
 
 test('resumed tool calls reserve saved IDs and nested suffixes without changing provider messages', async () => {
@@ -1349,6 +1460,113 @@ test('a prewarmed session restores its previous Bash timeout from the saved tool
   assert.equal(existsSync(process.env.PI_TIMEOUT_SETTINGS), false, 'migration keeps the new-session default untouched');
 });
 
+test('RPC steer during preflight only detaches the model call and filters its final result once', { timeout: 15000 }, async t => {
+  const { createHarness, getMessageText, getToolResult } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage, fauxToolCall } = await import('../pi/packages/ai/src/index.ts');
+  t.after(installQueueIdentity());
+  const dir = mkdtempSync(join(tmpdir(), 'pi-n-steer-filter-'));
+  const previous = process.env.PI_TIMEOUT_SETTINGS;
+  process.env.PI_TIMEOUT_SETTINGS = join(dir, 'timer.json');
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_TIMEOUT_SETTINGS; else process.env.PI_TIMEOUT_SETTINGS = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  for (const name of ['bash', 'codemode']) {
+    const bridge = createBashTimeoutBridge('direct');
+    const preparing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const delivered = Promise.withResolvers<unknown>();
+    const seen: string[] = [];
+    const harness = await createHarness({
+      initialActiveToolNames: [name],
+      extensionFactories: [
+        name === 'bash' ? await loadBundledSimpleTimeout(bridge) : pi => createCodemodeExtension()(withBackgroundCodemode(pi, bridge, false)),
+        pi => {
+          pi.on('tool_call', async event => {
+            if (event.toolName === name) { preparing.resolve(); await release.promise; }
+          });
+          pi.on('tool_result', event => {
+            if (event.toolName !== name) return;
+            seen.push(getMessageText(event));
+            return { content: [{ type: 'text', text: 'safe <&>' }] };
+          });
+        },
+      ],
+    });
+    const { session } = harness;
+    try {
+      await session.bindExtensions({ mode: 'rpc' });
+      session.sendCustomMessage = async message => { delivered.resolve(message); };
+      const args: Record<string, string> = name === 'bash' ? { command: 'printf private-output; exit 7' } : { code: 'return "private-output"' };
+      const request = () => fauxAssistantMessage([fauxToolCall(name, args, { id: 'same' })], { stopReason: 'toolUse' });
+      harness.setResponses([request(), fauxAssistantMessage('waiting')]);
+      const turn = session.prompt('run', { source: 'rpc' });
+      await preparing.promise;
+      await session.prompt('new instruction', { source: 'rpc', streamingBehavior: 'steer' });
+      release.resolve();
+      await turn;
+      assert.match(getMessageText(getToolResult(harness, name)), /Started background/);
+      const notification = JSON.stringify(await delivered.promise);
+      assert.doesNotMatch(notification, /private-output/);
+      assert.match(notification, /safe &lt;&amp;&gt;/);
+      assert.match(notification, /safe <&>/);
+      if (name === 'bash') assert.match(notification, /"exitCode":7/);
+      assert.equal(seen.length, 1);
+      assert.match(seen[0], /private-output/);
+      harness.setResponses([request(), fauxAssistantMessage('done')]);
+      await session.prompt('repeat', { source: 'rpc' });
+      assert.equal(getMessageText(getToolResult(harness, name)), 'safe <&>', 'do not promote a later same-ID call');
+    } finally {
+      release.resolve();
+      await bridge.jobs?.shutdown();
+      harness.cleanup();
+    }
+  }
+});
+
+test('RPC steer never gives a nested extension Bash caller a launch receipt', { timeout: 10000 }, async t => {
+  const { createHarness, getMessageText, getToolResult } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage, fauxToolCall } = await import('../pi/packages/ai/src/index.ts');
+  t.after(installQueueIdentity());
+  const dir = mkdtempSync(join(tmpdir(), 'pi-n-steer-nested-'));
+  const previous = process.env.PI_TIMEOUT_SETTINGS;
+  process.env.PI_TIMEOUT_SETTINGS = join(dir, 'timer.json');
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_TIMEOUT_SETTINGS; else process.env.PI_TIMEOUT_SETTINGS = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const bridge = createBashTimeoutBridge('direct');
+  const ready = Promise.withResolvers<void>();
+  const harness = await createHarness({
+    initialActiveToolNames: ['bash', 'parent'],
+    extensionFactories: [await loadBundledSimpleTimeout(bridge), pi => pi.registerTool({
+      name: 'parent', label: 'Parent', description: 'Run a command', parameters: obj({}),
+      async execute(_id, _args, _signal, _update, ctx) {
+        const outcome = await ctx.executeTool('bash', { command: 'printf ready; sleep 0.3; exit 7', timeout: 4 });
+        return { content: [{ type: 'text', text: JSON.stringify(outcome.result.structuredContent) }], details: {} };
+      },
+    })],
+  });
+  t.after(() => harness.cleanup());
+  const { session } = harness;
+  session.subscribe(event => {
+    if (event.type === 'tool_execution_update' && event.parentToolCallId && getMessageText(event.partialResult) === 'ready') ready.resolve();
+  });
+  await session.bindExtensions({ mode: 'rpc' });
+  t.after(() => bridge.jobs?.shutdown());
+  let wakes = 0;
+  session.sendCustomMessage = async () => { wakes++; };
+  harness.setResponses([fauxAssistantMessage([fauxToolCall('parent', {})], { stopReason: 'toolUse' }), fauxAssistantMessage('done')]);
+  const turn = session.prompt('run', { source: 'rpc' });
+  await ready.promise;
+  assert.equal(await session.steer('new instruction', undefined, { source: 'rpc' }), 'queued');
+  await turn;
+  const result = JSON.parse(getMessageText(getToolResult(harness, 'parent')));
+  assert.equal(result.exit_code, 7);
+  assert.equal(result.job_id, undefined);
+  assert.equal(wakes, 0);
+});
+
 test('a promoted Bash timeout retains the line limit and the original log', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'pi-n-promoted-timeout-'));
   const prior = process.env.PI_TIMEOUT_SETTINGS;
@@ -1364,8 +1582,8 @@ test('a promoted Bash timeout retains the line limit and the original log', asyn
   } as any);
   assert.ok(tool);
   const finished = Promise.withResolvers<{ text: string; status: string; truncated: boolean }>();
-  const jobs = new ForegroundBash(() => {}, (_id, _text, result) => finished.resolve(result));
-  const receipt = jobs.run(tool.execute, 'call', { command: "printf '%s\\n' {1..3000}; sleep 5", timeout: 0.5 },
+  const jobs = new ForegroundJobs(() => {}, (_id, _text, result) => finished.resolve(result));
+  const receipt = jobs.runBash(tool.execute, 'call', { command: "printf '%s\\n' {1..3000}; sleep 5", timeout: 0.5 },
     undefined, undefined, { cwd: dir, sessionManager: SessionManager.inMemory(dir) } as any);
   jobs.steer();
   assert.ok((await receipt).details?.jobId);
@@ -1386,12 +1604,12 @@ test('foreground Bash chooses one delivery path when two steers race with exit',
     for (let turns = 0; turns <= 4; turns++) {
       const launched: string[] = [];
       const delivered: { id: string; text: string; lateStop: Promise<boolean> | undefined }[] = [];
-      const jobs: ForegroundBash = new ForegroundBash(id => launched.push(id), (id, text) => {
+      const jobs: ForegroundJobs = new ForegroundJobs(id => launched.push(id), (id, text) => {
         delivered.push({ id, text, lateStop: jobs.stop(id) });
       });
       const exit = Promise.withResolvers<typeof final>();
       let runs = 0;
-      const result = jobs.run(() => { runs++; return exit.promise; }, 'call', { command: 'fixture' }, undefined, undefined, undefined!);
+      const result = jobs.runBash(() => { runs++; return exit.promise; }, 'call', { command: 'fixture' }, undefined, undefined, undefined!);
       await new Promise(resolve => setImmediate(resolve));
       if (failed) exit.reject(failure); else exit.resolve(final);
       // Move the steer across the execution promise's adoption, result and cleanup callbacks.
@@ -1421,11 +1639,11 @@ test('foreground Bash chooses one delivery path when two steers race with exit',
 test('foreground Bash hands cancellation to the background job only when steer wins', async () => {
   const launched: string[] = [];
   const completed: string[] = [];
-  const jobs = new ForegroundBash(id => launched.push(id), id => completed.push(id));
+  const jobs = new ForegroundJobs(id => launched.push(id), id => completed.push(id));
   async function start() {
     const caller = new AbortController();
     const started = Promise.withResolvers<AbortSignal>();
-    const result = jobs.run((_id, _params, signal) => {
+    const result = jobs.runBash((_id, _params, signal) => {
       started.resolve(signal!);
       return new Promise((_resolve, reject) => signal!.addEventListener('abort', () => reject(new Error('stopped')), { once: true }));
     }, 'call', { command: 'fixture' }, caller.signal, undefined, undefined!);

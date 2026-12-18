@@ -226,20 +226,24 @@ mod tests {
     fn background_codemode_children_yield_slots_but_settle_independently() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        for tool in ["bash", "write", "edit"] {
+        for (tool, background) in [("bash", false), ("write", false), ("edit", true)] {
             let mut bridge = EvidenceBridge::new(root.to_owned());
             let mut jobs = BackgroundJobs::default();
             for i in 1..=8 {
                 let path = format!("{tool}-{i}");
                 let args = if tool == "bash" {
-                    json!({"command":format!("echo child > {path}"),"background":true})
+                    json!({"command":format!("echo child > {path}"),"background":background})
                 } else {
-                    json!({"path":path,"background":true})
+                    json!({"path":path,"background":background})
                 };
                 let begin = json!({"phase":"begin","id":format!("script/{i}"),"tool":tool,"args":args});
                 assert_eq!(bridge.sample(&begin.to_string(), &jobs), Some(true));
             }
-            jobs.update(&json!({"pending":1,"toolName":"codemode","toolCallId":"script"}));
+            let event = json!({"pending":1,"toolName":"codemode","toolCallId":"script"});
+            let (id, _) = jobs.update(&event).unwrap();
+            if !background {
+                bridge.promote_background(id);
+            }
             let path = format!("{tool}-foreground");
             bridge.evidence.begin(root, "fg", "write", &json!({"path":path}));
             fs::write(root.join(&path), "foreground\n").unwrap();

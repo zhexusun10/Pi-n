@@ -507,20 +507,23 @@ function checkStoppedContext(requests, stopped, completed) {
   assert.equal(receipt(2, completed), receipt(1, completed), 'the other job keeps its original receipt');
 }
 
-test('background codemode keeps native Bash, supports /bg stop and wakes idle Direct and Planner once', { timeout: 45000 }, async () => {
+for (const launch of ['explicit', 'steer', 'reload']) test(launch === 'reload'
+  ? 'reload stops steered codemode scripts and drains their children before releasing Direct and Planner'
+  : `${launch} background codemode keeps native Bash, supports /bg stop and wakes idle Direct and Planner once`, { timeout: 45000 }, async () => {
+  const steer = launch !== 'explicit';
   const call = (id, code, index = 0) => ({ index, id, type: 'function',
     function: { name: 'codemode', arguments: JSON.stringify({ code }) } });
-  const background = '// @options: {"background":true,"timeout_ms":15000}\n';
+  const background = `// @options: {"background":${!steer},"timeout_ms":15000}\n`;
   const respond = requests => {
     if (requests.length === 1) return { tool_calls: [
       call('cancel', background + 'await tools.bash({command:"exec sleep 30", timeout:15})'),
-      call('script', background + `const result = await tools.bash({command:"until test -f finish; do sleep 0.05; done; printf nested-ok", timeout:15});
+      call('script', (steer ? '' : background) + `const result = await tools.bash({command:"until test -f finish; do sleep 0.05; done; printf nested-ok", timeout:15});
         const timed = await tools.bash({command:"sleep 0.4; printf normal"}).then(r => r.output, e => e.message);
         const next = await tools.bash({command:"sleep 0.4; printf again; printf %030720d 1; exit 7", timeout:5});
         store("nested", result.output);
         return ["script-" + result.output + "-" + next.output.slice(0,5), next.output.length, next.exit_code, next.truncated, timed].join(":");`, 1),
     ] };
-    if (requests.length === 3) return { tool_calls: [call('verify', 'return "stored-" + load("nested")')] };
+    if (requests.length === 3 && launch !== 'reload') return { tool_calls: [call('verify', 'return "stored-" + load("nested")')] };
     return { content: requests.length === 2 ? 'waiting' : 'done' };
   };
   await withProviderAudit('background-script', respond, async ({ directory, agent, run, requests, serverErrors }) => {
@@ -535,6 +538,7 @@ test('background codemode keeps native Bash, supports /bg stop and wakes idle Di
       // A cold sandbox can still be loading when the launch receipt arrives.
       // To exercise cancellation of a running child, wait for that child too.
       const bashStarted = Promise.withResolvers();
+      const waiting = new Set(['cancel', 'script']);
       const sessionDir = join(directory, role + '-session');
       mkdirSync(sessionDir);
       const args = ['--session-dir', sessionDir];
@@ -544,13 +548,24 @@ test('background codemode keeps native Bash, supports /bg stop and wakes idle Di
           if (event.type === 'extension_ui_request' && event.title === 'pi-n:tool-file-evidence:v1') {
             send({ type: 'extension_ui_response', id: event.id, confirmed: true });
           }
-          if (event.type === 'tool_execution_start' && event.parentToolCallId === 'cancel' && event.toolName === 'bash') bashStarted.resolve();
+          if (event.type === 'tool_execution_start' && event.toolName === 'bash') {
+            if (event.parentToolCallId === 'cancel') bashStarted.resolve();
+            if (steer && waiting.delete(event.parentToolCallId) && !waiting.size) {
+              send({ type: 'prompt', id: 'inspect', message: '/bg', streamingBehavior: 'steer' });
+            }
+          }
           if (event.type === 'tool_execution_end' && event.toolCallId === 'cancel') stopId = event.result.details?.jobId;
           if (event.type === 'agent_settled' && ++settled === 1 && stopId) {
-            send({ type: 'get_commands', id: 'commands' });
+            if (launch === 'reload') send({ type: 'prompt', id: 'reload', message: '/reload' });
+            else send({ type: 'get_commands', id: 'commands' });
             return true; // Keep the original RPC owner through the idle interval.
           }
           if (event.type !== 'response') return;
+          if (event.id === 'reload') send({ type: 'prompt', id: 'next', message: 'Check the reloaded session' });
+          if (event.id === 'inspect') {
+            send({ type: 'prompt', id: 'steer', message: 'Handle the new instruction', streamingBehavior: 'steer' });
+            send({ type: 'prompt', id: 'steer-2', message: 'Also check the result', streamingBehavior: 'steer' });
+          }
           // Change the timer after launch, before letting the next nested call run.
           if (event.id === 'commands' && timeoutEnabled) send({ type: 'prompt', id: 'timer', message: '/timeout 0.1s' });
           else if (event.id === 'commands' || event.id === 'timer') send({ type: 'prompt', id: 'list', message: '/bg' });
@@ -565,14 +580,42 @@ test('background codemode keeps native Bash, supports /bg stop and wakes idle Di
       const bash = tools.find(tool => tool.name === 'bash');
       if (codeMode === 'only') assert.equal(bash, undefined);
       else assert.equal(bash.parameters.properties.background, undefined);
+      if (launch === 'reload') {
+        assert.ok(events.some(e => e.type === 'response' && e.id === 'reload' && e.success));
+        const jobs = events.filter(e => e.type === 'pi_n_bash_jobs');
+        assert.deepEqual(jobs.map(e => [e.pending, e.waking]), [[1, false], [2, false], [0, false]]);
+        const results = events.filter(e => e.type === 'pi_n_bash_result');
+        assert.deepEqual(results.map(e => e.toolCallId).sort(), ['cancel', 'script']);
+        for (const result of results) {
+          assert.equal(result.result.details.backgroundStatus, 'stopped');
+          const child = events.find(e => e.type === 'tool_execution_end' && e.parentToolCallId === result.toolCallId);
+          assert.ok(child?.isError && events.indexOf(child) < events.indexOf(result));
+          assert.ok(events.indexOf(result) < events.indexOf(jobs.at(-1)));
+        }
+        assert.ok(!events.some(e => e.message?.customType === 'codemode-background-result'));
+        assert.equal(requests.length, 3);
+        assert.match(JSON.stringify(requests[2].messages), /Check the reloaded session/);
+        continue;
+      }
       const commands = events.find(e => e.type === 'response' && e.id === 'commands').data.commands.map(c => c.name);
       assert.ok(commands.includes('bg'));
       assert.equal(commands.includes('timeout'), timeoutEnabled);
       if (timeoutEnabled) assert.ok(events.some(e => e.type === 'response' && e.id === 'timer' && e.success));
       const receipts = events.filter(e => e.type === 'tool_execution_end' && e.result.details?.backgroundStatus === 'launched');
       assert.deepEqual(receipts.map(e => e.toolCallId).sort(), ['cancel', 'script']);
-      for (const receipt of receipts) {
-        assert.equal(dirname(resolvePath(directory, receipt.result.details.fullOutputPath)), sessionDir);
+      if (steer) {
+        const inspect = events.findIndex(e => e.type === 'response' && e.id === 'inspect' && e.success);
+        assert.ok(inspect >= 0 && inspect < events.findIndex(e => e.type === 'pi_n_bash_jobs'), '/bg alone does not promote scripts');
+        assert.match(JSON.stringify(requests[1].messages), /Handle the new instruction/);
+        for (const receipt of receipts) {
+          assert.match(receipt.result.content[0].text, /because a new user instruction arrived/);
+          assert.equal(receipt.result.details.fullOutputPath, undefined);
+          assert.ok(!events.slice(events.indexOf(receipt) + 1).some(e => e.type === 'tool_execution_update' && e.toolCallId === receipt.toolCallId));
+        }
+      } else {
+        for (const receipt of receipts) {
+          assert.equal(dirname(resolvePath(directory, receipt.result.details.fullOutputPath)), sessionDir);
+        }
       }
       assert.ok(events.some(e => e.method === 'notify' && receipts.every(r => e.message.includes(r.result.details.jobId))));
       // Pi releases its nested call counters on the receipt. A later call in

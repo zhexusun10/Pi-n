@@ -4,6 +4,7 @@ import { feedbackInputContext } from './feedback-input.ts';
 import { goalContext } from './goal.ts';
 import { createTrackedWriteToolDefinition, registerWorkspaceTools } from './workspace-tools.ts';
 import { registerToolFileEvidence } from './tool-file-evidence.ts';
+import { isPromotedResult } from './steer-tools.ts';
 import { managedLaunch, managedBashOptions, managedBashCommand } from './launch-binding.mjs';
 import {
   createBashToolDefinition,
@@ -363,7 +364,9 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
             const oldest = toolCallExitCodes.keys().next().value;
             if (oldest !== undefined) toolCallExitCodes.delete(oldest);
           }
-          toolCallExitCodes.set(executionToolCallId(ctx?.sessionManager, toolCallId), { exitCode, command: rawCmd, truncated: isTruncated });
+          if (!result?.details?.jobId) {
+            toolCallExitCodes.set(executionToolCallId(ctx?.sessionManager, toolCallId), { exitCode, command: rawCmd, truncated: isTruncated });
+          }
 
           if (execError) {
             if (execError instanceof Error && activePaths) execError.message = view(execError.message);
@@ -386,7 +389,7 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
     bashTimeoutBridge?.setBashHost(registerBashTool);
 
     pi.on("tool_result", async (event, ctx) => {
-      if (event.toolName !== "bash") return;
+      if (event.toolName !== "bash" || isPromotedResult(event.toolCallId)) return;
       const id = executionToolCallId(ctx?.sessionManager, event.toolCallId);
       const recorded = toolCallExitCodes.get(id);
       if (recorded) toolCallExitCodes.delete(id);
