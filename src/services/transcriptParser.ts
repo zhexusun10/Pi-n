@@ -13,6 +13,7 @@ import {
   type NoticeTrackerState,
 } from "./transcriptNotices";
 import { recordedNestedTools } from "./codeModeGroups";
+import { codeModeOwners, isActiveCodeModeScript } from "./codeModeOwners";
 import { toolOutputPreview, toolReadImage, toolResultStatus, toolResultTruncated, truncateToolArgs } from "./toolOutput";
 import { codeModeSummary, findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
@@ -35,6 +36,8 @@ export interface ParseTranscriptChunkState extends ThinkingTagState {
   seenFirstUser: boolean;
   pendingUserStart: boolean;
   assistantStartIndex: number;
+  /** Strongest boundary in this window, including events that emit no row. */
+  settleBoundary?: "turn" | "execution";
   userMessageStarts: Set<string>;
   compacting: boolean;
   noticeTracker?: NoticeTrackerState;
@@ -112,6 +115,7 @@ export function parseTranscriptChunkLines(
   // never a later live card in a retained tail.
   const settleTurn = (boundary: "turn" | "execution" = "turn") => {
     resetThinkingTags();
+    if (state.settleBoundary !== "execution") state.settleBoundary = boundary;
     const settled = settleInterruptedItems(currentItems, boundary);
     if (settled !== currentItems) {
       for (const item of settled) {
@@ -809,4 +813,47 @@ export function parseTranscriptChunkLines(
   }
 
   return { currentItems, endByteOffset: state.byteOffset, endSource: state.source };
+}
+
+/** Parse only the older lines. The retained cursor still points at the live
+ * end of the window, even when a start relocates an existing result. */
+export function parsePrependedTranscriptChunk(
+  lines: string[],
+  startOffset: number,
+  previousItems: TranscriptItem[],
+  pendingTools: Map<string, TranscriptItem>,
+  tailState: Pick<ParseTranscriptChunkState, "source" | "assistantStartIndex" | "settleBoundary">,
+  options: TranscriptParseOptions,
+): TranscriptItem[] {
+  const tail = previousItems.slice();
+  const frontState: ParseTranscriptChunkState = {
+    source: tailState.source, byteOffset: startOffset, leadingFragment: startOffset > 0,
+    inTagThinking: false, inFinalResponse: false, finalResponseSuppressed: false,
+    seenFirstUser: false, pendingUserStart: false, assistantStartIndex: 0,
+    userMessageStarts: new Set(), compacting: false,
+  };
+  const parsed = parseTranscriptChunkLines(lines, [], pendingTools, frontState, options, tail);
+  const front = closeThinkingItems(parsed.currentItems);
+  // A retained turn or process boundary applies to earlier calls, never to
+  // the later tools that started after that boundary in the retained page.
+  const boundary = tailState.settleBoundary;
+  const settled = boundary ? settleInterruptedItems(front, boundary) : front;
+  if (settled !== front) settled.forEach((item, index) => {
+    if (item !== front[index] && item.toolCallId) pendingTools.delete(item.toolCallId);
+  });
+  const merged = [...settled, ...tail];
+  // The original tail could not distinguish a background child from a
+  // foreground call until its parent arrived. Never reopen a terminal result
+  // or carry a job across a process restart.
+  if (boundary === "turn" && merged.some(isActiveCodeModeScript)) {
+    for (const [index, owner] of codeModeOwners(merged)) {
+      const item = merged[index];
+      if (item.status !== "interrupted" || item.result !== undefined || !isActiveCodeModeScript(merged[owner])) continue;
+      merged[index] = { ...item, status: "running" };
+      if (item.toolCallId) pendingTools.set(item.toolCallId, merged[index]);
+    }
+  }
+  if (boundary !== "execution" && frontState.settleBoundary) tailState.settleBoundary = frontState.settleBoundary;
+  tailState.assistantStartIndex = Math.max(0, tailState.assistantStartIndex + merged.length - previousItems.length);
+  return merged;
 }

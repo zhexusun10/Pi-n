@@ -1114,6 +1114,16 @@ impl TranscriptDiffAccumulator {
     fn push_measured(&mut self, id: &str, change: Option<super::operations::Change>) {
         self.has_measured_observation = true;
         let Some(change) = change else { return };
+        // A partial sample proves the file changed but supplies no patch.
+        // In a live Direct preview let Git fill that gap, or mark earlier
+        // measured lines as partial. Settled history must stay immutable.
+        if let Some(coverage) = self.running_bash.as_mut() {
+            if super::operations::is_partial(&change.item) {
+                coverage.missing = true;
+                self.measured_from = None;
+                return;
+            }
+        }
         let index = self.committed.len();
         let continuing = self
             .measured_from

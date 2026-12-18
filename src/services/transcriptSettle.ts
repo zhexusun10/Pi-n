@@ -1,5 +1,5 @@
 import type { TranscriptItem } from "../types";
-import { codeModeOwners, isActiveCodeModeScript } from "./codeModeGroups";
+import { codeModeOwners, isActiveCodeModeScript } from "./codeModeOwners";
 
 export function isExecutingBackgroundBash(item: TranscriptItem): boolean {
   return item.toolName === "bash" && (item.toolPhase === "backgrounded" ||

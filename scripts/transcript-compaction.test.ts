@@ -6,7 +6,7 @@ import { VirtualizedTranscript } from "../src/components/VirtualizedTranscript.t
 import { CompactedCard } from "../src/components/CompactedCard.tsx";
 import { ActivitySummaryRow } from "../src/components/ActivitySummaryRow.tsx";
 import { TranscriptNoticeCard } from "../src/components/TranscriptNoticeCard.tsx";
-import { parseTranscriptChunkLines, type ParseTranscriptChunkState } from "../src/services/transcriptParser.ts";
+import { parsePrependedTranscriptChunk, parseTranscriptChunkLines, type ParseTranscriptChunkState } from "../src/services/transcriptParser.ts";
 import { visibleTranscriptRows } from "../src/services/transcriptLayout.ts";
 import { translate } from "../src/i18n/index.ts";
 import { dispatchTiming, markTextPaint, timingPercentiles } from "../src/services/turnTiming.ts";
@@ -136,6 +136,55 @@ test("background Code Mode joins out-of-order descendants across steers and olde
     assert.equal(rows[0].status, "success");
     assert.deepEqual(rows[0].rawResultRange, [500, 900]);
     assert.deepEqual(rows[0].codeModeChildren?.map(item => item.toolName), ["custom", "docs__search", "read"]);
+  }
+});
+
+test("background Code Mode paged replay preserves turn and process boundaries without settling newer calls", () => {
+  const script = { toolName: "codemode", toolCallId: "script" };
+  const child = { toolName: "read", toolCallId: "script/1", parentToolCallId: "script" };
+  const launch = [
+    { type: "tool_execution_start", ...script },
+    { type: "tool_execution_end", ...script, result: { details: { backgroundStatus: "launched" } } },
+  ];
+  const starts = [
+    { type: "tool_execution_start", ...child },
+    { type: "tool_execution_start", toolName: "read", toolCallId: "foreground" },
+  ];
+  const turn = [{ type: "agent_settled" }, { type: "message_start", message: { role: "user", content: "继续" } }];
+  const fresh = { type: "tool_execution_start", toolName: "read", toolCallId: "new" };
+  const options = { showUserTurns: true, skipFirstUser: false };
+  const lines = (events: unknown[]) => events.map(event => JSON.stringify(event));
+  for (const restart of [false, true]) {
+    const boundary = restart ? [{ type: "pi_n_process_exited" }, { type: "pi_n_process_started" }, ...turn] : turn;
+    const events = [...launch, ...starts, ...boundary, fresh];
+    const allLines = lines(events);
+    const full = freshState();
+    const expected = parseTranscriptChunkLines(allLines, [], new Map(), full, options).currentItems;
+    for (const cuts of [[2], [4], [2, 4], [1, 3, 5]]) {
+      const state = freshState();
+      const offset = (index: number) => Buffer.byteLength(events.slice(0, index).map(line).join(""));
+      state.byteOffset = offset(cuts.at(-1)!);
+      state.leadingFragment = true;
+      const pending = new Map();
+      let rows = parseTranscriptChunkLines(allLines.slice(cuts.at(-1)), [], pending, state, options).currentItems;
+      const retained = rows.at(-1);
+      for (let index = cuts.length - 1; index >= 0; index--) {
+        const from = cuts[index - 1] ?? 0;
+        rows = parsePrependedTranscriptChunk(allLines.slice(from, cuts[index]), offset(from), rows, pending, state, options);
+      }
+      const statuses = (items: typeof rows) => items.map(item => [item.id, item.status]);
+      assert.deepEqual(statuses(rows), statuses(expected));
+      assert.equal(rows.at(-1), retained, "the later execution remains untouched");
+      assert.equal(state.byteOffset, full.byteOffset);
+      assert.equal(state.assistantStartIndex, full.assistantStartIndex);
+      assert.deepEqual([...pending.keys()].sort(), restart ? ["new"] : ["new", "script/1"]);
+      const [group] = visibleTranscriptRows(rows).rows;
+      assert.equal(group.status, restart ? "interrupted" : "background");
+      assert.equal(group.codeModeChildren?.[0].status, restart ? "interrupted" : "running");
+      const append = lines([{ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "ok" } }]);
+      assert.equal(parseTranscriptChunkLines(append, rows, pending, state, options).currentItems.at(-1)?.id,
+        `text_output_${offset(events.length)}_0`);
+    }
   }
 });
 

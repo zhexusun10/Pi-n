@@ -1473,9 +1473,13 @@ mod tests {
         evidence.begin(root, "large", "bash", &args);
         fs::write(root.join("notes.txt"), "changed\n".repeat(80_000)).unwrap();
         evidence.finish(root, "large");
-        assert!(evidence.take("large").is_none());
+        let observation = evidence.take("large").unwrap();
+        assert_eq!(observation["notes.txt"]["item"]["status"], "modified");
+        assert!(observation["notes.txt"]["patch"].is_null());
         let start = json!({"type":"tool_execution_start", "toolName":"bash", "toolCallId":"large", "args":args});
-        let end = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"large"});
+        let legacy = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"large"});
+        let end = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"large",
+            (FIELD):observation, "piNFileCoverageIncomplete":true});
         let mut state = Snapshot {
             run_id: uuid::Uuid::new_v4().to_string(),
             config: Some(serde_json::from_value(json!({"repository":root, "model":"test"})).unwrap()),
@@ -1499,15 +1503,17 @@ mod tests {
                 "missing change in {source} preview: {diff:?}"
             );
         };
-        state.executions[0].output.push_str(&format!("{end}\n"));
-        assert_change(preview(&state), "inline");
+        for result in [&legacy, &end] {
+            state.executions[0].output = format!("{noop}\n{unrelated}\n{start}\n{result}\n");
+            assert_change(preview(&state), "inline");
 
-        state.executions[0].output = format!("{noop}\n{small}\n{start}\n{end}\n");
-        let partial = preview(&state);
-        assert!(partial.partial && !partial.snapshot_unavailable);
-        assert!(partial.lines.iter().any(|line| {
-            line.kind == DiffLineKind::Added && line.text == "confirmed"
-        }));
+            state.executions[0].output = format!("{noop}\n{small}\n{start}\n{result}\n");
+            let partial = preview(&state);
+            assert!(partial.partial && !partial.snapshot_unavailable);
+            assert!(partial.lines.iter().any(|line| {
+                line.kind == DiffLineKind::Added && line.text == "confirmed"
+            }));
+        }
 
         state.executions[0].output.clear();
         let store = Store::open(&root.join("events.sqlite")).unwrap();

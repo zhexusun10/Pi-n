@@ -33,6 +33,14 @@ pub(super) fn is_background_receipt(event: &Value) -> bool {
 }
 
 pub(super) const SOURCE: &str = "operation";
+// An observed change without a complete patch. Git can establish a net
+// reversal, but a missing baseline must not discard the observation.
+pub(super) const PARTIAL_SOURCE: &str = "bash-partial";
+
+pub(super) fn is_partial(item: &FileChangeItem) -> bool {
+    item.source.as_deref() == Some(PARTIAL_SOURCE)
+}
+
 const MAX_PENDING_TOOLS: usize = 8;
 const MAX_PATCH_BYTES_PER_TOOL: usize = 64 * 1024;
 
@@ -455,7 +463,7 @@ impl ToolEvidence {
                     let mut item = materialize_operation_item(item, &before, &after, None);
                     // Git can still supply line counts. Without a baseline,
                     // keep the proven change without inventing a patch.
-                    item.source = Some(format!("{}{SOURCE}", super::REVIEW_SOURCE_PREFIX));
+                    item.source = Some(PARTIAL_SOURCE.into());
                     return Some(Change { item, patch: None, net: None });
                 };
                 let old_path = item.old_path.take();

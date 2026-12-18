@@ -10,7 +10,7 @@ import { bundledTrim, bundledContinuity, bundledGoalRail, goalRailId, bundledSim
 import { pathKey } from '../engine/path-identity.mjs';
 import workspacePolicy from '../engine/prompt-extension.ts';
 import { loadPiNMcpConfig, projectMcpCatalog } from '../engine/mcp-config.ts';
-import { DefaultPackageManager, loadMcpConfig } from '../engine/pi-compat.ts';
+import { contentText, createBashTimeoutBridge, createBashToolDefinition, DefaultPackageManager, loadMcpConfig, type ToolDefinition } from '../engine/pi-compat.ts';
 import { buildSystemPromptState, normalizeBuildSystemPromptOptions, diffSystemPromptSections } from '../pi/packages/coding-agent/src/core/system-prompt.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -181,15 +181,18 @@ test('mandatory workspace policy reuses native ESM code but binds fresh tools an
       const resources = await executionResources(['--no-extensions', '--no-skills'], f.own, 'node');
       assert.ok(!resources.args.some(arg => arg.endsWith('prompt-extension.ts')), 'do not reload the SDK graph through jiti');
       assert.deepEqual(resources.extensionFactories, [{ name: workspacePolicyName, factory: workspacePolicy }]);
-      const tools = [];
-      workspacePolicy({ registerTool: tool => tools.push(tool), on() {} } as any);
+      const tools: ToolDefinition[] = [];
+      workspacePolicy({ registerTool: (tool: ToolDefinition) => tools.push(tool), on() {} } as any);
       assert.equal(tools.filter(tool => tool.name === 'bash').length, 1);
-      bound.push(tools.find(tool => tool.name === 'read'));
+      const read = tools.find(tool => tool.name === 'read');
+      assert.ok(read);
+      bound.push(read);
     }
     // Execute after cwd/env changed: each factory retains only its own task root.
     for (let index = 0; index < bound.length; index++) {
-      const output = await bound[index].execute('read', { path: join(project, 'file.txt') }, undefined, undefined, {});
-      const text = output.content.map(part => part.text ?? '').join('\n');
+      const output = await bound[index].execute('read', { path: join(project, 'file.txt') }, undefined, undefined,
+        {} as Parameters<ToolDefinition['execute']>[4]);
+      const text = contentText(output.content);
       assert.match(text, index === 0 ? /FIRST WORKSPACE/ : /SECOND WORKSPACE/);
       assert.ok(!text.includes('SOURCE MUST NOT BE READ'));
     }
@@ -686,6 +689,49 @@ test('pi-simple-timeout keeps Node and Merger foreground-only across replay, set
   }
 });
 
+test('Compile nodes and ACP restore legacy timeouts across native Code Mode Bash declarations', async t => {
+  const f = fixture();
+  const keys = ['PI_N_MODE', 'PI_N_AGENT_KIND', 'PI_N_COMMAND_PROJECT', 'PI_N_ACTIVE_RUN_ID', 'PI_TIMEOUT_SETTINGS'];
+  const previous = new Map(keys.map(key => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    f.close();
+  });
+  for (const key of keys) delete process.env[key];
+  process.env.PI_N_MODE = 'node';
+  process.env.PI_TIMEOUT_SETTINGS = join(f.own, 'timeout.json');
+  const root = join(f.own, 'timeout-sessions');
+  const native = { role: 'system', toolsAdded: [createBashToolDefinition(f.workspace)] };
+  for (const acp of [false, true]) {
+    process.env.PI_N_AGENT_KIND = acp ? 'serial' : 'node';
+    const prepared = acp
+      ? { role: 'direct', bridge: createBashTimeoutBridge('node'), search: undefined, timeout: undefined }
+      : await prepareHostExtensions(f.own, 'node');
+    const resources = await executionResources([], f.own, 'node', prepared);
+    const timeout = resources.extensionFactories.find(item => typeof item !== 'function' && item.name === simpleTimeoutName);
+    assert.ok(timeout && typeof timeout !== 'function');
+    const starts: Function[] = [];
+    await timeout.factory({
+      on(name: string, handler: Function) { if (name === 'session_start') starts.push(handler); },
+      registerTool() {}, registerCommand() {}, appendEntry() {}, getActiveTools: () => ['bash', 'codemode'],
+    } as any);
+    const bash = { name: 'bash', description: 'Output is truncated to 20 KiB.',
+      parameters: { properties: { timeout: { description: acp ? 'no default timeout' : 'default 600s' } } } };
+    const legacy = { role: 'system', toolsAdded: [{ name: 'codemode' }, bash] };
+    const sessionManager = {
+      getHeader: () => acp ? { id: 'acp' } : { id: 'node', piNRunId: 'run' },
+      getSessionFile: () => join(f.own, 'session.jsonl'),
+      getBranch: () => [{ type: 'compaction', systemMessage: legacy }, { type: 'message', message: native }],
+    };
+    for (const start of starts) await start({}, { cwd: f.workspace, sessionManager });
+    const saved = acp ? join(root, 'pi-acp.json') : join(root, 'run', 'node.json');
+    assert.equal(JSON.parse(readFileSync(saved, 'utf8')).defaultTimeoutSeconds, acp ? null : 600);
+  }
+  assert.ok(!existsSync(process.env.PI_TIMEOUT_SETTINGS));
+});
+
 test('bundled web search defaults on for Planner/Node only, persists disable/enable and obeys exclusion flags', async () => {
   const f = fixture();
   try {
@@ -1041,12 +1087,13 @@ test('Code Mode uses native Bash with the session timeout and hides direct decla
         const active = session.getActiveToolNames();
         assert.ok(active.includes(expected), codeMode + ': ' + active);
         const usingCode = expected === 'codemode';
+        const bashSchema = () => session.getToolDefinition('bash')!.parameters as ReturnType<typeof createBashToolDefinition>['parameters'];
         assert.equal(active.includes('codemode'), usingCode);
         assert.ok(session.extensionRunner.getCommand('timeout'));
         assert.equal(!!session.extensionRunner.getCommand('bg'), role !== 'graph');
         if (usingCode) {
           assert.equal(session.getToolDefinition('codemode')!.description.includes('"background":true'), role !== 'graph');
-          assert.equal(Object.hasOwn(session.getToolDefinition('bash')!.parameters.properties, 'background'), false);
+          assert.equal(Object.hasOwn(bashSchema().properties, 'background'), false);
         }
         assert.equal(session.getToolDefinition('bash')!.description.includes('20 KiB'), !usingCode);
         if (codeMode === 'off') assert.equal(session.getToolDefinition('codemode'), undefined);
@@ -1065,9 +1112,11 @@ test('Code Mode uses native Bash with the session timeout and hides direct decla
         await session.prompt('probe');
         assert.ok(declared.includes('codemode'));
         const bash = session.getToolDefinition('bash')!;
-        assert.equal(Object.hasOwn(bash.parameters.properties, 'background'), false);
-        assert.match(bash.parameters.properties.timeout.description, /session/i);
-        assert.doesNotMatch(bash.parameters.properties.timeout.description, /no default timeout|\d+s/);
+        const { properties } = bashSchema();
+        assert.equal(Object.hasOwn(properties, 'background'), false);
+        assert.ok('description' in properties.timeout && typeof properties.timeout.description === 'string');
+        assert.match(properties.timeout.description, /session/i);
+        assert.doesNotMatch(properties.timeout.description, /no default timeout|\d+s/);
         await assert.rejects(bash.execute('blocked', { command: 'exit 0', background: true }, undefined, undefined,
           session.extensionRunner.createToolContext('blocked', undefined)), /disabled/);
         const timeout = session.extensionRunner.getCommand('timeout')!;
@@ -1092,7 +1141,9 @@ test('Code Mode uses native Bash with the session timeout and hides direct decla
           await timeout.handler('0.1s', commandCtx);
           await assert.rejects(run(), /Default timeout: Command timed out after 0\.1/);
           await timeout.handler('off', commandCtx);
-          assert.equal((await run()).structuredContent?.output, 'done');
+          const result = (await run()).structuredContent;
+          assert.ok(result && typeof result === 'object' && 'output' in result);
+          assert.equal(result.output, 'done');
           await timeout.handler('reset', commandCtx);
           assert.equal(JSON.parse(readFileSync(env.PI_TIMEOUT_SETTINGS, 'utf8')).defaultTimeoutSeconds, 120);
           assert.deepEqual(session.getToolDefinition('bash')!.parameters, schema);
@@ -1214,6 +1265,14 @@ test('first prompt includes late MCP tools in Code Mode and discovers extension 
         if (!timeout) await t.waitFor(() => assert.ok(session.extensionRunner.getCommand('bg')));
       }
       if (registered || source === 'default') await t.waitFor(() => assert.ok(session.getToolDefinition('mcp__demo__lookup')));
+      // A cold sandbox can take longer than the inline launch window. Capture
+      // the actual result without starting another model turn in this fixture.
+      const completions = new Map<string, string>();
+      if (!timeout) session.sendCustomMessage = async message => {
+        if (message.customType !== 'codemode-background-result') return;
+        const { jobId } = message.details as { jobId: string };
+        completions.set(jobId, String(message.content));
+      };
       let declared: string[] = [];
       let prompt = '';
       harness.setResponses([context => {
@@ -1231,7 +1290,13 @@ test('first prompt includes late MCP tools in Code Mode and discovers extension 
       } else {
         if (!timeout) {
           assert.ok(session.extensionRunner.getCommand('bg'));
-          assert.match(getMessageText(getToolResult(harness, 'codemode')), /42/);
+          const result = getToolResult(harness, 'codemode');
+          const { jobId, fullOutputPath } = result.details as { jobId?: string; fullOutputPath?: string };
+          if (jobId) {
+            if (fullOutputPath) t.after(() => rmSync(fullOutputPath, { force: true }));
+            await t.waitFor(() => assert.ok(completions.has(jobId)), { timeout: 10_000 });
+          }
+          assert.match(jobId ? completions.get(jobId)! : getMessageText(result), /\b42\b/);
         }
         assert.deepEqual(declared, ['codemode'], source);
         assert.match(prompt, /<codemode>[\s\S]*### `bash`/);

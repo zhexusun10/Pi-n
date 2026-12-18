@@ -25,7 +25,7 @@
 
 use super::{
     file_diff::{path_baseline, BaselineOutcome, PathBaseline},
-    is_candidate, merge_file_item_into, untracked_file_stats, FileChangeItem, FileChangeSummary,
+    is_candidate, merge_file_item_into, operations, untracked_file_stats, FileChangeItem, FileChangeSummary,
 };
 use crate::model::{Execution, Snapshot};
 use std::{
@@ -68,7 +68,9 @@ impl VerifyTarget {
     }
 
     fn can_verify_item(&self, item: &FileChangeItem) -> bool {
-        self.can_verify(&item.path)
+        // A single execution baseline cannot disprove another execution's observations.
+        (!operations::is_partial(item) || item.execution_ids.len() <= 1)
+            && self.can_verify(&item.path)
             && item.old_path.as_deref().is_none_or(|old| self.can_verify(old))
     }
 }
@@ -104,6 +106,7 @@ fn fallback_target(repository: &Path) -> VerifyTarget {
 /// Rows that are still a bash claim rather than Git-confirmed or frozen.
 pub(super) fn is_unverified(item: &FileChangeItem) -> bool {
     is_candidate(item)
+        || operations::is_partial(item)
         || super::review_source(item).is_some()
         || (matches!(item.source.as_deref(), Some("bash" | "bash-delta"))
             && item.status == "deleted"
@@ -333,12 +336,10 @@ fn verify_inner(
         let index = target_of(&item);
         let target = target_at(index);
         let can_verify = |path: &str| target.can_verify(path);
-        if !target.can_verify_item(&item) {
-            continue;
-        }
+        let eligible = target.can_verify_item(&item);
         let baseline = match baselines.get(&index) {
             Some(BaselineOutcome::Ready(baseline))
-                if checked
+                if eligible && checked
                     .get(&index)
                     .is_some_and(|paths| paths.contains(&item.path)) =>
             {
@@ -347,12 +348,16 @@ fn verify_inner(
             _ => None,
         };
         let Some(baseline) = baseline else {
-            // No usable Git answer: keep an `rm` as parsed, drop an unverifiable
-            // lead. A frozen unverifiable `rm` is final, so it is not rechecked.
-            if !is_candidate(&item) && super::review_source(&item).is_none() {
+            // Keep observed partial writes even on initially dirty paths. For
+            // parsed deletions only eligible paths can supply a fallback.
+            if operations::is_partial(&item)
+                || (eligible && !is_candidate(&item) && super::review_source(&item).is_none())
+            {
                 let mut item = item;
                 if mode == Mode::Freeze {
                     item.source = Some(VERIFIED_SOURCE.into());
+                } else if operations::is_partial(&item) {
+                    item.source = Some(operations::SOURCE.into());
                 }
                 merge_file_item_into(&mut kept, item);
             }
@@ -767,6 +772,78 @@ mod tests {
         let parsed = parse_jsonl_file_changes(&end.to_string(), "task", "exec", work, work, false);
         let summary = verify_inner(parsed, &[], &fallback(root), Mode::Freeze).unwrap();
         assert_eq!(rows(&summary), [("src/tracked.css".into(), "modified".into(), 1, 3)]);
+    }
+
+    #[test]
+    fn oversized_bash_reversal_uses_only_a_clean_git_baseline() {
+        use super::super::{accumulator_summary, apply_jsonl, parse_jsonl_file_changes, ChangeAccumulator};
+        for (git, dirty) in [(true, false), (true, true), (false, false)] {
+            let temp = if git { repo() } else { tempfile::tempdir().unwrap() };
+            let root = temp.path();
+            let work = root.to_str().unwrap();
+            let path = "src/tracked.css";
+            fs::create_dir_all(root.join("src")).unwrap();
+            if dirty || !git {
+                fs::write(root.join(path), "user edit\n").unwrap();
+            }
+            let mut target = fallback(root);
+            target.direct_baseline = super::super::file_diff::working_tree_baseline(root);
+            assert_eq!(target.direct_baseline.is_some(), git);
+            let mut evidence = operations::ToolEvidence::default();
+            let mut acc = ChangeAccumulator { track_operation_snapshots: true, ..Default::default() };
+            let mut log = String::new();
+            for (id, bytes) in [("expand", vec![b'a'; 600 * 1024]), ("restore", b"a\nb\nc\n".to_vec())] {
+                let args = serde_json::json!({"command":"cat source > src/tracked.css", "background":true});
+                let start = serde_json::json!({"type":"tool_execution_start", "toolName":"bash",
+                    "toolCallId":id, "args":args});
+                apply_jsonl(&mut acc, &start.to_string(), "task", "exec", work, work, true);
+                evidence.begin(root, id, "bash", &args);
+                fs::write(root.join(path), bytes).unwrap();
+                evidence.finish(root, id);
+                let mut end = serde_json::json!({"type":"tool_execution_end", "toolName":"bash",
+                    "toolCallId":id, "piNFileCoverageIncomplete":true});
+                end[operations::FIELD] = evidence.take(id).unwrap();
+                apply_jsonl(&mut acc, &end.to_string(), "task", "exec", work, work, true);
+                log.push_str(&format!("{start}\n{end}\n"));
+            }
+            let cold = parse_jsonl_file_changes(&log, "task", "exec", work, work, false);
+            for parsed in [cold, accumulator_summary(&acc)] {
+                let live = verify_inner(parsed.clone(), &[], &target, Mode::Live).unwrap();
+                let frozen = verify_inner(parsed.clone(), &[], &target, Mode::Freeze).unwrap();
+                let saved = frozen.files.iter().filter(|row| row.source.as_deref() == Some(VERIFIED_SOURCE))
+                    .cloned().collect::<Vec<_>>();
+                let replay = apply_frozen(&parsed, &saved);
+                for view in [live, frozen, replay] {
+                    assert!(view.incomplete);
+                    if git && !dirty {
+                        assert!(view.files.is_empty(), "{:?}", rows(&view));
+                    } else {
+                        assert_eq!(rows(&view), [(path.into(), "modified".into(), 0, 0)]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_bash_then_a_measured_edit_still_uses_the_net_diff() {
+        let temp = repo();
+        let root = temp.path();
+        for track_operation_snapshots in [false, true] {
+            let mut acc = super::super::ChangeAccumulator { track_operation_snapshots, ..Default::default() };
+            let path = "src/tracked.css";
+            for source in [operations::PARTIAL_SOURCE, operations::SOURCE] {
+                super::super::merge_operation_item(&mut acc, lead(path, "modified", source));
+            }
+            let parsed = acc.into_settled_summary();
+            let frozen = verify_inner(parsed.clone(), &[], &fallback(root), Mode::Freeze).unwrap();
+            assert!(frozen.files.is_empty());
+            // One execution's baseline cannot establish the net change across two.
+            let mut merged = parsed;
+            merged.files[0].execution_ids.push("other".into());
+            let frozen = verify_inner(merged, &[], &fallback(root), Mode::Freeze).unwrap();
+            assert_eq!(rows(&frozen), [(path.into(), "modified".into(), 0, 0)]);
+        }
     }
 
     #[test]

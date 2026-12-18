@@ -9,6 +9,7 @@ import {
   createBashToolDefinition,
   createLocalBashOperations,
   scriptToolCallId,
+  stoppedBackgroundJobs,
   type BashOperations,
   type BashTimeoutBridge,
   type BashTimeoutPolicy,
@@ -103,7 +104,8 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
   if (continuation || process.env.PI_N_MODE === 'node' || process.env.PI_N_MODE === 'planner') {
     let undelivered: ReturnType<typeof undeliveredJobs> | undefined;
     pi.on('session_start', (_, ctx) => { undelivered = undeliveredJobs(ctx?.sessionManager); });
-    pi.on('context', event => {
+    pi.on('context', (event, ctx) => {
+      const stopped = ctx && stoppedBackgroundJobs(ctx.sessionManager);
       // Match Pi's interrupted-response retry: omit a failed assistant and
       // its associated tool results from this request, not from saved history.
       // Leave ordinary tool-use turns, including missing results, untouched so
@@ -131,10 +133,12 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
         }
         if (message.role === 'toolResult') {
           if (omittedCalls.has(message.toolCallId)) continue;
-          const id = undelivered?.size && launchId(message);
-          const job = id && undelivered?.get(id);
-          if (job && job.toolName === message.toolName && job.toolCallId === message.toolCallId && job.timestamp === message.timestamp) {
-            const text = job.stopped ? 'Background job stopped. No completion notification will follow.'
+          const id = launchId(message);
+          const live = id ? stopped?.get(id) : undefined;
+          const saved = id ? undelivered?.get(id) : undefined;
+          const job = live ?? (saved?.timestamp === message.timestamp ? saved : undefined);
+          if (job && job.toolName === message.toolName && job.toolCallId === message.toolCallId) {
+            const text = live || saved?.stopped ? 'Background job stopped. No completion notification will follow.'
               : 'Background job interrupted. The outcome is unknown. Check for side effects before retrying.';
             projected.push({ ...message, isError: true, content: [{ type: 'text', text }] });
             continue;

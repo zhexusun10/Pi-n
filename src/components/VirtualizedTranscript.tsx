@@ -4,9 +4,9 @@ import { rowOffsets, rowAt, visibleRows, visibleTranscriptRows, activitySummaryA
 import { type ChatMessage, type FileAttachment, type ImageAttachment, TranscriptItem } from "../types";
 import { plannerUserTurnKey } from "../services/plannerUserTurns";
 import { distanceFromBottom, type TranscriptRestoreAnchor } from "../services/conversationScroll";
-import { closeThinkingItems, type ThinkingTagState } from "../services/thinkingTranscript";
+import type { ThinkingTagState } from "../services/thinkingTranscript";
 import { isTranscriptPinned, notifyTranscriptFinalOutput, observeScrollGestures, transcriptScrollParent } from "../services/transcriptScroll";
-import { parseTranscriptChunkLines, type ParseTranscriptChunkState, type TranscriptParseOptions } from "../services/transcriptParser";
+import { parsePrependedTranscriptChunk, parseTranscriptChunkLines, type ParseTranscriptChunkState, type TranscriptParseOptions } from "../services/transcriptParser";
 import { freshSegmentState, splitPlanningSegments, type PlanningSegment, type SegmentParseState } from "../services/planningSegments";
 import type { NoticeTrackerState } from "../services/transcriptNotices";
 import { finishTranscriptParseCacheLease, invalidateTranscriptParseCache, leaseTranscriptParseCache, readTranscriptParse, writeTranscriptParse } from "../services/transcriptParseCache";
@@ -274,6 +274,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
   const userMessageStartsRef = useRef(new Set<string>());
   const pendingUserStartRef = useRef(false);
   const assistantStartIndexRef = useRef(0);
+  const settleBoundaryRef = useRef<ParseTranscriptChunkState["settleBoundary"]>(undefined);
   const inFinalResponseRef = useRef<boolean>(false);
   const finalResponseSuppressedRef = useRef<boolean>(false);
   const lastRawOutputRef = useRef("");
@@ -335,6 +336,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
         userMessageStartsRef.current.clear();
         pendingUserStartRef.current = false;
         assistantStartIndexRef.current = 0;
+        settleBoundaryRef.current = undefined;
         inFinalResponseRef.current = false;
         finalResponseSuppressedRef.current = false;
         lastRawOutputRef.current = "";
@@ -462,30 +464,10 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
             return;
           }
           const previousItems = state.items;
-          const tailItems = cloneSegmentTail(previousItems);
-          const prependedItems: TranscriptItem[] = [];
-          const prependState: ParseTranscriptChunkState = {
-            source: state.source,
-            byteOffset: segment.startOffset,
-            leadingFragment: segment.startOffset > 0,
-            inTagThinking: false,
-            inFinalResponse: false,
-            finalResponseSuppressed: false,
-            seenFirstUser: false,
-            pendingUserStart: false,
-            assistantStartIndex: 0,
-            userMessageStarts: new Set(),
-            compacting: false,
-          };
           const lines = chunkToProcess.slice(0, lastNewline).split("\n");
-          const parsed = parseTranscriptChunkLines(lines, prependedItems, state.pendingTools, prependState, segmentOptions, tailItems);
-          const closedPrependedItems = closeThinkingItems(parsed.currentItems);
-          const merged = annotateSegmentItems([...closedPrependedItems, ...tailItems], previousItems,
+          const items = parsePrependedTranscriptChunk(lines, segment.startOffset, previousItems, state.pendingTools, state, segmentOptions);
+          const merged = annotateSegmentItems(items, previousItems,
             "prepend", settled, inline, liveThinkingIdsRef.current, liveThinkingKeysRef.current, suppressInitialAppear);
-          state.byteOffset = parsed.endByteOffset;
-          // A prepended start can relocate an existing nested result. Only
-          // newly inserted rows shift the live assistant message boundary.
-          state.assistantStartIndex = Math.max(0, state.assistantStartIndex + merged.length - previousItems.length);
           state.items = shareJson(previousItems, merged);
           // The prepended bytes end exactly where the old window began, so the
           // old parse cursor stays valid after shifting by the prepend length.
@@ -559,35 +541,15 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
 
       const lines = chunkToProcess.slice(0, -1).split("\n");
       const previousItems = itemsRef.current;
-      const currentTailItems = previousItems.map((item, index) => index === previousItems.length - 1 ||
-        (item.type === "tool_call" && item.status === "running") ? { ...item } : item);
-      const prependedItems: TranscriptItem[] = [];
-
-      const prependState: ParseTranscriptChunkState = {
-        source: "output",
-        byteOffset: startOffset,
-        leadingFragment: startOffset > 0,
-        inTagThinking: false,
-        inFinalResponse: false,
-        finalResponseSuppressed: false,
-        seenFirstUser: false,
-        pendingUserStart: false,
-        assistantStartIndex: 0,
-        userMessageStarts: new Set<string>(),
-        compacting: false,
+      const tailState = {
+        source: sourceRef.current,
+        assistantStartIndex: assistantStartIndexRef.current,
+        settleBoundary: settleBoundaryRef.current,
       };
-
-      const result = parseTranscriptChunkLines(
-        lines,
-        prependedItems,
-        pendingToolsRef.current,
-        prependState,
+      let currentItems = parsePrependedTranscriptChunk(
+        lines, startOffset, previousItems, pendingToolsRef.current, tailState,
         { showUserTurns, skipFirstUser: skipFirstUser && startOffset === 0, skipLeadingUserTurn: skipLeadingUserTurn && startOffset === 0, userTurnTexts, userTurnRequestIds, executionId },
-        currentTailItems,
       );
-
-      const closedPrependedItems = closeThinkingItems(result.currentItems);
-      let currentItems = [...closedPrependedItems, ...currentTailItems];
 
       currentItems = currentItems.map(item => {
         if ((item.type === "thinking" || item.type === "tool_call" || item.type === "compaction" || item.type === "notice") && item.animateAppear === undefined) {
@@ -607,7 +569,8 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       inputStartRef.current = startOffset;
       lastRawOutputRef.current = rawOutput;
       lastProcessedPosRef.current = prependedLength + lastProcessedPosRef.current;
-      assistantStartIndexRef.current = Math.max(0, assistantStartIndexRef.current + currentItems.length - previousItems.length);
+      assistantStartIndexRef.current = tailState.assistantStartIndex;
+      settleBoundaryRef.current = tailState.settleBoundary;
       return itemsRef.current !== previousItems;
     }
 
@@ -626,6 +589,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       userMessageStartsRef.current.clear();
       pendingUserStartRef.current = false;
       assistantStartIndexRef.current = 0;
+      settleBoundaryRef.current = undefined;
       inFinalResponseRef.current = false;
       finalResponseSuppressedRef.current = false;
       lastRawOutputRef.current = "";
@@ -652,6 +616,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
         seenFirstUserRef.current = state.seenFirstUser;
         pendingUserStartRef.current = state.pendingUserStart;
         assistantStartIndexRef.current = state.assistantStartIndex;
+        settleBoundaryRef.current = state.settleBoundary;
         userMessageStartsRef.current = state.userMessageStarts;
         compactingRef.current = state.compacting;
         noticeTrackerRef.current = state.noticeTracker ?? {};
@@ -696,6 +661,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       seenFirstUser: seenFirstUserRef.current,
       pendingUserStart: pendingUserStartRef.current,
       assistantStartIndex: assistantStartIndexRef.current,
+      settleBoundary: settleBoundaryRef.current,
       userMessageStarts: userMessageStartsRef.current,
       compacting: compactingRef.current,
       noticeTracker: noticeTrackerRef.current,
@@ -718,6 +684,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
     seenFirstUserRef.current = forwardState.seenFirstUser;
     pendingUserStartRef.current = forwardState.pendingUserStart;
     assistantStartIndexRef.current = forwardState.assistantStartIndex;
+    settleBoundaryRef.current = forwardState.settleBoundary;
     compactingRef.current = forwardState.compacting;
     noticeTrackerRef.current = forwardState.noticeTracker ?? {};
 
@@ -833,7 +800,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
             ...thinkingTagsRef.current, inFinalResponse: inFinalResponseRef.current,
             finalResponseSuppressed: finalResponseSuppressedRef.current, seenFirstUser: seenFirstUserRef.current,
             pendingUserStart: pendingUserStartRef.current, assistantStartIndex: assistantStartIndexRef.current,
-            userMessageStarts: userMessageStartsRef.current, compacting: compactingRef.current,
+            settleBoundary: settleBoundaryRef.current, userMessageStarts: userMessageStartsRef.current, compacting: compactingRef.current,
             noticeTracker: noticeTrackerRef.current,
           } }, { showUserTurns, skipFirstUser, skipLeadingUserTurn, userTurnTexts, userTurnRequestIds, executionId });
       }

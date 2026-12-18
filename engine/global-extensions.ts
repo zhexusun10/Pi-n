@@ -336,7 +336,8 @@ function timeoutExtension(bridge: BashTimeoutBridge, prepared?: (pi: ExtensionAP
         await factory(pluginApi);
         installed = true;
       }
-      const startup = bridge.allowBackground ? timeoutStartupContext(ctx) : ctx;
+      // Foreground-only sessions also recover the timer from legacy Bash declarations.
+      const startup = timeoutStartupContext(ctx);
       for (const start of starts) await start(event, startup);
       bridge.setCodeMode?.(active());
     });

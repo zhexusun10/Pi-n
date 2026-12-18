@@ -480,6 +480,13 @@ function checkStoppedJobs(entries, results) {
   }
 }
 
+function checkStoppedContext(requests, stopped, completed) {
+  const receipt = (index, call) => requests[index].messages.find(m => m.role === 'tool' && m.tool_call_id === call).content;
+  assert.match(receipt(1, stopped), /resumed automatically/i);
+  assert.match(receipt(2, stopped), /stopped.*no completion notification/i);
+  assert.equal(receipt(2, completed), receipt(1, completed), 'the other job keeps its original receipt');
+}
+
 test('background codemode keeps native Bash, supports /bg stop and wakes idle Direct and Planner once', { timeout: 45000 }, async () => {
   const call = (id, code, index = 0) => ({ index, id, type: 'function',
     function: { name: 'codemode', arguments: JSON.stringify({ code }) } });
@@ -578,6 +585,7 @@ test('background codemode keeps native Bash, supports /bg stop and wakes idle Di
       assert.deepEqual(piNJobResult.result.content, results[1].result.content);
       assert.equal(piNJobResult.toolCallId, results[1].toolCallId);
       assert.doesNotMatch(JSON.stringify(requests[2].messages), /piNJobResult|pi-n:background-stop/);
+      checkStoppedContext(requests, 'cancel', 'script');
       assert.equal(settled, 2);
       assert.equal(requests.length, 4);
       assert.match(JSON.stringify(requests[2].messages), /script-nested-ok/);
@@ -752,6 +760,7 @@ for (const [scenario, name] of [
       assert.equal(notification.details.jobId, delayed.result.details.jobId);
       assert.deepEqual(notification.details.piNJobResult, finished);
       assert.doesNotMatch(JSON.stringify(requests[2].messages), /piNJobResult/);
+      checkStoppedContext(requests, stopped.toolCallId, finished.toolCallId);
       if (escapedOutput) {
         const { content, details } = completions[0].message;
         const raw = 'ready' + '&'.repeat(6000) + 'job-done <&> Full output:';

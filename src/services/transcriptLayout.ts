@@ -1,5 +1,6 @@
 import type { TranscriptItem } from "../types";
-import { groupCodeModeCalls, isActiveCodeModeScript } from "./codeModeGroups";
+import { groupCodeModeCalls } from "./codeModeGroups";
+import { isActiveCodeModeScript } from "./codeModeOwners";
 import { isActivitySummaryError } from "./activitySummary";
 
 export interface ActivitySummaryAnchor {

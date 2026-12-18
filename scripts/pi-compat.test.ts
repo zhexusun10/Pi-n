@@ -1001,7 +1001,10 @@ test('codemode preserves Pi options and delivers background results with the Bas
   const completion = Promise.withResolvers<Parameters<typeof runtime.sendMessage>>();
   let deliveries = 0;
   runtime.sendMessage = (...args) => { deliveries++; completion.resolve(args); };
+  // Cold worker startup may exceed the 500 ms launch window on busy runners.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const inline = await run('  // @options: {"background":true,"max_output_tokens":20}\r\ntext("partial".repeat(100)); throw Error("oops")');
+  t.mock.timers.reset();
   assert.equal(inline.isError, true);
   assert.match(JSON.stringify(inline.content), /partial/);
   const inlineDetails = inline.details as any;
@@ -1014,9 +1017,16 @@ test('codemode preserves Pi options and delivers background results with the Bas
   // Pi's own script deadline remains in force after the foreground turn ends.
   ctx.tools = [{ name: 'wait', description: 'Wait', parameters: { type: 'object', properties: {} } }];
   let cleanedUp = false;
+  let cancelLaunch: AbortController | undefined;
   ctx.executeTool = async (_name: string, _args: unknown, { signal }: { signal: AbortSignal }) => {
     try {
-      await new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      await new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        if (cancelLaunch) {
+          t.mock.timers.reset();
+          cancelLaunch.abort();
+        }
+      });
     } finally {
       // The sandbox exits first. A child can still be collecting file evidence.
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -1031,11 +1041,12 @@ test('codemode preserves Pi options and delivers background results with the Bas
     classify: async () => ({ stopReason: 'stop', usage }),
   };
   const caller = new AbortController();
-  const receipt = await run(`// @options: {"timeout_ms":1200,"background":true}
+  const code = `// @options: {"timeout_ms":1200,"background":true}
     await models.classify({ provider: 'test', id: 'classifier' }, { state: {}, questions: {
       ready: { type: 'bool', instructions: 'Is it ready?', criteria: { true: 'ready', false: 'pending' } }
     } });
-    await tools.wait({});`, caller.signal);
+    await tools.wait({});`;
+  const receipt = await run(code, caller.signal);
   const { jobId, fullOutputPath } = receipt.details as any;
   assert.ok(jobId, JSON.stringify(receipt));
   assert.equal((receipt.details as any).backgroundStatus, 'launched');
@@ -1053,6 +1064,15 @@ test('codemode preserves Pi options and delivers background results with the Bas
   } finally {
     rmSync(fullOutputPath, { force: true });
   }
+
+  cancelLaunch = new AbortController();
+  cleanedUp = false;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await assert.rejects(run(code, cancelLaunch.signal), /aborted/);
+  await bridge.jobs!.shutdown();
+  assert.equal(cleanedUp, true);
+  assert.equal(deliveries, 1, 'a cancelled launch has no wake');
+  assert.deepEqual(charges, [usage, usage], 'the model call before launch cancellation is charged once');
 });
 
 test('background codemode meters calls crossing or following the receipt without recounting early calls', { timeout: 15000 }, async t => {
@@ -1098,6 +1118,61 @@ test('background codemode meters calls crossing or following the receipt without
   const late = session.sessionManager.getBranch().flatMap(entry =>
     entry.type === 'usage' && entry.kind === 'codemode' ? [entry.usage.totalTokens] : []);
   assert.deepEqual(late, [2, 3]);
+});
+
+test('background codemode keeps reused call IDs separate while an extension holds the receipt', { timeout: 15000 }, async t => {
+  const { createHarness } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage, fauxToolCall } = await import('../pi/packages/ai/src/index.ts');
+  t.after(installQueueIdentity());
+  const bridge = createBashTimeoutBridge('direct');
+  const release = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const delivered = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let calls = 0, receipts = 0, deliveries = 0;
+  const harness = await createHarness({
+    initialActiveToolNames: ['codemode', 'metered'],
+    extensionFactories: [
+      pi => {
+        pi.on('message_start', async event => {
+          if (event.message.role !== 'toolResult' || event.message.toolName !== 'codemode') return;
+          const log = (event.message.details as { fullOutputPath: string }).fullOutputPath;
+          t.after(() => rmSync(log, { force: true }));
+          if (++receipts !== 2) return;
+          // Pi has snapshotted the second launch. Finish both jobs before its
+          // public message_start, including a call begun after the snapshot.
+          for (const [index, gate] of release.entries()) {
+            gate.resolve();
+            await delivered[index].promise;
+          }
+        });
+      },
+      pi => createCodemodeExtension()(withBackgroundCodemode(pi, bridge, false)),
+      pi => pi.registerTool({
+        name: 'metered', label: 'Metered', description: 'Test usage', parameters: obj({}),
+        async execute() {
+          const count = ++calls;
+          if (count <= 2) await release[count - 1].promise;
+          const usage = { ...fauxAssistantMessage('').usage, input: count, totalTokens: count };
+          return { content: [{ type: 'text', text: 'ok' }], details: {}, usage };
+        },
+      }),
+    ],
+  });
+  t.after(() => harness.cleanup());
+  const { session } = harness;
+  await session.bindExtensions({ mode: 'rpc' });
+  session.sendCustomMessage = async () => { delivered[deliveries++].resolve(); };
+  const first = '// @options: {"background":true}\nawait tools.metered({});';
+  for (const code of [first, first + ' await tools.metered({});']) {
+    harness.setResponses([
+      fauxAssistantMessage([fauxToolCall('codemode', { code }, { id: 'same' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('waiting'),
+    ]);
+    await session.prompt('meter', { source: 'rpc' });
+  }
+  assert.equal(deliveries, 2);
+  const late = session.sessionManager.getBranch().flatMap(entry =>
+    entry.type === 'usage' && entry.kind === 'codemode' ? [entry.usage.totalTokens] : []);
+  assert.deepEqual(late, [1, 2, 3]);
 });
 
 test('Direct /timeout affects the current and new sessions without changing the Bash declaration', { timeout: 15_000 }, async t => {

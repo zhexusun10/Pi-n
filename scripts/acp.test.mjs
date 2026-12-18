@@ -201,6 +201,32 @@ for (const version of [1, 2]) test(`ACP v${version} keeps /timeout and /bg local
   }
 });
 
+test('ACP Bash honors the session trust decision with the timeout plugin in and out of Code Mode', { timeout: 45000 }, async () => {
+  for (const codeMode of ['on', 'off']) for (const trustProject of [false, true]) {
+    const f = await fixture();
+    let api;
+    try {
+      f.allow = true;
+      writeFileSync(join(f.agent, 'acp.json'), JSON.stringify({ enabled: true, trustProject }));
+      writeFileSync(join(f.agent, 'settings.json'), JSON.stringify({ defaultProjectTrust: trustProject ? 'never' : 'always' }));
+      writeFileSync(join(f.agent, 'extensions.json'), JSON.stringify({ codeMode, overrides: { 'npm:pi-simple-timeout': true } }));
+      mkdirSync(join(f.project, '.pi'));
+      writeFileSync(join(f.project, '.pi', 'settings.json'), JSON.stringify({ shellCommandPrefix: 'printf project-prefix' }));
+      writeFileSync(join(f.project, 'activity.txt'), 'needle');
+      api = await connect(f);
+      const { sessionId } = await api.call('session/new', { cwd: f.project, mcpServers: [] });
+      for (const gate of Object.values(f.progress)) gate.resolve();
+      await ask(api, sessionId, 'progress-proof');
+      const command = f.requests.at(-1).messages.at(-1);
+      assert.equal(command.role, 'tool');
+      assert.equal(command.content.trim(), trustProject ? 'project-prefixcommand-ready' : 'command-ready',
+        `Code Mode ${codeMode}, trustProject=${trustProject}`);
+    } finally {
+      try { await api?.close(); } finally { f.close(); }
+    }
+  }
+});
+
 test('ACP v1 switches models, streams, gates tools, reloads and cancels Direct turns', { timeout: 45000 }, async t => {
   const f = await fixture();
   let api;

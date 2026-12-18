@@ -30,16 +30,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ACP Direct checks that `/timeout` is available before running it. ACP rejects unsupported `/bg` and `/timeout` requests locally without sending them to a model.
 - Idle Planner commands use the same project trust settings as the active Planner.
 - **Code Mode only** includes connected MCP tools in the first script prompt and hides their direct declarations.
-- Code Mode shows caught connection errors and truncated output. Loading earlier pages keeps nested calls with the script that started them.
+- Code Mode shows caught connection errors and truncated output. Loading earlier pages keeps nested calls with their script and preserves their status across follow-ups and restarts.
+- Background Code Mode counts tool usage when calls finish during launch or the script is stopped before launch completes.
 - Bash commands moved to the background stay visible until completion. Reload cancels each job once. When escaping the output would truncate a notification, Piⁿ keeps the full log.
-- Direct forks preserve background Bash and Code Mode results available at the selected reply. After a restart, the agent can distinguish stopped jobs from jobs whose outcome is unknown.
-- Resuming a legacy Code Mode session preserves its Bash timeout.
+- Direct forks preserve background Bash and Code Mode results available at the selected reply. The agent recognizes stopped jobs immediately and can distinguish them from interrupted jobs after a restart.
+- Resuming a legacy Code Mode session preserves its Bash timeout, including in Compile and ACP.
+- With the timeout plugin enabled, Bash uses the current session’s project trust decision for shell settings, including in ACP.
 - Harness clears stale MCP settings when the mode changes.
 - Planner and Graph workspaces preserve structured results from Bash, image tools, MCP and extensions when mapping paths for Code Mode scripts.
 - In Auto mode, switching Code Mode during a session refreshes the Bash instructions and preserves the session’s Bash background preference when you leave Code Mode.
 - `/timeout` changes the current session and the default for new sessions. Other sessions keep their timers across reloads and resumes. Changing the timer preserves the Bash tool definition used for prompt caching.
 - When the original session is unavailable, `/bg` shows only the default for new sessions.
-- Background Bash cards now distinguish a launch from the final result and show failures, stops and actual output truncation. Direct records file changes when the job exits. Folders without Git retain verified large-file changes even when a full diff is unavailable.
+- Background Bash cards now distinguish a launch from the final result and show failures, stops and actual output truncation. Direct records file changes when the job exits. Folders without Git retain verified large-file changes even when a full diff is unavailable. Files restored to their original content disappear from the change list when Git confirms the reversal.
 - Bash maps absolute wildcard paths with escaped spaces to the selected Compile workspace.
 - The 15-minute window for recovering a cached planning result after a disconnect now starts when planning finishes. Retrying an expired request cannot return the old result even if the client clock runs ahead.
 - Hooks retry missed turn notifications when conversation history is temporarily unreadable during startup. A follow-up that starts during recovery no longer suppresses the previous turn’s notification or adds its own log entries to it.

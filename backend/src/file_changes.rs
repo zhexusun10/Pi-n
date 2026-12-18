@@ -1675,7 +1675,16 @@ fn merge_operation_item(acc: &mut ChangeAccumulator, item: FileChangeItem) {
     if let Some(old) = &item.old_path {
         acc.measured_from.remove(old);
     }
-    if !acc.track_operation_snapshots {
+    // A later delta in this execution cannot resolve a gap in the net change.
+    if acc.committed.get(&item.path).is_some_and(operations::is_partial) {
+        let path = item.path.clone();
+        merge_file_item_into(&mut acc.committed, item);
+        if let Some(merged) = acc.committed.get_mut(&path) {
+            merged.source = Some(operations::PARTIAL_SOURCE.into());
+        }
+        return;
+    }
+    if !acc.track_operation_snapshots || operations::is_partial(&item) {
         merge_file_item_into(&mut acc.committed, item);
         return;
     }
@@ -1734,7 +1743,7 @@ fn commit_items(acc: &mut ChangeAccumulator, items: Vec<FileChangeItem>, failed:
             && review_source(&item) != Some(operations::SOURCE)
             && !matches!(
                 item.source.as_deref(),
-                Some("bash-delta" | operations::SOURCE)
+                Some("bash-delta" | operations::SOURCE | operations::PARTIAL_SOURCE)
             )
         {
             continue;

@@ -1,6 +1,7 @@
 import { t } from "../i18n";
 import type { TranscriptItem } from "../types";
-import { codeModeActivity, isActiveCodeModeScript } from "./codeModeGroups";
+import { codeModeActivity } from "./codeModeGroups";
+import { isActiveCodeModeScript } from "./codeModeOwners";
 import { fileActivityPathKey, fileToolKind, isConfirmedFileCreation, observedFileActivityPath } from "./fileChangeActivity";
 
 export type ActivitySummaryIcon =
