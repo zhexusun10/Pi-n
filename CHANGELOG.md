@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Workbench gives each image returned by `read` its own **View image** row in compact mode. Expand the row or the detailed tool card to see the image, then click it to zoom in. New runs keep a snapshot of the returned image. For older logs that only recorded the path, Workbench labels the preview as the current file.
+
 ### Changed
 
 - The sidebar’s Settings button now matches the height of workspace and conversation cards, with slightly more space around it.

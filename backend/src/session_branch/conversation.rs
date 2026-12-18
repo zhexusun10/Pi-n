@@ -152,6 +152,7 @@ pub(crate) fn parse_prefix<'a>(
 impl Prefix<'_> {
     pub fn save(
         &mut self,
+        root: &Path,
         path: &Path,
         source: &Path,
         cwd: &Path,
@@ -214,6 +215,14 @@ impl Prefix<'_> {
                 let mut display: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
                 crate::engine::feedback_input::project_event(&mut display);
                 line = std::borrow::Cow::Owned(display.to_string());
+            }
+            if entry.message.as_ref().is_some_and(|msg| msg.role == "toolResult")
+                && line.contains("\"image\"")
+            {
+                let mut display: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+                if crate::engine::project_session_read_image(&mut display["message"], root, run) {
+                    line = std::borrow::Cow::Owned(display.to_string());
+                }
             }
             // The outer Direct bubble owns the opening text and images.
             if !is_opening

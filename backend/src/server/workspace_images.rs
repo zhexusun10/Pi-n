@@ -2,6 +2,7 @@
 //! All files are validated as regular files (<= 20 MiB) and verified by content
 //! header/structure rather than trusting model-supplied extensions.
 use super::{argument, open_regular_file_limited, preview_roots, resolve_open_file_target, ApiError, ApiResult, Service};
+use crate::attachment_inputs::{detect_raster_attachment_mime, MAX_ATTACHMENT_IMAGE_BYTES};
 use std::{
     fs,
     io::Read,
@@ -10,7 +11,6 @@ use std::{
 };
 
 const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
-const MAX_ATTACHMENT_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
 fn system_temp_image_roots() -> Vec<PathBuf> {
     #[cfg(unix)]
@@ -392,14 +392,8 @@ fn is_safe_svg(target: &Path, bytes: &[u8]) -> bool {
 }
 
 fn detect_image_mime(target: &Path, bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(b"\xff\xd8\xff") {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        Some("image/webp")
+    if let Some(mime) = detect_raster_attachment_mime(bytes) {
+        Some(mime)
     } else if bytes.starts_with(b"BM") {
         Some("image/bmp")
     } else if is_avif(bytes) {
@@ -432,40 +426,31 @@ fn read_image(
     Ok((bytes, mime))
 }
 
-fn detect_raster_attachment_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(b"\xff\xd8\xff") {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        Some("image/webp")
-    } else {
-        None
-    }
-}
-
 pub(super) fn get_attachment_image(
     service: &Arc<Service>,
     body: &serde_json::Value,
 ) -> ApiResult<(Vec<u8>, &'static str)> {
-    let path: String = argument(body, "path")?;
+    let snapshot: Option<String> = argument(body, "readImageId")?;
     let run_id: Option<String> = argument(body, "runId")?;
+    let run = run_id.as_deref().filter(|id| !id.is_empty());
     let root = {
         let runtime = service.runtime.lock()?;
-        if let Some(id) = run_id.as_deref().filter(|id| !id.is_empty()) {
+        if let Some(id) = run {
             if runtime.state.run_id != id {
                 return Err(ApiError::conflict("Run does not match service"));
             }
         }
         runtime.root.clone()
     };
-    let target = crate::attachment_inputs::resolve_managed_path(
-        &root,
-        run_id.as_deref().filter(|id| !id.is_empty()),
-        &path,
-    )?;
+    let target = if let Some(id) = snapshot.as_deref() {
+        if body.get("path").is_some() {
+            return Err("Ambiguous image request".into());
+        }
+        crate::attachment_inputs::resolve_read_image(&root, run.ok_or("Missing Run ID")?, id)?
+    } else {
+        let path: String = argument(body, "path")?;
+        crate::attachment_inputs::resolve_managed_path(&root, run, &path)?
+    };
     let file = open_regular_file_limited(
         &target,
         MAX_ATTACHMENT_IMAGE_BYTES,
@@ -477,6 +462,11 @@ pub(super) fn get_attachment_image(
         .map_err(|error| error.to_string())?;
     if bytes.len() as u64 > MAX_ATTACHMENT_IMAGE_BYTES {
         return Err("Attachment image exceeds 32 MiB".into());
+    }
+    if let Some(id) = snapshot {
+        if crate::attachment_inputs::read_image_id(&bytes)? != id {
+            return Err("Read image checksum mismatch".into());
+        }
     }
     let mime = detect_raster_attachment_mime(&bytes)
         .ok_or_else(|| "Unsupported attachment image format".to_string())?;
@@ -785,6 +775,55 @@ mod tests {
             assert!(open_regular_image_file(&fifo).is_err());
             assert!(read_image(&roots, &real_temp_roots, &format!("/tmp/{dir_name}/pipe.png")).is_err());
         }
+    }
+
+    #[test]
+    fn read_image_snapshots_require_run_scope_and_match_saved_bytes() {
+        use crate::{attachment_inputs, codec, runtime::Runtime};
+        use serde_json::json;
+        use std::sync::{atomic::AtomicBool, Condvar, Mutex};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let run = uuid::Uuid::new_v4().to_string();
+        let other = uuid::Uuid::new_v4().to_string();
+        let mut runtime = Runtime::open(root).unwrap();
+        runtime.state.run_id = run.clone();
+        let service = Arc::new(Service {
+            runtime: Mutex::new(runtime),
+            driving: AtomicBool::new(false),
+            drive_signal: (Mutex::new(0), Condvar::new()),
+            planning: AtomicBool::new(false),
+            extension: PathBuf::new(),
+        });
+        let bytes = b"\x89PNG\r\n\x1a\nfirst";
+        let data = codec::encode_base64_std(bytes);
+        let id = attachment_inputs::store_read_image(root, &run, "image/png", &data).unwrap();
+        let file = attachment_inputs::resolve_read_image(root, &run, &id).unwrap();
+        assert!(!attachment_inputs::valid_read_image_id(
+            &id.to_ascii_uppercase()
+        ));
+        let request = json!({"runId":run, "readImageId":id});
+        assert_eq!(
+            get_attachment_image(&service, &request).unwrap(),
+            (bytes.to_vec(), "image/png")
+        );
+        for invalid in [
+            json!({"readImageId":id}),
+            json!({"runId":"", "readImageId":id}),
+            json!({"runId":other, "readImageId":id}),
+            json!({"runId":run, "readImageId":format!("../{run}/{id}")}),
+            json!({"runId":run, "path":file}),
+            json!({"runId":run, "path":file, "readImageId":id}),
+        ] {
+            assert!(
+                get_attachment_image(&service, &invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        fs::write(&file, b"\x89PNG\r\n\x1a\nother").unwrap();
+        assert!(get_attachment_image(&service, &request).is_err());
+        assert!(attachment_inputs::store_read_image(root, &run, "image/png", &data).is_none());
     }
 
     #[test]

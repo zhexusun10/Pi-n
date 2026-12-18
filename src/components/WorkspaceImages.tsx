@@ -15,7 +15,7 @@ export const REQUEST_DECK_IMAGE = "pi-n:request-deck-image";
 const imageConcurrency = 3;
 const waiting = new Set<() => void>();
 let loading = 0;
-async function loadImage(signal: AbortSignal, load: () => Promise<string>): Promise<string> {
+export async function loadImage(signal: AbortSignal, load: () => Promise<string>): Promise<string> {
   if (loading < imageConcurrency) loading++;
   else {
     await new Promise<void>((resolve, reject) => {
@@ -94,7 +94,7 @@ function releaseImage(resource: ImageResource) {
   }
 }
 
-function decodeImageUrl(url: string, signal: AbortSignal, onSize: (probe: HTMLImageElement) => void): Promise<void> {
+export function decodeImageUrl(url: string, signal: AbortSignal, onSize?: (probe: HTMLImageElement) => void): Promise<void> {
   if (signal.aborted || typeof Image === "undefined") return Promise.resolve();
   return new Promise((resolve) => {
     const probe = new Image();
@@ -110,7 +110,7 @@ function decodeImageUrl(url: string, signal: AbortSignal, onSize: (probe: HTMLIm
     };
     signal.addEventListener("abort", onAbort, { once: true });
     probe.onload = () => {
-      onSize(probe);
+      onSize?.(probe);
       if (typeof probe.decode === "function") {
         probe.decode().then(finish, finish);
       } else {

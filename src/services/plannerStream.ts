@@ -14,7 +14,7 @@ import {
 import { settleInterruptedItems } from "./transcriptSettle";
 import { upsertToolCall, toolNameUpdate } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
-import { toolResultStatus } from "./toolOutput";
+import { toolReadImage, toolResultStatus } from "./toolOutput";
 import { appendItemDelta, backfillAssistantText, markAssistantReply, markFirstText } from "./transcriptUpdates";
 import { extensionErrorText } from "./extensionErrors";
 
@@ -332,6 +332,7 @@ export function applyPlannerToolExecutionEnd(
       toolName,
       ...settledFileActivity(t, toolName, pEvent, pEvent.result?.details?.piNCreatedFile, isErr),
       result: resText,
+      readImage: isErr ? undefined : toolReadImage(toolName, pEvent.result?.content),
       exitCode,
       truncated: status !== "background" && truncated,
       durationMs: status === "background" ? undefined : typeof pEvent.durationMs === "number" ? pEvent.durationMs : t.durationMs,

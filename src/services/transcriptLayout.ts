@@ -5,6 +5,17 @@ export interface ActivitySummaryAnchor {
   toolCallIds: string[];
   itemIds: string[];
   ordinalFromEnd: number;
+  image?: boolean;
+}
+
+export function activitySummaryAnchor(summaries: TranscriptItem[], index: number): ActivitySummaryAnchor {
+  const children = summaries[index].summaryItems ?? [];
+  return {
+    toolCallIds: children.map(child => child.toolCallId).filter((id): id is string => Boolean(id)),
+    itemIds: children.map(child => child.id),
+    ordinalFromEnd: summaries.length - 1 - index,
+    image: Boolean(children[0]?.readImage),
+  };
 }
 
 /** Reassociate an expanded summary with its content if streaming changes its
@@ -15,8 +26,12 @@ export function matchActivitySummary(
   summaries: TranscriptItem[],
   anchor: ActivitySummaryAnchor,
 ): TranscriptItem | undefined {
+  // A live group may split as its reads settle. Keep the user's disclosure
+  // with the other cards, never open a new image by its position alone.
+  const eligible = (row: TranscriptItem) =>
+    row.type === "activity_summary" && (row.summaryItems?.[0]?.readImage ? anchor.itemIds.length === 1 : !anchor.image);
   const byToolCall = anchor.toolCallIds.length > 0
-    ? summaries.find(row => row.type === "activity_summary" &&
+    ? summaries.find(row => eligible(row) &&
       (row.summaryItems ?? []).some(child => child.toolCallId && anchor.toolCallIds.includes(child.toolCallId)))
     : undefined;
   if (byToolCall) return byToolCall;
@@ -27,7 +42,7 @@ export function matchActivitySummary(
     let bestOverlap = 0;
     let tied = false;
     for (const row of summaries) {
-      if (row.type !== "activity_summary") continue;
+      if (!eligible(row)) continue;
       const overlap = (row.summaryItems ?? []).reduce((count, child) => count + Number(itemIds.has(child.id)), 0);
       if (overlap > bestOverlap) {
         best = row;
@@ -39,7 +54,8 @@ export function matchActivitySummary(
     }
     if (best && !tied) return best;
   }
-  return summaries[summaries.length - 1 - anchor.ordinalFromEnd];
+  const fallback = summaries[summaries.length - 1 - anchor.ordinalFromEnd];
+  return anchor.image || fallback?.summaryItems?.[0]?.readImage ? undefined : fallback;
 }
 
 export function isCollapsibleTranscriptCard(item: TranscriptItem): boolean {
@@ -60,7 +76,10 @@ function collapseTranscriptCards(rows: TranscriptItem[], starts: Map<string, num
       continue;
     }
     let end = index + 1;
-    while (end < rows.length && !boundaries.has(end) && isCard(rows[end])) end++;
+    // Image reads have a one-click preview, independent of adjacent tools.
+    if (!rows[index].readImage) {
+      while (end < rows.length && !boundaries.has(end) && isCard(rows[end]) && !rows[end].readImage) end++;
+    }
     const group = rows.slice(index, end);
     // Expand notices at their original position without splitting the summary
     // that owns the surrounding cards. Notice-only runs have no summary header.
@@ -74,7 +93,7 @@ function collapseTranscriptCards(rows: TranscriptItem[], starts: Map<string, num
     const last = summaryCards[summaryCards.length - 1];
     const hasRunning = summaryCards.some(item => item.status === "running");
     const hasError = summaryCards.some(item => isActivitySummaryError(item));
-    const summaryOpen = end === rows.length && (live || hasRunning);
+    const summaryOpen = !first.readImage && end === rows.length && (live || hasRunning);
     // Only a leading settled group that can still grow at the front when older
     // history pages prepend needs to anchor on its trailing item. Every other
     // group (including any transcript starting at byte zero, or an actively
@@ -89,7 +108,7 @@ function collapseTranscriptCards(rows: TranscriptItem[], starts: Map<string, num
       : group.find(item => item.type === "tool_call" && Boolean(item.toolCallId));
     const anchorId = stableTool?.toolCallId ?? (anchorFromEnd ? last.id : first.id);
     collapsed.push({
-      id: `summary_${anchorId}`,
+      id: first.readImage ? `summary_image:${JSON.stringify([first.source, anchorId])}` : `summary_${anchorId}`,
       type: "activity_summary",
       role: "assistant",
       status: hasRunning ? "running" : hasError ? "error" : "success",
@@ -120,7 +139,9 @@ export function stabilizeActivitySummaryIds(
   const prevById = new Map<string, { item: TranscriptItem; toolCallIds: Set<string>; itemIds: Set<string> }>();
   const prevList: Array<{ item: TranscriptItem; toolCallIds: Set<string>; itemIds: Set<string> }> = [];
   for (const prev of previousSummaries) {
-    if (prev.type !== "activity_summary") continue;
+    // Single-image rows have a dedicated, stable identity. They must not
+    // take the old mixed group's ID (or vice versa) during a live split.
+    if (prev.type !== "activity_summary" || prev.summaryItems?.[0]?.readImage) continue;
     const children = prev.summaryItems ?? [];
     const entry = {
       item: prev,
@@ -138,7 +159,7 @@ export function stabilizeActivitySummaryIds(
 
   for (let index = 0; index < rows.length; index++) {
     const row = rows[index];
-    if (row.type !== "activity_summary") {
+    if (row.type !== "activity_summary" || row.summaryItems?.[0]?.readImage) {
       usedRowIds.add(row.id);
       continue;
     }

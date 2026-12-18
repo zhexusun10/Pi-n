@@ -2,18 +2,85 @@
 //! Cumulative progress snapshots are redundant with the start/end records and
 //! can otherwise turn a single long-running tool into hundreds of MB of logs.
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
 const PREVIEW_BYTES: usize = 100 * 1024;
 const ELLIPSIS: &str = "\n...";
+
+struct ReadImageStore {
+    root: PathBuf,
+    run: String,
+}
 
 #[derive(Default)]
 pub(super) struct ToolOutputProjection {
     progress_seen: HashSet<String>,
     ended_tool_calls: HashSet<String>,
+    pending_reads: HashMap<String, String>,
+    read_images: Option<ReadImageStore>,
+}
+
+impl ReadImageStore {
+    fn accepts(event: &Value) -> bool {
+        matches!(event["toolName"].as_str(), Some("read" | "view_file")) && event["isError"] != true
+    }
+}
+
+/// A fork rebuilds its display log from Pi's original session, so its image
+/// references must belong to the new Run even if the source is later deleted.
+pub(crate) fn project_session_read_image(message: &mut Value, root: &Path, run: &str) -> bool {
+    if !ReadImageStore::accepts(message)
+        || !message["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|part| part["type"] == "image"))
+    {
+        return false;
+    }
+    let store = ReadImageStore {
+        root: root.to_owned(),
+        run: run.to_owned(),
+    };
+    limit_result(message, Some(&store));
+    true
 }
 
 impl ToolOutputProjection {
+    pub(super) fn for_request(request: &super::PiRequest<'_>) -> Self {
+        let read_images = request
+            .environment
+            .iter()
+            .find(|(key, _)| *key == "PI_N_ACTIVE_RUN_ID")
+            .and_then(|(_, run)| {
+                // All Pi sessions, including planner-sessions/<run>, live two
+                // levels below the owning Runtime's data directory.
+                Some(ReadImageStore {
+                    root: request.session_dir.parent()?.parent()?.to_owned(),
+                    run: run.clone(),
+                })
+            });
+        Self {
+            read_images,
+            ..Self::default()
+        }
+    }
+
+    // Some transports only name the tool on its start record. Recover the
+    // name before discarding media so a later history tail is self-contained.
+    fn finish_read(&mut self, event: &mut Value) {
+        let Some(name) = event["toolCallId"]
+            .as_str()
+            .and_then(|id| self.pending_reads.remove(id))
+        else {
+            return;
+        };
+        if matches!(event["toolName"].as_str(), None | Some("" | "tool")) {
+            event["toolName"] = name.into();
+        }
+    }
+
     /// False means a redundant progress or duplicate lifecycle event has no
     /// display-log payload.
     pub(super) fn project(&mut self, event: &mut Value) -> bool {
@@ -48,6 +115,10 @@ impl ToolOutputProjection {
                 if let Some(id) = event["toolCallId"].as_str() {
                     self.progress_seen.remove(id);
                     self.ended_tool_calls.remove(id);
+                    self.pending_reads.remove(id);
+                    if let Some(name @ ("read" | "view_file")) = event["toolName"].as_str() {
+                        self.pending_reads.insert(id.to_owned(), name.to_owned());
+                    }
                 }
             }
             "tool_execution_update" => {
@@ -67,8 +138,13 @@ impl ToolOutputProjection {
                     self.progress_seen.remove(id);
                     self.ended_tool_calls.insert(id.to_owned());
                 }
+                self.finish_read(event);
+                let images = self
+                    .read_images
+                    .as_ref()
+                    .filter(|_| ReadImageStore::accepts(event));
                 if let Some(result) = event.get_mut("result") {
-                    limit_result(result);
+                    limit_result(result, images);
                 }
             }
             "message_start" => {
@@ -129,8 +205,16 @@ impl ToolOutputProjection {
         }
         // Limit any remaining standalone tool result copies while retaining
         // errors, assistant replies, exit status and timing for runtime consumers.
-        if let Some(message) = event.get_mut("message") {
-            limit_message(message, false);
+        if let Some(message) = event
+            .get_mut("message")
+            .filter(|m| m["role"] == "toolResult")
+        {
+            self.finish_read(message);
+            let images = self
+                .read_images
+                .as_ref()
+                .filter(|_| ReadImageStore::accepts(message));
+            limit_result(message, images);
         }
         // `write`/`edit` arguments carry whole file bodies; the browser only
         // needs a preview and would otherwise hold megabytes per card.
@@ -139,17 +223,7 @@ impl ToolOutputProjection {
     }
 }
 
-fn limit_message(message: &mut Value, strip_non_tool_media: bool) {
-    if message["role"] == "toolResult" {
-        limit_result(message);
-    } else if strip_non_tool_media {
-        if let Some(content) = message.get_mut("content") {
-            strip_media_data(content);
-        }
-    }
-}
-
-fn limit_result(result: &mut Value) {
+fn limit_result(result: &mut Value, images: Option<&ReadImageStore>) {
     if let Some(object) = result.as_object_mut() {
         // `structuredContent` duplicates raw bash output or base64 image
         // payloads already summarized in `content` and is never read by the UI.
@@ -164,10 +238,13 @@ fn limit_result(result: &mut Value) {
             truncation.remove("content");
         }
     }
+    let images = images.filter(|_| {
+        result["isError"] != true && result["details"]["exitCode"].as_i64().unwrap_or(0) == 0
+    });
     let Some(content) = result.get_mut("content") else {
         return;
     };
-    strip_media_data(content);
+    strip_media_data(content, images);
     if !limit_content(content) {
         return;
     }
@@ -182,11 +259,9 @@ fn limit_result(result: &mut Value) {
     details["displayTruncated"] = true.into();
 }
 
-/// Remove inline base64 media payloads (e.g. `read` on PNG/JPEG screenshots or
-/// user images duplicated inside `agent_end.messages`) while preserving part
-/// type and MIME metadata. Never called on top-level `role: "user"` messages so
-/// user screenshot bubbles keep rendering normally.
-fn strip_media_data(content: &mut Value) {
+/// Never retain inline media or trust a snapshot ID supplied by a tool. Pi's read
+/// returns one image. A failed snapshot must not affect the tool's result.
+fn strip_media_data(content: &mut Value, mut images: Option<&ReadImageStore>) {
     let Some(parts) = content.as_array_mut() else {
         return;
     };
@@ -194,10 +269,27 @@ fn strip_media_data(content: &mut Value) {
         let Some(obj) = part.as_object_mut() else {
             continue;
         };
-        let is_media = obj.get("type").and_then(Value::as_str) != Some("text");
-        if is_media && obj.get("data").and_then(Value::as_str).is_some() {
-            obj.remove("data");
-            obj.insert("omitted".into(), true.into());
+        obj.remove("piNReadImageId");
+        let kind = obj.get("type").and_then(Value::as_str);
+        if kind == Some("text") {
+            continue;
+        }
+        let owner = if kind == Some("image") {
+            images.take()
+        } else {
+            None
+        };
+        let Some(data) = obj.get("data").and_then(Value::as_str) else {
+            continue;
+        };
+        let snapshot = owner.and_then(|owner| {
+            let mime = obj.get("mimeType")?.as_str()?;
+            crate::attachment_inputs::store_read_image(&owner.root, &owner.run, mime, data)
+        });
+        obj.remove("data");
+        obj.insert("omitted".into(), true.into());
+        if let Some(id) = snapshot {
+            obj.insert("piNReadImageId".into(), id.into());
         }
     }
 }
@@ -300,11 +392,12 @@ fn limit_content(content: &mut Value) -> bool {
         }
     }
     preview.push_str(ELLIPSIS);
-    *content = if content.is_string() {
-        preview.into()
+    if let Value::Array(parts) = content {
+        parts.retain(|part| part.get("piNReadImageId").is_some());
+        parts.insert(0, json!({ "type": "text", "text": preview }));
     } else {
-        json!([{ "type": "text", "text": preview }])
-    };
+        *content = preview.into();
+    }
     true
 }
 
@@ -517,6 +610,107 @@ mod tests {
     }
 
     #[test]
+    fn tool_output_projection_snapshots_read_images_once_per_run() {
+        let root = tempfile::tempdir().unwrap();
+        let run = uuid::Uuid::new_v4().to_string();
+        let config =
+            serde_json::from_value(json!({"repository":root.path(), "model":"test"})).unwrap();
+        let mut projection = ToolOutputProjection::for_request(&crate::engine::PiRequest {
+            role: crate::engine::PiRole::Planner,
+            config: &config,
+            cwd: root.path(),
+            task: "inspect",
+            session_dir: &root.path().join("planner-sessions").join(&run),
+            extension: None,
+            tools: None,
+            session_id: Some(&run),
+            extra_args: vec![],
+            environment: vec![("PI_N_ACTIVE_RUN_ID", run.clone())],
+            system_prompt: None,
+            images: None,
+        });
+        let bytes = b"\x89PNG\r\n\x1a\nfirst";
+        let image = json!({
+            "type": "image", "mimeType": "image/png",
+            "data": crate::codec::encode_base64_std(bytes), "piNReadImageId": "/forged"
+        });
+        let mut event = json!({
+            "type": "tool_execution_end", "toolName": "read", "toolCallId": "one",
+            "result": { "content": [
+                { "type": "text", "text": "Read image file [image/png]" }, image, image
+            ] }
+        });
+        assert!(projection.project(&mut event));
+        let part = &event["result"]["content"][1];
+        let id = part["piNReadImageId"].as_str().unwrap();
+        assert_eq!(id, crate::attachment_inputs::read_image_id(bytes).unwrap());
+        let file = crate::attachment_inputs::resolve_read_image(root.path(), &run, id).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), bytes.as_slice());
+        assert!(!root.path().join(crate::attachment_inputs::BUCKET).exists());
+        assert!(crate::attachment_inputs::resolve_managed_path(
+            root.path(),
+            Some(&run),
+            &file.to_string_lossy()
+        )
+        .is_err());
+        assert_eq!(part["omitted"], true);
+        assert!(part.get("data").is_none());
+        assert!(event["result"]["content"][2]
+            .get("piNReadImageId")
+            .is_none());
+        assert!(event["result"]["content"][2].get("data").is_none());
+
+        let mut start = json!({
+            "type": "tool_execution_start", "toolName": "read", "toolCallId": "two"
+        });
+        assert!(projection.project(&mut start));
+        let mut standalone = json!({
+            "type": "message_end", "message": {
+                "role": "toolResult", "toolCallId": "two",
+                "content": [{ "type": "text", "text": "a".repeat(PREVIEW_BYTES + 1) }, image]
+            }
+        });
+        assert!(projection.project(&mut standalone));
+        assert_eq!(standalone["message"]["toolName"], "read");
+        assert_eq!(standalone["message"]["content"][1]["piNReadImageId"], id);
+        assert!(standalone["message"]["content"][1].get("data").is_none());
+    }
+
+    #[test]
+    fn tool_output_projection_ignores_failed_or_untrusted_read_images() {
+        let root = tempfile::tempdir().unwrap();
+        let mut projection = ToolOutputProjection {
+            read_images: Some(ReadImageStore {
+                root: root.path().into(),
+                run: uuid::Uuid::new_v4().to_string(),
+            }),
+            ..Default::default()
+        };
+        for (tool, failed, data) in [
+            ("read", true, "iVBORw0KGgo="),
+            ("bash", false, "iVBORw0KGgo="),
+            ("read", false, "bad base64!"),
+            ("read", false, "PHN2Zy8+"),
+        ] {
+            let mut event = json!({
+                "type": "tool_execution_end", "toolName": tool, "isError": failed,
+                "result": { "content": [
+                    { "type": "image", "mimeType": "image/png", "data": data, "piNReadImageId": "/forged" }
+                ] }
+            });
+            assert!(projection.project(&mut event));
+            let image = &event["result"]["content"][0];
+            assert_eq!(image["omitted"], true);
+            assert!(image.get("data").is_none());
+            assert!(image.get("piNReadImageId").is_none());
+        }
+        assert!(!root
+            .path()
+            .join(crate::attachment_inputs::READ_IMAGE_BUCKET)
+            .exists());
+    }
+
+    #[test]
     fn tool_output_projection_strips_tool_and_aggregate_base64_images_but_keeps_user_turns() {
         let huge_b64 = "QAUAFAB".repeat(50_000);
         let mut read_end = json!({
@@ -535,9 +729,17 @@ mod tests {
         });
         assert!(ToolOutputProjection::default().project(&mut read_end));
         assert!(read_end["result"].get("structuredContent").is_none());
-        assert!(read_end["result"]["details"]["truncation"].get("content").is_none());
-        assert_eq!(read_end["result"]["details"]["truncation"]["truncated"], true);
-        assert_eq!(read_end["result"]["content"][0]["text"], "Read image file [image/jpeg]");
+        assert!(read_end["result"]["details"]["truncation"]
+            .get("content")
+            .is_none());
+        assert_eq!(
+            read_end["result"]["details"]["truncation"]["truncated"],
+            true
+        );
+        assert_eq!(
+            read_end["result"]["content"][0]["text"],
+            "Read image file [image/jpeg]"
+        );
         assert!(read_end["result"]["content"][1].get("data").is_none());
         assert_eq!(read_end["result"]["content"][1]["omitted"], true);
         assert_eq!(read_end["result"]["content"][1]["mimeType"], "image/jpeg");

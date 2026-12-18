@@ -125,7 +125,9 @@ impl Target {
                         | "environments"
                         | "file-changes"
                         | "attachment-inputs"
+                        | crate::attachment_inputs::READ_IMAGE_BUCKET
                 ) || !safe_id(id)
+                    || (bucket == crate::attachment_inputs::READ_IMAGE_BUCKET && id != run_id)
                 {
                     return Err("Invalid owned session directory".into());
                 }
@@ -418,6 +420,10 @@ pub(crate) fn manifest(
             targets.insert(Target::data("file-changes", &state.run_id));
             targets.insert(Target::data(
                 crate::attachment_inputs::BUCKET,
+                &state.run_id,
+            ));
+            targets.insert(Target::data(
+                crate::attachment_inputs::READ_IMAGE_BUCKET,
                 &state.run_id,
             ));
         }

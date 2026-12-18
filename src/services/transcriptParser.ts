@@ -12,7 +12,7 @@ import {
   resetNoticeCacheTracking,
   type NoticeTrackerState,
 } from "./transcriptNotices";
-import { toolOutputPreview, toolResultStatus, toolResultTruncated, truncateToolArgs } from "./toolOutput";
+import { toolOutputPreview, toolReadImage, toolResultStatus, toolResultTruncated, truncateToolArgs } from "./toolOutput";
 import { findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
 import { settleInterruptedItems } from "./transcriptSettle";
@@ -294,6 +294,7 @@ export function parseTranscriptChunkLines(
       ...matched,
       toolName: resolvedToolName,
       result: resultText,
+      readImage: failed ? undefined : toolReadImage(resolvedToolName, result?.content),
       ...settledFileActivity(matched, resolvedToolName, resultMeta?.fileEvidence, result?.details?.piNCreatedFile, failed),
       exitCode,
       // Only the tool's own truncation (or its visible truncation notice)
@@ -581,8 +582,13 @@ export function parseTranscriptChunkLines(
         const rawRange = parseRawRange(event.piNRawRange);
         // A toolResult can be the only surviving terminal record. Prefer an
         // actual execution_end when present; its result may carry more detail.
-        if (message?.role === "toolResult" && pendingTools.has(message.toolCallId)) {
-          pushSessionMessage(message, undefined, undefined, rawRange);
+        if (message?.role === "toolResult") {
+          const id = message.toolCallId;
+          // A history tail can begin at the standalone image result. Its
+          // matching call may arrive later when earlier pages are prepended.
+          const orphanImage = typeof id === "string" && id && toolReadImage(message.toolName, message.content)
+            && findToolCallIndex(currentItems, id) < 0 && (!tailItems || findToolCallIndex(tailItems, id) < 0);
+          if (pendingTools.has(id) || orphanImage) pushSessionMessage(message, undefined, undefined, rawRange);
         }
         // Interrupt-and-send aborts the previous reply in this same stream.
         if (message?.role === "assistant" && message.stopReason === "error" && message.errorMessage) {

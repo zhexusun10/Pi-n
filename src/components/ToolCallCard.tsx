@@ -1,11 +1,13 @@
 import { t } from "../i18n";
 import React, { useState, useMemo, useRef, useLayoutEffect, useEffect } from "react";
 import { CollapsibleCardBody } from "./CollapsibleCardBody";
+import { ReadImagePreview } from "./ReadImagePreview";
 import { CardReveal } from "./CardReveal";
 import { useCardAppear } from "../services/cardAnimations";
 import {
   Terminal,
   FileText,
+  ImageIcon,
   FileCode,
   FileEdit,
   GitFork,
@@ -174,7 +176,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
           };
         case "read":
           return {
-            icon: <FileText size={14} className="tool-icon read" />,
+            icon: item.readImage ? <ImageIcon size={14} className="tool-icon read" /> : <FileText size={14} className="tool-icon read" />,
             badge: "read",
             summary: args.path || t("读取工作区文件"),
             type: "file",
@@ -386,14 +388,17 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
                 </div>
               )}
 
-              {item.result !== undefined && item.result !== null && !(item.hydrating && item.resultOmitted) && (
+              {(item.readImage || (item.result != null && !(item.hydrating && item.resultOmitted))) && (
                 <div className="tool-result-section">
                   <div className="section-label">
                     {isError ? t("错误输出 (Error Output)") : t("执行结果 (Result Output)")}
                   </div>
-                  <pre className={`tool-result-code ${isError ? "error" : ""}`}>
-                    {resultText.trim() || t("(无文本输出)")}
-                  </pre>
+                  {item.readImage && <ReadImagePreview image={item.readImage} path={args.path} />}
+                  {(!item.readImage || resultText.trim()) && (
+                    <pre className={`tool-result-code ${isError ? "error" : ""}`}>
+                      {resultText.trim() || t("(无文本输出)")}
+                    </pre>
+                  )}
                 </div>
               )}
               {timing && (

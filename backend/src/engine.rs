@@ -39,6 +39,7 @@ pub(crate) mod feedback_input;
 mod output_buffer;
 mod source_write_gate;
 mod tool_output;
+pub(crate) use tool_output::project_session_read_image;
 
 pub(crate) use source_write_gate::{
     wait_for_source_writers_with_budget, INITIAL_SOURCE_WRITE_WAIT,
@@ -1821,7 +1822,7 @@ fn run_turn(
     let mut first_output_ms = None;
     let mut file_evidence = (rpc_agent && is_source_native_agent(request))
         .then(|| file_evidence::EvidenceBridge::new(request.cwd.to_owned()));
-    let mut tool_output = tool_output::ToolOutputProjection::default();
+    let mut tool_output = tool_output::ToolOutputProjection::for_request(request);
     let mut output_buffer = output_buffer::OutputBuffer::default();
     let mut context_stats = context_stats::ContextStats::new(report_context);
     context_stats.changed(channels.rpc_sender.as_ref());

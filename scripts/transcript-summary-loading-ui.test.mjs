@@ -3,7 +3,105 @@ import test from "node:test";
 import { expect } from "@playwright/test";
 import { registerWorkspaceChanges } from "./fixtures/workspace-changes-ui.mjs";
 
-const { ui } = registerWorkspaceChanges(import.meta.url);
+const { ui, fixture } = registerWorkspaceChanges(import.meta.url);
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
+
+test("read images open directly from isolated summaries and detailed tool cards", { timeout: 30_000 }, async () => {
+  const piNReadImageId = "a".repeat(40);
+  const content = ["before.txt", "shot.png", "after.txt"].flatMap(path => [
+    JSON.stringify({ type: "tool_execution_start", toolCallId: path, toolName: "read", args: { path } }),
+    JSON.stringify({
+      type: "tool_execution_end", toolCallId: path, toolName: "read", isError: false,
+      result: { content: path === "shot.png" ? [
+        { type: "text", text: "Read image file [image/png]" },
+        { type: "image", mimeType: "image/png", omitted: true, piNReadImageId },
+      ] : [{ type: "text", text: "ok" }] },
+    }),
+  ]).join("\n") + "\n";
+  const bytes = Buffer.byteLength(content);
+  const { page, context, errors } = await fixture(`node&settled=1&bytes=${bytes}`, undefined, undefined,
+    ({ runId, executionId, projection }) => ({
+      runId, executionId, projection, content, startOffset: 0, nextOffset: bytes, totalBytes: bytes, complete: true, status: "completed",
+    }));
+  try {
+    const requests = [];
+    let missing = false;
+    await page.route("**/api/get_attachment_image", async route => {
+      requests.push(route.request().postDataJSON());
+      if (missing) return route.fulfill({ status: 404, json: { error: "Missing snapshot" } });
+      await route.fulfill({ contentType: "image/png", body: png });
+    });
+    const toggle = page.getByTestId("collapse-cards-trigger");
+    await toggle.click();
+    const summaries = page.getByTestId("activity-summary-trigger");
+    await expect(summaries).toHaveCount(3);
+    await expect(summaries.nth(1)).toContainText("View image");
+    assert.deepEqual(requests, []);
+    await summaries.nth(1).click();
+    const image = page.locator(".read-image-preview img");
+    await expect(image).toHaveJSProperty("naturalWidth", 1);
+    await expect(page.getByTestId("tool-call-card")).toHaveCount(0);
+    // StrictMode may abort and retry the first request when mounting the preview.
+    assert.ok(requests.length > 0);
+    for (const request of requests) assert.deepEqual(request, { runId: "changes-run", readImageId: piNReadImageId });
+    const url = await image.getAttribute("src");
+    await image.click();
+    await expect(page.locator(".image-preview-dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await summaries.nth(1).click();
+    await expect(image).toHaveCount(0);
+    await expect.poll(() => page.evaluate(src => fetch(src).then(() => true, () => false), url)).toBe(false);
+
+    // A missing snapshot must not silently show the workspace file instead.
+    missing = true;
+    await summaries.nth(1).click();
+    await expect(page.locator(".read-image-preview")).toContainText("Unable to load image");
+    await summaries.nth(1).click();
+    missing = false;
+    await toggle.click();
+    const card = page.getByTestId("tool-call-card").filter({ hasText: "shot.png" });
+    await card.locator(".tool-call-header").click();
+    await expect(card.locator(".read-image-preview img")).toHaveJSProperty("naturalWidth", 1);
+    await expect(card).toContainText("Read image file [image/png]");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("read images from legacy logs label the current file and retry when reopened", { timeout: 30_000 }, async () => {
+  const path = "shots/a#50%?.png";
+  const content = [
+    JSON.stringify({ type: "tool_execution_start", toolCallId: "read", toolName: "read", args: { path: "@" + path } }),
+    JSON.stringify({ type: "tool_execution_end", toolCallId: "read", toolName: "read", isError: false,
+      result: { content: [{ type: "image", mimeType: "image/png", omitted: true }] } }),
+  ].join("\n") + "\n";
+  const bytes = Buffer.byteLength(content);
+  const { page, context, errors } = await fixture(`node&settled=1&bytes=${bytes}`, undefined, undefined,
+    ({ runId, executionId, projection }) => ({
+      runId, executionId, projection, content, startOffset: 0, nextOffset: bytes, totalBytes: bytes, complete: true, status: "completed",
+    }));
+  try {
+    let missing = true;
+    const requests = [];
+    await page.route("**/api/get_workspace_image", async route => {
+      requests.push(route.request().postDataJSON());
+      if (missing) return route.fulfill({ status: 404, json: { error: "File not found" } });
+      await route.fulfill({ contentType: "image/png", body: png });
+    });
+    await page.getByTestId("collapse-cards-trigger").click();
+    const summary = page.getByTestId("activity-summary-trigger");
+    const preview = page.locator(".read-image-preview");
+    await summary.click();
+    await expect(preview).toContainText("Unable to load image");
+    await summary.click();
+    await expect(preview).toHaveCount(0);
+    missing = false;
+    await summary.click();
+    await expect(preview.locator("img")).toHaveJSProperty("naturalWidth", 1);
+    await expect(preview).toContainText("Preview of current file");
+    for (const request of requests) assert.deepEqual(request, { runId: "changes-run", executionId: "execution", path });
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
 
 test("collapsed conversations fetch compact transcripts without tool results and upgrade on demand", { timeout: 30_000 }, async () => {
   const requests = [];
@@ -172,6 +270,10 @@ test("collapsed summary rows with raw ranges hydrate only the clicked group with
         content: [{ type: "thinking", thinking: "", piNBodyOmitted: true, piNThinkingChars: 2400 }],
       },
     }),
+    JSON.stringify({ type: "tool_execution_start", toolCallId: "shot", toolName: "read", args: { path: "shot.png" } }),
+    JSON.stringify({ type: "tool_execution_end", toolCallId: "shot", toolName: "read",
+      result: { content: [{ type: "image", omitted: true, piNReadImageId: "c".repeat(40) }] },
+      piNBodyOmitted: true, piNRawRange: [3200, 3800] }),
     JSON.stringify({
       type: "message_end",
       message: { role: "assistant", content: [{ type: "text", text: "All finished." }] },
@@ -236,7 +338,15 @@ test("collapsed summary rows with raw ranges hydrate only the clicked group with
     await page.locator(".initial-query-scroll.conversation-ready").waitFor();
 
     const summaries = page.getByTestId("activity-summary-trigger");
-    await expect(summaries).toHaveCount(2);
+    await expect(summaries).toHaveCount(3);
+
+    // A compact preview needs the image only, never the omitted result text.
+    await page.route("**/api/get_attachment_image", route => route.fulfill({ contentType: "image/png", body: png }));
+    const before = requests.length;
+    await summaries.nth(2).click();
+    await expect(page.locator(".read-image-preview img")).toHaveJSProperty("naturalWidth", 1);
+    assert.equal(requests.length, before);
+    await summaries.nth(2).click();
 
     // Expanding the second summary hydrates ONLY [2000, 3200] — never re-fetching full output.
     await summaries.nth(1).click();
