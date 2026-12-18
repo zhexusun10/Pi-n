@@ -541,14 +541,17 @@ test('Direct preloads only bundled code and binds current preferences and timeou
     const load = async (seconds: number) => {
       writeFileSync(timeoutFile, JSON.stringify({ version: 1, defaultTimeoutSeconds: seconds }));
       const tools = new Map(), commands = new Map();
+      const starts: Function[] = [];
       const pi = {
         registerTool(tool: any) { tools.set(tool.name, tool); },
         registerCommand(name: string, command: any) { commands.set(name, command); },
-        on() {},
+        on(name: string, fn: Function) { if (name === 'session_start') starts.push(fn); },
+        getActiveTools: () => ['bash'], appendEntry() {},
       };
       for (const item of [prepared.search, prepared.timeout]) {
         assert.ok(item && typeof item === 'object');
         await item.factory(pi as any);
+        if (item === prepared.timeout) await starts.at(-1)!({}, { cwd: f.workspace, sessionManager: { getBranch: () => [] } });
       }
       let title = '';
       await commands.get('timeout').handler('', {
@@ -624,7 +627,7 @@ test('pi-simple-timeout keeps Node and Merger foreground-only across replay, set
         registerCommand(name: string, command: any) { commands.set(name, command); },
         registerTool(tool: any) { tools.set(tool.name, tool); },
         appendEntry(customType: string, data: unknown) { entries.push({ type: 'custom', customType, data }); },
-        getAllTools: () => [],
+        getAllTools: () => [], getActiveTools: () => ['bash'],
       };
       for (const name of [workspacePolicyName, simpleTimeoutName]) {
         const item = resources.extensionFactories.find(item => typeof item !== 'function' && item.name === name);
@@ -791,14 +794,14 @@ test('MCP is available only to allowed roles and respects global/dedicated built
         factories.map(factory => typeof factory === 'object' ? factory.name : ''),
         role === 'merger'
           ? [workspacePolicyName, simpleTimeoutName]
-          : [workspacePolicyName, webSearchExtension.name, simpleTimeoutName],
+          : [workspacePolicyName, webSearchExtension.name, 'codemode', simpleTimeoutName],
       );
     }
     writeFileSync(join(f.global, 'settings.json'), '{}');
     writeFileSync(join(f.own, 'settings.json'), JSON.stringify({ extensions: ['-builtin:mcp'] }));
     assert.deepEqual(
       (await executionResources([], f.own, 'node')).extensionFactories.map(factory => typeof factory === 'object' ? factory.name : ''),
-      [workspacePolicyName, webSearchExtension.name, simpleTimeoutName],
+      [workspacePolicyName, webSearchExtension.name, 'codemode', simpleTimeoutName],
     );
     const withoutExtensions = await executionResources(['--no-extensions'], f.own, 'node');
     assert.ok(!withoutExtensions.args.includes(f.extension));
@@ -961,9 +964,138 @@ test('project MCP catalog reports effective scopes and enabled state without con
         { name: 'private', enabled: true, sources: ['global'], ...defaults },
       ],
     });
-    assert.deepEqual(projectMcpCatalog(f.global, f.own, f.base, false).servers[0],
+    assert.deepEqual(projectMcpCatalog(f.global, f.own, f.base, 'off').servers[0],
       { name: 'docs', enabled: true, sources: ['global', 'dedicated'], exposure: 'deferred', hasToolOverrides: false });
   } finally { f.close(); }
+});
+
+test('Code Mode preferences migrate legacy choices and persist across other settings writes', async () => {
+  const f = fixture();
+  try {
+    const file = join(f.own, 'extensions.json');
+    assert.equal((await extensionCatalog(f.own)).codeMode, 'auto');
+    for (const enabled of [true, false]) {
+      writeFileSync(file, JSON.stringify({ overrides: { [mcpAutoCodemodeId]: enabled } }));
+      assert.equal((await extensionCatalog(f.own)).codeMode, enabled ? 'auto' : 'off');
+    }
+    for (const codeMode of ['only', 'on', 'off', 'auto'] as const) {
+      const enabled = codeMode !== 'off';
+      const catalog = await setExtensionEnabled(f.own, mcpAutoCodemodeId, enabled, { codeMode });
+      assert.equal(catalog.codeMode, codeMode);
+      assert.equal(catalog.mcpAutoCodemode, enabled);
+      assert.equal((await setExtensionEnabled(f.own, fastId, false)).codeMode, codeMode);
+      assert.equal(JSON.parse(readFileSync(file, 'utf8')).overrides[simpleTimeoutId], undefined);
+    }
+    for (const codeMode of ['off', 'unknown', null]) {
+      await assert.rejects(setExtensionEnabled(f.own, mcpAutoCodemodeId, true, { codeMode: codeMode as any }), /Invalid.*Code Mode/);
+    }
+    assert.equal((await extensionCatalog(f.own)).codeMode, 'auto');
+  } finally { f.close(); }
+});
+
+test('Code Mode uses native Bash and hides direct declarations only for the script-only setting', async () => {
+  const { createHarness, getToolResult, getMessageText } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { DefaultResourceLoader } = await import('../pi/packages/coding-agent/src/index.ts');
+  const { parsePiArgs } = await import('../engine/pi-compat.ts');
+  const { builtInExtensions } = await import('../pi/packages/coding-agent/src/extensions/index.ts');
+  const { fauxAssistantMessage, fauxToolCall, getCurrentTools, getCurrentSystemPrompt } = await import('../pi/packages/ai/src/index.ts');
+  const f = fixture();
+  const env = { PI_N_AGENT_KIND: 'serial', PI_N_MODE: 'node', PI_CODING_AGENT_DIR: f.own,
+    PI_N_EXECUTION_KIND: 'source', PI_N_ORIGINAL_ROOT: f.workspace, PI_TIMEOUT_SETTINGS: join(f.own, 'timeout.json') };
+  const original = new Map(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  try {
+    const mcp = join(f.global, 'mcp.json');
+    const server = { command: process.execPath, args: ['-e', 'process.exit(0)'] };
+    for (const [codeMode, exposure, expected, role = 'direct', autoOnly = false] of [
+      ['off', 'codemode', 'tool_search'], ['auto', 'deferred', 'tool_search'],
+      ['auto', 'codemode', 'codemode'], ['auto', undefined, 'bash', 'direct', true],
+      ['auto', undefined, 'bash', 'direct'], ['auto', undefined, 'bash', 'planner'],
+      ['on', undefined, 'codemode'], ['only', undefined, 'codemode'],
+      ['only', undefined, 'codemode', 'planner'], ['auto', 'codemode', 'codemode', 'graph'],
+    ] as const) {
+      process.env.PI_N_MODE = role === 'planner' ? 'planner' : 'node';
+      process.env.PI_N_AGENT_KIND = role === 'direct' ? 'serial' : 'node';
+      process.env.PI_N_EXECUTION_KIND = role === 'graph' ? 'graph' : 'source';
+      writeFileSync(mcp, JSON.stringify({ mcpServers: exposure ? { demo: { ...server, exposure } } : {} }));
+      await setExtensionEnabled(f.own, mcpAutoCodemodeId, codeMode !== 'off', { codeMode });
+      const restricted = role === 'planner' ? ['--exclude-tools', 'write,edit'] : [];
+      const resources = await executionResources(restricted, f.own, process.env.PI_N_MODE);
+      const args = parsePiArgs(resources.args);
+      const resourceLoader = new DefaultResourceLoader({
+        cwd: f.workspace, agentDir: f.own, noExtensions: true, noSkills: true,
+        additionalExtensionPaths: args.extensions,
+        extensionFactories: [...builtInExtensions, ...resources.extensionFactories],
+      });
+      await resourceLoader.reload();
+      assert.deepEqual(resourceLoader.getExtensions().errors, []);
+      const harness = await createHarness({
+        // An explicit Harness mode wins over the opposite Pi setting.
+        settings: { codemode: { mode: codeMode === 'on' || autoOnly ? 'only' : 'on' } },
+        initialActiveToolNames: ['read', 'bash'],
+        resourceLoader, excludedToolNames: args.excludeTools,
+      });
+      const { session } = harness;
+      try {
+        await session.bindExtensions({});
+        const active = session.getActiveToolNames();
+        assert.ok(active.includes(expected), codeMode + ': ' + active);
+        const usingCode = expected === 'codemode';
+        assert.equal(active.includes('codemode'), usingCode);
+        assert.equal(!!session.extensionRunner.getCommand('timeout'), !usingCode);
+        assert.equal(!!session.extensionRunner.getCommand('bg'), !usingCode);
+        assert.equal(session.getToolDefinition('bash')!.description.includes('20 KiB'), !usingCode);
+        if (codeMode === 'off') assert.equal(session.getToolDefinition('codemode'), undefined);
+        if (!usingCode && expected !== 'bash') continue;
+        // Extensions and /mcp may activate Code Mode after session_start.
+        if (!usingCode) session.setActiveToolsByName([...active, 'codemode']);
+        let declared: string[] = [];
+        let prompt = '';
+        harness.setResponses([context => {
+          declared = getCurrentTools(context.messages).map(tool => tool.name);
+          prompt = getCurrentSystemPrompt(context.messages);
+          return fauxAssistantMessage([fauxToolCall('codemode', {
+            code: 'const r = await tools.bash({command:"printf %030720d 1; exit 7"}); return [r.output.length,r.exit_code,r.truncated]',
+          })], { stopReason: 'toolUse' });
+        }, fauxAssistantMessage('done')]);
+        await session.prompt('probe');
+        assert.ok(declared.includes('codemode'));
+        assert.ok(!declared.includes('grep'));
+        const only = codeMode === 'only' || autoOnly;
+        assert.equal(declared.includes('bash'), !only);
+        if (role === 'planner') assert.doesNotMatch(prompt, /### `(?:write|edit)`/);
+        if (only) {
+          assert.match(prompt, /<codemode>[\s\S]*### `bash`/);
+          assert.doesNotMatch(prompt, /20 KiB|background=true/, 'the first script must see native Bash');
+        }
+        assert.match(getMessageText(getToolResult(harness, 'codemode')), /\[30720,7,false\]/);
+        if (!usingCode) {
+          const restoreTimeout = async () => {
+            session.setActiveToolsByName(active);
+            await session.extensionRunner.emitBeforeAgentStart(
+              { messageType: 'user', prompt: 'probe after leaving Code Mode' },
+              { cwd: f.workspace, selectedTools: active },
+            );
+            assert.ok(session.extensionRunner.getCommand('timeout'));
+            assert.match(session.getToolDefinition('bash')!.description, /20 KiB/);
+            assert.match(session.getToolDefinition('bash')!.description, /background=true/,
+              'native Bash while in Code Mode must not be replayed as a preference to disable background jobs');
+          };
+          await restoreTimeout();
+          session.setActiveToolsByName([...active, 'codemode']);
+          await session.reload();
+          assert.equal(session.extensionRunner.getCommand('timeout'), undefined);
+          assert.doesNotMatch(session.getToolDefinition('bash')!.description, /20 KiB/);
+          await restoreTimeout();
+        }
+      } finally { harness.cleanup(); }
+    }
+  } finally {
+    for (const [key, value] of original) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    f.close();
+  }
 });
 
 test('MCP Code Mode defaults on for one server and Settings can select tool search', async () => {
@@ -974,7 +1106,7 @@ test('MCP Code Mode defaults on for one server and Settings can select tool sear
     const server = { command: 'docs', toolExposure: { secret: 'hidden' } };
     const config = JSON.stringify({ mcpServers: { docs: server } });
     writeFileSync(configFile, config);
-    const read = async () => loadPiNMcpConfig({ ...options, mcpAutoCodemode: (await extensionCatalog(f.own)).mcpAutoCodemode });
+    const read = async () => loadPiNMcpConfig({ ...options, codeMode: (await extensionCatalog(f.own)).codeMode });
     assert.equal((await extensionCatalog(f.own)).mcpAutoCodemode, true);
     assert.deepEqual((await read()).servers[0].config, server, 'Pi activates codemode for default exposure');
     await setExtensionEnabled(f.own, mcpAutoCodemodeId, false);
@@ -984,10 +1116,14 @@ test('MCP Code Mode defaults on for one server and Settings can select tool sear
     assert.equal(readFileSync(configFile, 'utf8'), config);
     writeFileSync(configFile, JSON.stringify({ mcpServers: { docs: { ...server, exposure: 'direct' } } }));
     assert.equal((await read()).servers[0].config.exposure, 'direct');
+    writeFileSync(configFile, JSON.stringify({ mcpServers: { docs: { ...server, exposure: 'codemode',
+      toolExposure: { secret: 'hidden', search: 'codemode', read: 'direct' } } } }));
+    assert.deepEqual((await read()).servers[0].config.toolExposure, { secret: 'hidden', search: 'deferred', read: 'direct' });
     writeFileSync(configFile, JSON.stringify({ autoEnableCodemode: true, mcpServers: { docs: server } }));
-    assert.equal((await read()).autoEnableCodemode, true);
-    assert.deepEqual((await read()).servers[0].config, server);
+    assert.equal((await read()).autoEnableCodemode, false, 'Off overrides mcp.json');
+    assert.equal((await read()).servers[0].config.exposure, 'deferred');
     await setExtensionEnabled(f.own, mcpAutoCodemodeId, true);
+    assert.equal((await read()).autoEnableCodemode, true, 'Auto follows mcp.json');
     writeFileSync(configFile, config);
     assert.deepEqual((await read()).servers[0].config, server);
   } finally { f.close(); }
@@ -997,7 +1133,7 @@ test('MCP Code Mode preview follows file policy and preserves explicit exposure 
   const f = fixture();
   try {
     mkdirSync(join(f.workspace, '.pi'));
-    const preview = () => projectMcpCatalog(f.global, f.own, f.workspace, true);
+    const preview = () => projectMcpCatalog(f.global, f.own, f.workspace, 'auto');
     const projectFile = join(f.workspace, '.pi/mcp.json');
     const cfg = JSON.stringify({ autoEnableCodemode: false, mcpServers: {
       docs: { command: 'never-run', toolExposure: { private_tool: 'hidden' } },
@@ -1007,7 +1143,7 @@ test('MCP Code Mode preview follows file policy and preserves explicit exposure 
     } });
     const globalFile = join(f.global, 'mcp.json');
     writeFileSync(globalFile, cfg);
-    const options = { globalDir: f.global, agentDir: f.own, cwd: f.workspace, projectTrusted: true, mcpAutoCodemode: true };
+    const options = { globalDir: f.global, agentDir: f.own, cwd: f.workspace, projectTrusted: true };
     const loaded = loadPiNMcpConfig(options);
     assert.deepEqual(loaded.errors, []);
     assert.equal(loaded.autoEnableCodemode, false);
@@ -1021,6 +1157,9 @@ test('MCP Code Mode preview follows file policy and preserves explicit exposure 
     assert.equal(global.needsManualDiscovery, false, 'Tool search can reach both indirect modes');
     writeFileSync(join(f.own, 'mcp.json'), JSON.stringify({ autoEnableCodemode: true }));
     assert.equal(preview().policySource, 'dedicated');
+    const off = projectMcpCatalog(f.global, f.own, f.workspace, 'off');
+    assert.equal(off.autoEnableCodemode, false);
+    assert.equal(off.servers.find(server => server.name === 'scripts')?.exposure, 'deferred');
     assert.equal(preview().servers[0].exposure, 'codemode');
     writeFileSync(projectFile, JSON.stringify({ autoEnableCodemode: false, mcpServers: { docs: { enabled: false } } }));
     assert.equal(preview().policySource, 'project');
@@ -1179,15 +1318,16 @@ export default function (pi) {
       await setExtensionEnabled(f.own, simpleTimeoutId, enabled);
       await setExtensionEnabled(f.own, webSearchId, enabled);
       const output = execFileSync(process.execPath, [join(runtime, 'engine/entrypoint.mjs'), '--mode', 'rpc', '--no-session', '--no-context-files'], {
-        cwd: f.workspace, encoding: 'utf8', timeout: 20000, input: '{"id":"ready","type":"get_state"}\n',
+        cwd: f.workspace, encoding: 'utf8', timeout: 20000, input: '{"id":"ready","type":"get_commands"}\n',
         env: { ...process.env, PI_CODING_AGENT_DIR: f.own, PI_N_GLOBAL_PI_AGENT_DIR: f.global,
           PI_N_MODE: 'node', PI_N_AGENT_KIND: 'node', PI_N_TEST_RESULT: result, PI_N_ISOLATED_PI_MODELS: '1', PI_OFFLINE: '1' },
       });
       assert.ok(output.includes('"success":true'), output);
       const state = JSON.parse(readFileSync(result, 'utf8'));
       assert.equal(state.commands.includes('pi-continuity'), enabled);
-      assert.equal(state.commands.includes('timeout'), enabled);
-      assert.equal(state.commands.includes('bg'), false, 'Compile nodes never register /bg');
+      const commands = JSON.parse(output.split('\n').find(line => line.includes('"id":"ready"'))!).data.commands;
+      assert.equal(commands.some((command: any) => command.name === 'timeout'), enabled);
+      assert.equal(commands.some((command: any) => command.name === 'bg'), false, 'Compile nodes never register /bg');
       assert.ok(state.commands.includes('pi-trim'));
       assert.equal(state.tools.includes('web_search'), enabled, 'prepared runtime loads the bundled web search tool');
     }
@@ -1297,7 +1437,7 @@ export default function (pi) {
       if (role === 'merger') args.push('--no-skills');
       const output = execFileSync(process.execPath, [join(root, 'engine/entrypoint.mjs'), ...args], {
         cwd: f.workspace, encoding: 'utf8', timeout: 20000,
-        input: '{"id":"ready","type":"get_state"}\n',
+        input: '{"id":"ready","type":"get_commands"}\n',
         env: { ...process.env, PI_CODING_AGENT_DIR: f.own, PI_N_GLOBAL_PI_AGENT_DIR: f.global,
           PI_N_MODE: role, PI_N_TEST_RESULT: result, PI_N_ISOLATED_PI_MODELS: '1',
           PI_N_EXECUTION_KIND: 'source', PI_OFFLINE: '1',
@@ -1314,7 +1454,8 @@ export default function (pi) {
         assert.ok(state.tools.includes('global_probe'), `${role}: extension tools remain usable`);
         assert.ok(state.commands.includes('pi-trim'), `${role}: bundled trim loaded`);
         assert.ok(state.commands.includes('pi-continuity'), `${role}: removable bundled continuity loaded`);
-        assert.ok(state.commands.includes('timeout'), `${role}: removable bundled simple-timeout loaded`);
+        const commands = JSON.parse(output.split('\n').find(line => line.includes('"id":"ready"'))!).data.commands;
+        assert.ok(commands.some((command: any) => command.name === 'timeout'), `${role}: removable bundled simple-timeout loaded`);
         assert.match(state.prompt, /global-skill/, `${role}: global skills available`);
         if (role === 'planner') assert.ok(state.tools.includes('write') && state.tools.includes('edit'), `${role}: workspace file tools opened`);
       }

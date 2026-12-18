@@ -1,3 +1,4 @@
+import type { CodeMode } from './global-extensions.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { samePath } from './path-identity.mjs';
@@ -7,9 +8,22 @@ import { CONFIG_DIR_NAME, loadMcpConfig, mcpNamespace, validateMcpServerConfig,
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+// Apply the session's policy to a copy after merging all trusted overrides.
+export function withoutCodemode(config: McpServerEntry['config']): McpServerEntry['config'] {
+  const result = { ...config };
+  if (!result.exposure || result.exposure === 'codemode') result.exposure = 'deferred';
+  if (result.toolExposure) {
+    result.toolExposure = { ...result.toolExposure };
+    for (const [name, exposure] of Object.entries(result.toolExposure)) {
+      if (exposure === 'codemode') result.toolExposure[name] = 'deferred';
+    }
+  }
+  return result;
+}
+
 type Scope = 'global' | 'dedicated' | 'project';
 type McpOptions = {
-  globalDir: string; agentDir: string; cwd: string; projectTrusted: boolean; mcpAutoCodemode?: boolean;
+  globalDir: string; agentDir: string; cwd: string; projectTrusted: boolean; codeMode?: CodeMode;
 };
 
 export function loadPiNMcpConfig(options: McpOptions): LoadedMcpConfig {
@@ -83,8 +97,10 @@ function resolveMcpConfig(options: McpOptions, onAccepted?: (name: string, scope
   }
   // Resolve the preference after all layers. Without a discovery tool, Pi's
   // default codemode exposure would advertise tools the model can't reach.
-  if (autoEnableCodemode === undefined && options.mcpAutoCodemode === false) autoEnableCodemode = false;
-  if (autoEnableCodemode === false) {
+  if (options.codeMode === 'off') {
+    autoEnableCodemode = false;
+    for (const entry of servers.values()) entry.config = withoutCodemode(entry.config);
+  } else if (autoEnableCodemode === false) {
     for (const entry of servers.values()) {
       if (entry.config.exposure === undefined) entry.config = { ...entry.config, exposure: 'deferred' };
     }
@@ -99,10 +115,10 @@ function resolveMcpConfig(options: McpOptions, onAccepted?: (name: string, scope
 
 // Preview Direct configuration without connecting. Never expose credentials,
 // server commands, paths, tool names, patterns or raw validation errors.
-export function projectMcpCatalog(globalDir: string, agentDir: string, repository: string, mcpAutoCodemode?: boolean) {
+export function projectMcpCatalog(globalDir: string, agentDir: string, repository: string, codeMode?: CodeMode) {
   const sources = new Map<string, Scope[]>();
   const { config, policySource } = resolveMcpConfig({
-    globalDir, agentDir, cwd: repository, projectTrusted: true, mcpAutoCodemode,
+    globalDir, agentDir, cwd: repository, projectTrusted: true, codeMode,
   }, (name, scope) => {
     const prior = sources.get(name) ?? [];
     prior.push(scope);
@@ -126,6 +142,6 @@ export function projectMcpCatalog(globalDir: string, agentDir: string, repositor
     autoEnableCodemode, policySource,
     // Either indirect mechanism can reach both kinds of MCP tool. A manually
     // enabled tool or extension may still provide access in an actual session.
-    needsManualDiscovery: !autoEnableCodemode && exposures.has('codemode') && !exposures.has('deferred'),
+    needsManualDiscovery: (codeMode ?? 'auto') === 'auto' && !autoEnableCodemode && exposures.has('codemode') && !exposures.has('deferred'),
   };
 }

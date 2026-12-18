@@ -86,6 +86,8 @@ export function ExtensionSettings({ disabled = false }: { disabled?: boolean }) 
     let statusNote;
     if (!saving && extension.id === WEB_SEARCH_ID && enabled && catalog?.searchSettings) {
       statusNote = t('首选服务商 · {0}', preferredProviderLabel(catalog.searchSettings));
+    } else if (extension.id === 'npm:pi-simple-timeout' && enabled) {
+      statusNote = t('启用 Code Mode 的会话会停用 pi-simple-timeout，使用 Pi 原生 Bash。');
     } else if (extension.id === FAST_ID) {
       if (enabled) statusNote = t('挂载范围 · {0}', extension.fastScope === 'global' ? t('全局') : t('会话级'));
       else if (!saving && extension.fastScope === 'global') statusNote = t('添加后默认开启 Fast');

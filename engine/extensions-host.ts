@@ -6,7 +6,7 @@ import { root, verifyRuntimeBaseline } from '../scripts/pi-baseline.mjs';
 try {
   verifyRuntimeBaseline({ installationRoot: root });
   const directory = configureAgentDir();
-  const { extensionCatalog, globalAgentDir, mcpAutoCodemodePreference, setExtensionEnabled } = await import('./global-extensions.ts');
+  const { extensionCatalog, globalAgentDir, codeModePreference, setExtensionEnabled } = await import('./global-extensions.ts');
   const request = JSON.parse(readFileSync(0, 'utf8'));
   if (!request || typeof request !== 'object' || request.version !== 1) throw new Error('Invalid extension request');
   const { webSearchSettings } = await import('./web-search-settings.ts');
@@ -17,7 +17,7 @@ try {
     result = await webSearchSettings(directory, request.change);
   } else if (request.operation === 'mcp_catalog' && typeof request.repository === 'string') {
     const { projectMcpCatalog } = await import('./mcp-config.ts');
-    result = projectMcpCatalog(globalAgentDir(), directory, request.repository, mcpAutoCodemodePreference(directory));
+    result = projectMcpCatalog(globalAgentDir(), directory, request.repository, codeModePreference(directory));
   } else if (request.operation === 'set_enabled' && typeof request.id === 'string' && typeof request.enabled === 'boolean') {
     if (request.keenablePublic !== undefined && typeof request.keenablePublic !== 'boolean') {
       throw new Error('Invalid extension operation');
@@ -25,6 +25,7 @@ try {
     result = await setExtensionEnabled(directory, request.id, request.enabled, {
       keenablePublic: request.keenablePublic,
       fastScope: request.fastScope,
+      codeMode: request.codeMode,
     });
   } else throw new Error('Invalid extension operation');
   if (request.operation === 'catalog' || request.operation === 'set_enabled') {

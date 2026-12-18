@@ -1,10 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { SettingsRefreshButton } from "./ui/SettingsRefreshButton";
+import { SettingsSelect } from "./ui/SettingsSelect";
 import { localizeError, t } from "../i18n";
-import { MCP_AUTO_CODEMODE_ID, piExtensions, type ProjectMcpCatalog } from "../services/piExtensions";
+import { catalogCodeMode, MCP_AUTO_CODEMODE_ID, piExtensions, type CodeMode, type ProjectMcpCatalog } from "../services/piExtensions";
 
-function ProjectMcpServers({ repository, preference }: { repository: string; preference: boolean }) {
+function ProjectMcpServers({ repository, preference }: { repository: string; preference: CodeMode }) {
   const [list, setList] = useState<ProjectMcpCatalog | null>(null);
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(true);
@@ -35,12 +36,12 @@ function ProjectMcpServers({ repository, preference }: { repository: string; pre
     {error && <p role="alert" className="settings-language-error">{localizeError(error)}</p>}
     {list && <>
         {list.errorCount > 0 && <p role="alert" className="settings-language-error">{t("发现 {0} 个 MCP 配置问题，请检查 mcp.json。", String(list.errorCount))}</p>}
-        {list.policySource && <p className="section-desc">
+        {preference === "auto" && list.policySource && <p className="section-desc">
           {list.autoEnableCodemode
-            ? t("{0} 的 mcp.json 指定自动启用 Code Mode，优先于上方设置。", scopes[list.policySource])
-            : t("{0} 的 mcp.json 指定不自动启用 Code Mode，优先于上方设置。", scopes[list.policySource])}
+            ? t("{0} 的 mcp.json 指定自动启用 Code Mode。", scopes[list.policySource])
+            : t("{0} 的 mcp.json 指定不自动启用 Code Mode。", scopes[list.policySource])}
         </p>}
-        {list.needsManualDiscovery && <p role="alert" className="settings-language-error">
+        {preference === "auto" && list.needsManualDiscovery && <p role="alert" className="settings-language-error">
           {t("部分工具需要 Code Mode。请手动启用 Code Mode，或在 mcp.json 中将这些工具的 exposure 或 toolExposure 设为 deferred，以便通过工具搜索调用。")}
         </p>}
         {list.servers.length ? <ul className="project-mcp-servers settings-group-surface">
@@ -66,33 +67,49 @@ export function HarnessSettings({ disabled, repository }: { disabled: boolean; r
     void piExtensions.catalog().catch(error => { if (active) setLoadError(String(error)); });
     return () => { active = false; };
   }, []);
-  const value = catalog?.mcpAutoCodemode;
+  const value = catalog && catalogCodeMode(catalog);
   const change = changes.get(MCP_AUTO_CODEMODE_ID);
+  const requested = change?.codeMode;
   const saving = !!change && !change.error;
-  const update = (enabled: boolean) => {
-    void piExtensions.setEnabled(MCP_AUTO_CODEMODE_ID, enabled).catch(() => {});
+  const mode = (saving && requested) || value || "auto";
+  const descriptions: Record<CodeMode, string> = {
+    off: t("关闭脚本调用。默认通过工具搜索发现 MCP 工具。"),
+    auto: t("按 Pi 和 mcp.json 的配置启用。默认有一个启用的 MCP 服务即可触发。"),
+    on: t("允许模型直接调用工具，也可以用 JavaScript 组合调用，无需 MCP 服务。"),
+    only: t("模型通过 JavaScript 脚本调用工具，隐藏可在脚本中调用的直接工具。"),
+  };
+  const update = (codeMode: CodeMode) => {
+    void piExtensions.setEnabled(MCP_AUTO_CODEMODE_ID, codeMode !== "off", { codeMode }).catch(() => {});
   };
   return <section className="settings-card" aria-labelledby="harness-settings-title">
     <div className="settings-card-title">
       <SlidersHorizontal size={16} /><h4 id="harness-settings-title">{t("Harness 设置")}</h4>
     </div>
     <p className="section-desc">{t("以下默认设置适用于 Direct 和 Compile 的新会话。")}</p>
-    <div className="settings-group-surface">
-      <label className="settings-toggle-row">
-        <span><strong>{t("为 MCP 自动启用 Code Mode")}</strong>
-          <small>{t("开启后，模型可用脚本组合调用 MCP 工具。关闭后默认使用工具搜索。mcp.json 中的显式配置优先。")}</small></span>
-        <input type="checkbox" disabled={disabled || saving || value === undefined}
-          checked={saving ? change.enabled : value ?? true} onChange={event => update(event.target.checked)} />
-      </label>
+    <div className="settings-group-surface" aria-busy={saving}>
+      <div className="settings-toggle-row settings-select-row">
+        <span><strong>Code Mode</strong>
+          <small>{descriptions[mode]}</small>
+          {mode !== "off" && <small>{t("启用 Code Mode 的会话会停用 pi-simple-timeout，使用 Pi 原生 Bash。")}</small>}
+        </span>
+        <SettingsSelect<CodeMode> label="Code Mode" value={mode} disabled={disabled || saving || !value}
+          options={[
+            { value: "off", label: t("关闭") },
+            { value: "auto", label: t("自动") },
+            { value: "on", label: t("始终开启") },
+            { value: "only", label: t("仅 Code Mode") },
+          ]}
+          onChange={update} />
+      </div>
       {change?.error && <p role="alert" className="settings-language-error">{localizeError(change.error)}{" "}
-        {change.retryable && <button type="button" className="secondary" disabled={disabled}
-          onClick={() => update(change.enabled)}>{t("重试")}</button>}
+        {change.retryable && requested && <button type="button" className="secondary" disabled={disabled}
+          onClick={() => update(requested)}>{t("重试")}</button>}
       </p>}
     </div>
     {!catalog && loadError && <p role="alert" className="settings-language-error">{localizeError(loadError)}{" "}
       <button type="button" className="secondary" disabled={disabled}
         onClick={() => void piExtensions.catalog(true).catch(error => setLoadError(String(error)))}>{t("重试")}</button>
     </p>}
-    {value !== undefined && <ProjectMcpServers key={repository} repository={repository} preference={value} />}
+    {value && <ProjectMcpServers key={repository} repository={repository} preference={value} />}
   </section>;
 }

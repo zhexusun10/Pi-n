@@ -12,6 +12,7 @@ import {
   resetNoticeCacheTracking,
   type NoticeTrackerState,
 } from "./transcriptNotices";
+import { recordedNestedTools } from "./codeModeGroups";
 import { toolOutputPreview, toolResultStatus, toolResultTruncated, truncateToolArgs } from "./toolOutput";
 import { codeModeSummary, findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
@@ -255,6 +256,7 @@ export function parseTranscriptChunkLines(
     durationMs?: number,
     resultMeta?: {
       parentToolCallId?: string;
+      codeModeChildren?: TranscriptItem[];
       rawResultRange?: [number, number];
       resultOmitted?: boolean;
       truncated?: boolean;
@@ -302,6 +304,7 @@ export function parseTranscriptChunkLines(
       toolName: resolvedToolName,
       ...(resultMeta?.parentToolCallId ? { parentToolCallId: resultMeta.parentToolCallId } : {}),
       ...(codeModeCalls ? { codeModeCalls } : {}),
+      ...(resultMeta?.codeModeChildren ? { codeModeChildren: resultMeta.codeModeChildren } : {}),
       result: resultText,
       ...settledFileActivity(matched, resolvedToolName, resultMeta?.fileEvidence, result?.details?.piNCreatedFile, failed),
       exitCode,
@@ -364,6 +367,7 @@ export function parseTranscriptChunkLines(
       const rawResultRange = parseRawRange(message.piNRawRange) ?? envelopeRawRange;
       settleToolCall(message.toolCallId, message.toolName || "tool", result, !!message.isError, message.durationMs, {
         parentToolCallId: message.parentToolCallId,
+        codeModeChildren: recordedNestedTools(message.toolCallId, message.nestedCalls),
         rawResultRange,
         resultOmitted: Boolean(message.piNBodyOmitted),
         truncated: Boolean(message.piNTruncated),
@@ -596,8 +600,18 @@ export function parseTranscriptChunkLines(
         const rawRange = parseRawRange(event.piNRawRange);
         // A toolResult can be the only surviving terminal record. Prefer an
         // actual execution_end when present; its result may carry more detail.
-        if (message?.role === "toolResult" && pendingTools.has(message.toolCallId)) {
-          pushSessionMessage(message, undefined, undefined, rawRange);
+        if (message?.role === "toolResult") {
+          if (pendingTools.has(message.toolCallId)) {
+            pushSessionMessage(message, undefined, undefined, rawRange);
+          } else if (message.nestedCalls) {
+            // A cold tail may only include the parent's final call record.
+            const index = findToolCallIndex(currentItems, message.toolCallId);
+            if (index < 0) pushSessionMessage(message, undefined, undefined, rawRange);
+            else {
+              const codeModeChildren = recordedNestedTools(message.toolCallId, message.nestedCalls);
+              if (codeModeChildren) currentItems[index] = { ...currentItems[index], codeModeChildren };
+            }
+          }
         }
         // Interrupt-and-send aborts the previous reply in this same stream.
         if (message?.role === "assistant" && message.stopReason === "error" && message.errorMessage) {

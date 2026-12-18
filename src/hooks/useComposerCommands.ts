@@ -113,20 +113,25 @@ export function useComposerCommands({ text, repository, runId, node, nodeSession
     return () => clearTimeout(timer);
   }, [noticeState]);
 
+  // A menu-only worker has the old tool and command selection baked in.
+  // Committed drafts have already moved to extensionDraftIds and keep their session.
+  useEffect(() => () => {
+    const instance = menuDraft.current;
+    menuDraft.current = undefined;
+    if (instance) void runtimeService.extensionCommand({ operation: 'release', repository: commandRepository, instance }).catch(() => {});
+  }, [scopeKey, commandRepository, selectionRevision]);
+
   useEffect(() => {
     setUI([]); clearNotice(); setScopedModelsOpen(false);
     return () => {
       generation.current++;
       hookRetry.current = null;
       catalogRequest.current = null;
-      const instance = menuDraft.current;
-      menuDraft.current = undefined;
-      if (instance) void runtimeService.extensionCommand({ operation: 'release', repository: commandRepository, instance }).catch(() => {});
       const session = active.current;
       active.current = null;
       if (session) void cancelDialogs(session, session.requests.splice(0));
     };
-  }, [scopeKey, clearNotice, commandRepository]);
+  }, [scopeKey, clearNotice]);
   const loadCommandCatalog = useCallback((refresh = false): Promise<CommandCatalog> => {
     const key = JSON.stringify([catalogKey, refreshRevision]);
     if (catalogRequest.current?.key === key) return catalogRequest.current.task;
@@ -369,6 +374,7 @@ export function useComposerCommands({ text, repository, runId, node, nodeSession
       || (!command.args && ["session", "stats", "copy"].includes(command.name));
     const speedCommand = command.name === 'fast' || command.name === 'ultra';
     const timeoutCommand = command.name === 'timeout';
+    const timeoutPluginCommand = backgroundCommand || timeoutCommand;
     const notify = (event: ExtensionUIRequest) => {
       // The bolt already confirms a successful toggle. Keep warnings and errors visible.
       if (options?.fromFastToggle && event.notifyType === 'info') return;
@@ -381,7 +387,7 @@ export function useComposerCommands({ text, repository, runId, node, nodeSession
         ? items.find(item => item.source === 'extension' && item.name === `codex-${command.args}`) : undefined);
     const cachedMatch = commandResult && findCommand(commandResult.catalog.commands);
     const mayUpgradeToActive = Boolean(runId && !runId.startsWith("pending-") && commandResult?.standalone);
-    if (commandResultFresh && !requiresHistory && !speedCommand && !backgroundCommand && !timeoutCommand && !mayUpgradeToActive && (!cachedMatch || cachedMatch.source === "prompt")) {
+    if (commandResultFresh && !requiresHistory && !speedCommand && !timeoutPluginCommand && !mayUpgradeToActive && (!cachedMatch || cachedMatch.source === "prompt")) {
       return "prompt";
     }
     const knownExtensionCommand = Boolean(cachedMatch && cachedMatch.source !== "prompt");
@@ -392,7 +398,7 @@ export function useComposerCommands({ text, repository, runId, node, nodeSession
     } catch (error) {
       if (!isCurrent() || catalogIdentity.current !== catalogKey) return 'menu';
       if (error instanceof ExpiredHomeSession) throw error;
-      if (backgroundCommand || timeoutCommand || requiresHistory || speedCommand || knownExtensionCommand || hadDraft) throw new Error(t('扩展指令加载失败，请重试。'));
+      if (timeoutPluginCommand || requiresHistory || speedCommand || knownExtensionCommand || hadDraft) throw new Error(t('扩展指令加载失败，请重试。'));
       return "prompt";
     }
     if (!isCurrent() || (resolved.standalone && catalogIdentity.current !== catalogKey)) return 'menu';
@@ -404,8 +410,9 @@ export function useComposerCommands({ text, repository, runId, node, nodeSession
     }
     const commandText = registeredItem && registeredItem.name !== command.name ? `/${registeredItem.name}` : text;
     const registered = Boolean(registeredItem && registeredItem.source !== "prompt");
-    if (backgroundCommand && !registered) throw new Error(t('当前会话没有可用的 /bg 指令。请检查 pi-simple-timeout 是否已启用。'));
-    if (timeoutCommand && !registered) throw new Error(t('扩展指令加载失败，请重试。'));
+    if (timeoutPluginCommand && !registered) {
+      throw new Error(t('当前会话无法使用 /{0}。此指令需要启用 pi-simple-timeout 并关闭 Code Mode。', command.name));
+    }
     if (!registered && !requiresHistory) return "prompt";
     ensureNoAttachment();
     if (requiresHistory && resolved.standalone) throw new Error(t('此 Pi 指令需要活动会话，请先开始对话。'));

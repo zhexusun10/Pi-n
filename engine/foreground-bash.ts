@@ -89,9 +89,10 @@ export class ForegroundBash {
         this.background.set(id, job);
         this.launched(id, callId, started, view);
         const output = `Started background bash job ${id}. You will be resumed automatically with the output when the command exits.\nThe command moved to the background because a new user instruction arrived.`;
+        const details = { jobId: id, bashStatus: 'background' };
         receipt.resolve({
           content: [{ type: 'text', text: output }],
-          details: { jobId: id, bashStatus: 'background' },
+          details,
           structuredContent: { job_id: id, output, exit_code: null, truncated: false, wall_time_seconds: (performance.now() - started) / 1000 },
         });
       },

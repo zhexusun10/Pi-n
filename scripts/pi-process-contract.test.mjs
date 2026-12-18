@@ -507,7 +507,8 @@ for (const steer of [false, true]) test(steer
           PI_N_GLOBAL_PI_AGENT_DIR: directory, PI_N_ISOLATED_PI_MODELS: '1', PI_N_MODE: role,
           PI_N_EXECUTION_KIND: 'source', PI_OFFLINE: '1', ...(role === 'node' ? { PI_N_AGENT_KIND: 'serial' } : {}) },
       });
-      let stderr = '', settled = 0, steered = false;
+      let stderr = '', settled = 0, steered = false, ready = false;
+      const otherJobs = new Set(['job-0', 'job-1', 'job-2', 'job-3']);
       const events = [];
       const input = (id, message) => JSON.stringify({ type: 'prompt', id, message, ...(id === 'start' ? {} : { streamingBehavior: 'steer' }) }) + '\n';
       const prompt = (id, message) => child.stdin.write(input(id, message));
@@ -519,7 +520,12 @@ for (const steer of [false, true]) test(steer
         if (event.type === 'extension_ui_request' && event.title === 'pi-n:tool-file-evidence:v1') {
           child.stdin.write(JSON.stringify({ type: 'extension_ui_response', id: event.id, confirmed: true }) + '\n');
         }
-        if (!steered && event.type === 'tool_execution_update' && event.partialResult.content.some(block => block.text === 'ready')) {
+        // Steer only after the two fast foreground commands have finished.
+        // A user steer moves every concurrent foreground call to the background.
+        if (event.type === 'tool_execution_end') otherJobs.delete(event.toolCallId);
+        if (event.type === 'tool_execution_update' && event.toolCallId === 'job-4'
+          && event.partialResult.content.some(block => block.text === 'ready')) ready = true;
+        if (steer && !steered && ready && !otherJobs.size) {
           steered = true;
           prompt('inspect', '/bg');
         }
@@ -578,7 +584,7 @@ for (const steer of [false, true]) test(steer
       const logs = {
         'job-0': 'inline-done Full output:', 'job-1': '',
         'job-2': '1'.padStart(30000, '0'), 'job-3': '2'.padStart(60000, '0'),
-        ...steer ? {} : { 'job-4': (role === 'planner' ? '1'.padStart(30000, '0') : '') + 'job-done <&> Full output:' },
+        ...(steer ? {} : { 'job-4': (role === 'planner' ? '1'.padStart(30000, '0') : '') + 'job-done <&> Full output:' }),
       };
       for (const [id, output] of Object.entries(logs)) {
         const event = events.find(e => e.type === 'tool_execution_end' && e.toolCallId === id);

@@ -190,7 +190,13 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
     // Normalize model-facing paths only; never change stored files, tool input
     // contents, provider signatures, or image bytes.
     pi.on('context', async event => ({ messages: view(event.messages) }));
-    pi.on('tool_result', async event => ({ content: view(event.content), details: view(event.details) }));
+    // Pi drops structuredContent if an extension replaces content alone. Map
+    // both views so scripts keep typed Bash, image and MCP results.
+    pi.on('tool_result', event => ({
+      content: view(event.content),
+      details: view(event.details),
+      structuredContent: view(event.structuredContent),
+    }));
     // Pi emits message_end before dispatching the assistant's tool calls.
     // Normalize displayed content, but preserve live and replayed call blocks.
     pi.on('message_end', event => {

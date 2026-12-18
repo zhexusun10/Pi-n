@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { piExtensions } from '../src/services/piExtensions.ts';
+import { catalogCodeMode, MCP_AUTO_CODEMODE_ID, piExtensions } from '../src/services/piExtensions.ts';
 
 test('extension settings use local JSON POSTs and return the persisted remove/add catalogs', async () => {
   const original = globalThis.fetch;
@@ -90,6 +90,43 @@ test('command consumers are notified when enabled extensions change, without dup
     await piExtensions.setEnabled(entry.id, true);
     assert.deepEqual(changes, [before + 1], 'unmounted consumers are detached');
   } finally { unsubscribe(); globalThis.fetch = original; }
+});
+
+test('Code Mode preserves legacy choices and invalidates the command catalog for changes between active modes', async () => {
+  const original = globalThis.fetch;
+  const base = { globalDirectory: '/pi', extensions: [] };
+  assert.equal(catalogCodeMode({ ...base, mcpAutoCodemode: false }), 'off');
+  assert.equal(catalogCodeMode({ ...base, mcpAutoCodemode: true }), 'auto');
+  assert.equal(catalogCodeMode({ ...base, mcpAutoCodemode: false, codeMode: 'only' }), 'only');
+  let codeMode = 'auto';
+  let fail = false;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (body.operation === 'set_enabled') {
+      if (fail) return Response.json({ errorInfo: { message: 'busy', retryable: true } }, { status: 503 });
+      codeMode = body.codeMode;
+    }
+    return Response.json({ result: { ...base, codeMode } });
+  };
+  try {
+    await piExtensions.catalog(true);
+    const before = piExtensions.getSelectionRevision();
+    const write = (mode: 'on' | 'only') => piExtensions.setEnabled(MCP_AUTO_CODEMODE_ID, true, { codeMode: mode });
+    const change = () => piExtensions.getSettingsSnapshot().changes.get(MCP_AUTO_CODEMODE_ID);
+    fail = true;
+    await assert.rejects(write('on'), /busy/);
+    const first = change();
+    await piExtensions.catalog(true);
+    assert.equal(change()?.codeMode, 'on', 'a refresh in auto mode must not clear a failed on selection');
+    await assert.rejects(write('only'), /busy/);
+    assert.notEqual(change()?.operationKey, first?.operationKey, 'different modes require distinct operation keys');
+    fail = false;
+    await write('only');
+    assert.equal(change(), undefined);
+    assert.equal(piExtensions.getSelectionRevision(), before + 1);
+    await write('on');
+    assert.equal(piExtensions.getSelectionRevision(), before + 2);
+  } finally { globalThis.fetch = original; }
 });
 
 for (const failed of [false, true]) {

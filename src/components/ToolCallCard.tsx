@@ -192,6 +192,11 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
 
     const toolName = item.toolName || "tool";
     const args = item.args || {};
+    // Pi reports child arguments before validation. Preserve malformed values
+    // in JSON without trying to render an object directly as a React child.
+    const command = typeof args.command === "string" ? args.command : "";
+    const path = typeof args.path === "string" ? args.path : "";
+    const missingOutput = item.parentToolCallId && item.result === undefined && item.status !== "running";
     const activity = toolName === "codemode" ? codeModeActivity(item) : undefined;
     const failedCalls = activity?.failed ?? 0;
     const runningCalls = activity?.running ?? 0;
@@ -261,28 +266,28 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
           return {
             icon: <Terminal size={14} className="tool-icon bash" />,
             badge: "bash",
-            summary: args.command ? `> ${args.command}` : t("执行系统终端命令"),
+            summary: command ? `> ${command}` : t("执行系统终端命令"),
             type: "terminal",
           };
         case "read":
           return {
             icon: <FileText size={14} className="tool-icon read" />,
             badge: "read",
-            summary: args.path || t("读取工作区文件"),
+            summary: path || t("读取工作区文件"),
             type: "file",
           };
         case "write":
           return {
             icon: <FileCode size={14} className="tool-icon write" />,
             badge: "write",
-            summary: args.path || t("写入或创建文件"),
+            summary: path || t("写入或创建文件"),
             type: "file",
           };
         case "edit":
           return {
             icon: <FileEdit size={14} className="tool-icon edit" />,
             badge: "edit",
-            summary: args.path || t("代码编辑与修改"),
+            summary: path || t("代码编辑与修改"),
             type: "file",
           };
         case "read_graph":
@@ -461,7 +466,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
 
           <CollapsibleCardBody expanded={isExpanded} clampToViewport={Boolean(item.codeModeChildren?.length)}>{() => (
             <div className="tool-call-body">
-              {toolName === "bash" && status !== "background" && (
+              {toolName === "bash" && status !== "background" && !missingOutput && (
                 <div className="tool-meta-bar">
                   {exitCode !== null && (
                     <div className="tool-meta-item">
@@ -478,10 +483,10 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
                 </div>
               )}
 
-              {args.command && (
+              {command && (
                 <div className="tool-command-section">
                   <div className="section-label">{t("命令 (Command)")}</div>
-                  <pre className="tool-command-code">{args.command}</pre>
+                  <pre className="tool-command-code">{command}</pre>
                 </div>
               )}
 
@@ -508,6 +513,9 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
                 </div>
               )}
 
+              {missingOutput && status === "success" && (
+                <div className="section-label">{t("历史记录未保留此调用的输出。")}</div>
+              )}
               {item.result !== undefined && item.result !== null && !(item.hydrating && item.resultOmitted) && (
                 <div className="tool-result-section">
                   <div className="section-label">

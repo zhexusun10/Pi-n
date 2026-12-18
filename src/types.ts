@@ -469,7 +469,7 @@ export interface TranscriptItem {
   parentToolCallId?: string;
   /** Terminal Code Mode summary. Failed includes cancelled calls. */
   codeModeCalls?: { total: number; failed: number };
-  /** Visible nested calls in the rendered projection, possibly only part of a page. */
+  /** Recorded session calls, merged with available executions for display. */
   codeModeChildren?: TranscriptItem[];
   /** Assistant content block identity before the provider finalizes a call ID. */
   toolContentIndex?: number;

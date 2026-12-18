@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { searchSnapshot, verifyBundledExtensions } from './bundled-extensions.mjs';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { accessSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, existsSync, rmSync, symlinkSync } from 'node:fs';
@@ -12,9 +13,11 @@ import { InMemoryCredentialStore } from '../pi/packages/ai/src/auth/credential-s
 import { ForegroundBash } from '../engine/foreground-bash.ts';
 import { configureAgentDir } from '../engine/agent-dir.mjs';
 import { createPiNModelRuntime } from '../engine/pi-provider-compat.ts';
-import { loadExtensions } from '../pi/packages/coding-agent/src/core/extensions/loader.ts';
+import { createEventBus } from '../pi/packages/coding-agent/src/core/event-bus.ts';
+import { createExtensionRuntime, loadExtensionFromFactory, loadExtensions } from '../pi/packages/coding-agent/src/core/extensions/loader.ts';
+import { ExtensionRunner } from '../pi/packages/coding-agent/src/core/extensions/runner.ts';
 import { DefaultResourceLoader } from '../pi/packages/coding-agent/src/core/resource-loader.ts';
-import { bundledTrim, bundledContinuity, bundledSimpleTimeout, bundledWebSearch, bundledFast, fastId, simpleTimeoutName, workspacePolicyName } from '../engine/global-extensions.ts';
+import { bundledTrim, bundledContinuity, bundledSimpleTimeout, bundledWebSearch, bundledFast, fastId, prepareHostExtensions, simpleTimeoutName, workspacePolicyName } from '../engine/global-extensions.ts';
 import { createWorkspacePolicy } from '../engine/prompt-extension.ts';
 import { buildSystemPromptState } from '../pi/packages/coding-agent/src/core/system-prompt.ts';
 import {
@@ -506,6 +509,12 @@ for (const [name, entry] of [
     assert.deepEqual(installed.pi.extensions, [entry], 'Review the launcher if the upstream entrypoint changes');
     assert.deepEqual(Object.keys(installed.dependencies ?? {}), [], 'Graph copies bundled packages without peers; review new runtime dependencies before upgrading');
     assert.match(pinned.integrity, /^sha512-[A-Za-z0-9+/]{86}==$/);
+    if (name === 'pi-better-web-search' && spec === searchSnapshot) {
+      assert.match(spec, /^https:\/\/codeload\.github\.com\/zhexusun10\/pi-better-web-search\/tar\.gz\/[0-9a-f]{40}$/);
+      assert.equal(pinned.resolved, spec);
+      verifyBundledExtensions(fileURLToPath(new URL('../', import.meta.url)));
+      return;
+    }
     assert.equal(spec, installed.version, 'Registry updates must pin an exact release, not latest or a version range');
     assert.equal(pinned.resolved, `https://registry.npmjs.org/${name}/-/${name}-${installed.version}.tgz`);
   });
@@ -675,6 +684,39 @@ test('bundled web search loads its provider-native tool against the pinned Pi pu
   assert.ok(extension.tools.has('web_search'));
   for (const event of ['session_start', 'session_tree', 'model_select', 'before_agent_start']) {
     assert.ok(extension.handlers.has(event), `${event}: dynamic exposure boundary registered`);
+  }
+});
+
+test('workspace policy preserves Code Mode structured results through Pi tool_result handlers', async () => {
+  const keys = ['PI_N_MODE', 'PI_N_EXECUTION_KIND', 'PI_N_AGENT_KIND', 'PI_N_ORIGINAL_ROOT', 'PI_N_SOURCE_ALIAS'];
+  const before = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  const cwd = process.cwd();
+  const path = join(cwd, 'example.txt');
+  const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' };
+  const content = [{ type: 'text' as const, text: path }];
+  try {
+    for (const [mode, kind] of [['planner', 'source'], ['node', 'graph']]) {
+      Object.assign(process.env, { PI_N_MODE: mode, PI_N_EXECUTION_KIND: kind, PI_N_AGENT_KIND: mode,
+        PI_N_ORIGINAL_ROOT: cwd, PI_N_SOURCE_ALIAS: cwd });
+      const runtime = createExtensionRuntime();
+      const policy = await loadExtensionFromFactory(createWorkspacePolicy(), cwd, createEventBus(), runtime);
+      const runner = new ExtensionRunner([policy], runtime, cwd, SessionManager.inMemory(cwd), {} as any);
+      const result = (toolName: string, structuredContent: any, isError = false) => runner.emitToolResult({
+        type: 'tool_result', parentToolCallId: 'script', toolCallId: 'script/1', toolName, input: {},
+        content, structuredContent, details: {}, isError,
+      });
+      const bash = await result('bash', { output: path, exit_code: 7 }, true);
+      const mapped = (bash?.content?.[0] as { text: string }).text;
+      assert.notEqual(mapped, path);
+      assert.deepEqual(bash?.structuredContent, { output: mapped, exit_code: 7 });
+      assert.equal(bash?.isError, true);
+      const mcp = await result('mcp__demo__test', { content, structuredContent: { path }, isError: true }, true);
+      assert.deepEqual(mcp?.structuredContent, { content: bash?.content, structuredContent: { path: mapped }, isError: true });
+      assert.deepEqual((await result('read', image))?.structuredContent, image);
+      assert.equal(content[0].text, path, 'input data stays unchanged');
+    }
+  } finally {
+    for (const key of keys) { if (before[key] === undefined) delete process.env[key]; else process.env[key] = before[key]; }
   }
 });
 
@@ -1132,8 +1174,10 @@ test('background Bash waits for compaction and the end of settlement before waki
   });
   const settling = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
+  const prepared = await prepareHostExtensions(dir, 'direct');
+  assert.ok(prepared?.timeout);
   const harness = await createHarness({ extensionFactories: [
-    { path: bundledSimpleTimeout, factory: await loadBundledSimpleTimeout(createBashTimeoutBridge('direct')) },
+    prepared.timeout,
     pi => pi.on('agent_settled', async () => { settling.resolve(); await release.promise; }),
   ] });
   t.after(() => harness.cleanup());

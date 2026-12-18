@@ -4,12 +4,13 @@ export {
   SettingsManager,
   DefaultPackageManager,
   createMcpExtension,
+  createCodemodeExtension,
   createBashToolDefinition,
   createLocalBashOperations,
   createReadToolDefinition,
   createWriteToolDefinition,
 } from '../pi/packages/coding-agent/src/index.ts';
-export type { ExtensionAPI, BashOperations } from '../pi/packages/coding-agent/src/index.ts';
+export type { ExtensionAPI, BashOperations, ExtensionContext, SessionStartEvent } from '../pi/packages/coding-agent/src/index.ts';
 
 export { obj, str } from '../pi/packages/schema/src/index.ts';
 import { contentText, getPromptCacheTtlMs } from '../pi/packages/ai/src/index.ts';
@@ -26,7 +27,7 @@ export { validateMcpServerConfig } from '../pi/packages/coding-agent/src/core/mc
 export { mcpNamespace } from '../pi/packages/mcp/src/index.ts';
 export { CONFIG_DIR_NAME } from '../pi/packages/coding-agent/src/config.ts';
 export { resolveToCwd } from '../pi/packages/coding-agent/src/core/tools/path-utils.ts';
-import type { BashOperations, ExtensionAPI, MainOptions, InlineExtension } from '../pi/packages/coding-agent/src/index.ts';
+import type { BashOperations, ExtensionAPI, ExtensionContext, MainOptions, InlineExtension } from '../pi/packages/coding-agent/src/index.ts';
 import { AgentSession, SessionManager, SettingsManager, DefaultPackageManager,
   createEditToolDefinition as piEditTool, getAgentDir } from '../pi/packages/coding-agent/src/index.ts';
 import { Agent, type AgentLoopConfig } from '../pi/packages/agent/src/index.ts';
@@ -150,14 +151,16 @@ export interface BashTimeoutPolicy {
 
 export interface BashTimeoutBridge {
   readonly allowBackground: boolean;
+  suspendForCodeMode?: (ctx: ExtensionContext) => void;
   hasBashHost(): boolean;
-  setBashHost(host: (policy: BashTimeoutPolicy) => void): void;
+  setBashHost(host: (policy?: BashTimeoutPolicy) => void): void;
   getPolicy(): BashTimeoutPolicy | undefined;
-  setPolicy(policy: BashTimeoutPolicy): void;
+  setPolicy(policy?: BashTimeoutPolicy): void;
+  reset(): void;
 }
 
 export function createBashTimeoutBridge(role = 'node'): BashTimeoutBridge {
-  let host: ((policy: BashTimeoutPolicy) => void) | undefined;
+  let host: ((policy?: BashTimeoutPolicy) => void) | undefined;
   let currentPolicy: BashTimeoutPolicy | undefined;
   return {
     allowBackground: role === 'planner' || role === 'direct',
@@ -166,6 +169,11 @@ export function createBashTimeoutBridge(role = 'node'): BashTimeoutBridge {
       host = nextHost;
     },
     getPolicy: () => currentPolicy,
+    reset() {
+      delete this.suspendForCodeMode;
+      host = undefined;
+      currentPolicy = undefined;
+    },
     setPolicy: policy => {
       currentPolicy = policy;
       host?.(policy);
@@ -200,6 +208,32 @@ function foregroundCommands(pi: ExtensionAPI): ExtensionAPI['registerCommand'] {
 const sessionsByManager = new WeakMap<object, AgentSession>();
 
 const foregroundBySession = new WeakMap<AgentSession, ForegroundBash>();
+
+// pi-simple-timeout infers the background preference of legacy sessions from
+// the most recent Bash declaration. Native Bash during Code Mode lacks that
+// parameter even when the user enabled it. Hide those declarations from the
+// plugin's startup read only, preserving the actual branch and RPC owner.
+export function timeoutStartupContext(ctx: ExtensionContext): ExtensionContext {
+  const manager = ctx.sessionManager;
+  const sessionManager = new Proxy(manager, {
+    get(target, key) {
+      if (key !== 'getBranch') return Reflect.get(target, key, target);
+      return (fromId?: string) => {
+        let codeMode = false;
+        return target.getBranch(fromId).filter(entry => {
+          const message = entry.type === 'message' ? entry.message : entry.type === 'compaction' ? entry.systemMessage : undefined;
+          if (message?.role !== 'system') return true;
+          if (message.toolsRemoved?.some(tool => tool.name === 'codemode')) codeMode = false;
+          if (message.toolsAdded?.some(tool => tool.name === 'codemode')) codeMode = true;
+          return !codeMode || !message.toolsAdded?.some(tool => tool.name === 'bash');
+        });
+      };
+    },
+  });
+  const session = sessionsByManager.get(manager);
+  if (session) sessionsByManager.set(sessionManager, session);
+  return { ...ctx, sessionManager };
+}
 
 export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
   const [{ createJiti }, { VIRTUAL_MODULES }] = await extensionLoaderModules();
@@ -291,7 +325,7 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
       if (!this.rpc || !job.toolCallId) return;
       // The pinned extension already supplies a bounded, XML-escaped tail.
       // Use it for display only. Command output never determines the exit code.
-      const body = notification?.match(/^<background-result [^>]+>\nCommand: [^\n]*\nFull output: [^\n]*\n([\s\S]*)\n<\/background-result>$/)?.[1];
+      const body = job.promoted ? undefined : notification?.match(/^<background-result [^>]+>\nCommand: [^\n]*\nFull output: [^\n]*\n([\s\S]*)\n<\/background-result>$/)?.[1];
       const truncated = job.promoted?.truncated ?? (!!notification && (!body || body === '[Job details truncated]' ||
         body.split('\n\n', 2)[1]?.startsWith('[Output truncated; showing tail]\n') === true));
       if (!notification) job.status = 'cancelled';
