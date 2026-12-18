@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.2] - 2026-12-18
+
 ### Added
 
 - In Direct and Planner, steering moves running Code Mode scripts to the background so the agent can handle your instruction immediately. The model can also start a script in the background with `// @options: {"background":true}`. Use `/bg` to list jobs or `/bg stop <id>` to stop one. Scripts keep their optional `timeout_ms` and work with `pi-simple-timeout` disabled.
@@ -2455,7 +2457,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.8.1...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.8.2...HEAD
+[2.8.2]: https://github.com/zhexusun10/pi-n/compare/v2.8.1...v2.8.2
 [2.8.1]: https://github.com/zhexusun10/pi-n/compare/v2.8.0...v2.8.1
 [2.8.0]: https://github.com/zhexusun10/pi-n/compare/v2.7.3...v2.8.0
 [2.7.3]: https://github.com/zhexusun10/pi-n/compare/v2.7.2...v2.7.3
