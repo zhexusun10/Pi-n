@@ -2,6 +2,12 @@
 export const TOOL_OUTPUT_PREVIEW_BYTES = 100 * 1024;
 const ELLIPSIS = "\n...";
 
+/** A background job always advertises its log. Text hints are only a fallback for older results. */
+export function isToolOutputTruncated(text: string, reported?: boolean, projected = false): boolean {
+  if (typeof reported === "boolean") return reported;
+  return projected || text.includes("[Showing lines") || text.includes("Full output:");
+}
+
 /** Scan only the bounded prefix, without encoding/copying a giant whole string. */
 export function truncateToolText(text: string): { text: string; truncated: boolean } {
   let bytes = 0, end = 0, previewEnd = 0;

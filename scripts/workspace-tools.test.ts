@@ -14,7 +14,7 @@ import type { ExtensionAPI } from '../engine/pi-compat.ts';
 import { createWorkspacePaths } from '../engine/workspace-paths.mjs';
 import { isCaseInsensitive } from '../engine/path-identity.mjs';
 
-test('Direct tool evidence waits for boundary acknowledgements', async () => {
+function directEvidenceHooks() {
   const hooks = new Map<string, (...args: any[]) => Promise<void>>();
   const keys = ['PI_N_MODE', 'PI_N_EXECUTION_KIND'] as const;
   const previous = keys.map(key => process.env[key]);
@@ -28,6 +28,11 @@ test('Direct tool evidence waits for boundary acknowledgements', async () => {
       else process.env[key] = previous[index];
     });
   }
+  return hooks;
+}
+
+test('Direct tool evidence waits for boundary acknowledgements', async () => {
+  const hooks = directEvidenceHooks();
   const requests: { phase: string; args?: unknown }[] = [];
   let acknowledge: (ok: boolean) => void = () => {};
   const ctx = { mode: 'rpc', ui: { confirm: (_title: string, message: string) => {
@@ -45,6 +50,32 @@ test('Direct tool evidence waits for boundary acknowledgements', async () => {
   assert.deepEqual(requests.map(request => request.phase), ['begin', 'finish']);
   acknowledge(true);
   await after;
+});
+
+test('Direct tool evidence skips read-only and deferred Bash finishes, preserving inline results', async () => {
+  const hooks = directEvidenceHooks();
+  for (const [command, details, expected] of [
+    ['pwd', {}, ['begin']],
+    ['echo hi > out', { jobId: 'job', bashStatus: 'background' }, ['begin']],
+    ['echo hi > out', { fullOutputPath: 'inline.log' }, ['begin', 'finish']],
+    ['echo hi > out', { jobId: 'unrelated' }, ['begin', 'finish']],
+    ['timeout', {}, ['begin', 'discard']],
+  ] as const) {
+    const phases: string[] = [];
+    const ctx = { mode: 'rpc', ui: { confirm: async (_title: string, message: string) => {
+      const request = JSON.parse(message);
+      phases.push(request.phase);
+      if (request.phase !== 'begin') return true;
+      assert.equal(request.skipReadOnly, true);
+      assert.equal(request.args.background, true);
+      if (command === 'timeout') throw new Error('transport disconnected');
+      return command !== 'pwd';
+    } } };
+    const call = { toolName: 'bash', toolCallId: 'call', input: { command, background: true } };
+    await hooks.get('tool_call')!(call, ctx);
+    await hooks.get('tool_result')!({ ...call, details }, ctx);
+    assert.deepEqual(phases, expected);
+  }
 });
 
 test('mapped writes confirm creation only for the call that creates the file', async t => {

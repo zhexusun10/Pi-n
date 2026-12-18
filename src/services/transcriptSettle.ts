@@ -1,15 +1,16 @@
 import type { TranscriptItem } from "../types";
 
+export function isExecutingBackgroundBash(item: TranscriptItem): boolean {
+  return item.toolName === "bash" && item.toolPhase === "executing" && item.args?.background === true;
+}
+
 /**
- * A settled transcript never receives further results: its unterminated live
- * markers (tool calls without a result, trailing streaming thinking) were cut
- * off by the execution's terminal state, not still running. Display them as
- * interrupted instead of a perpetual spinner. This is display-only: it never
- * invents success and does not change the parser's durable items.
+ * Background Bash can deliver a result after agent_settled or a follow-up
+ * prompt. Only an execution boundary closes every remaining spinner.
  */
-export function settleInterruptedItems(items: TranscriptItem[]): TranscriptItem[] {
-  if (!items.some(item => item.status === "running")) return items;
-  return items.map(item =>
-    item.status === "running" ? { ...item, status: "interrupted" as const } : item
-  );
+export function settleInterruptedItems(items: TranscriptItem[], boundary: "turn" | "execution" = "execution"): TranscriptItem[] {
+  const interrupted = (item: TranscriptItem) => item.status === "running" &&
+    (boundary === "execution" || !isExecutingBackgroundBash(item));
+  if (!items.some(interrupted)) return items;
+  return items.map(item => interrupted(item) ? { ...item, status: "interrupted" as const } : item);
 }

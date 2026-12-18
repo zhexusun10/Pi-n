@@ -70,15 +70,15 @@ function appendErrorItem(items: TranscriptItem[], errorMsg: string): TranscriptI
   ];
 }
 
-export function settlePlannerTurn(prev: PlannerStreamState): PlannerStreamState {
-  const items = settleInterruptedItems(prev.items);
+export function settlePlannerTurn(prev: PlannerStreamState, boundary: "turn" | "execution" = "turn"): PlannerStreamState {
+  const items = settleInterruptedItems(prev.items, boundary);
   if (items === prev.items && !prev.plannerThinkingActive && prev.plannerMessageStart === items.length) return prev;
   return { ...prev, items, tools: items.filter(item => item.type === "tool_call"),
     plannerThinkingActive: false, plannerMessageStart: items.length };
 }
 
 export function stopPlannerStream(prev: PlannerStreamState): PlannerStreamState {
-  return { ...settlePlannerTurn(prev), stage: "stopped", startedAt: undefined, compacting: false };
+  return { ...settlePlannerTurn(prev, "execution"), stage: "stopped", startedAt: undefined, compacting: false };
 }
 
 export function appendPlannerError(
@@ -272,7 +272,7 @@ export function applyPlannerAssistantMessageEnd(
     }
   });
   if (failureStopReason === "error" || failureStopReason === "aborted") {
-    items = settleInterruptedItems(items);
+    items = settleInterruptedItems(items, "turn");
     if (failureStopReason === "error" && failureMessage) items = appendErrorItem(items, failureMessage);
   }
   const noticeTracker: NoticeTrackerState = { ...prev.noticeTracker };
@@ -331,6 +331,7 @@ export function applyPlannerToolExecutionEnd(
       ...settledFileActivity(t, toolName, pEvent, pEvent.result?.details?.piNCreatedFile, isErr),
       result: resText,
       exitCode,
+      bashStatus: pEvent.result?.details?.bashStatus,
       truncated,
       durationMs: typeof pEvent.durationMs === "number" ? pEvent.durationMs : t.durationMs,
       isError: isErr,

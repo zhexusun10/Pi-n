@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, readdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve as resolvePath } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { root, lock } from './pi-baseline.mjs';
@@ -410,7 +410,7 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
     requests.push(JSON.parse(Buffer.concat(chunks).toString()).messages);
     const first = requests.length === 1;
     const delta = first ? { role: 'assistant', tool_calls: [
-      'printf inline-done', 'until test -f finish; do sleep 0.05; done; printf job-done', 'exec sleep 30',
+      "printf 'inline-done Full output:'", `until test -f finish; do sleep 0.05; done; printf 'job-done <&> Full output:'; exit 7`, 'exec sleep 30',
     ].map((command, index) => ({ index, id: `job-${index}`, type: 'function',
       function: { name: 'bash', arguments: JSON.stringify({ command, background: true, timeout: 15 }) } })) }
       : { role: 'assistant', content: requests.length === 2 ? 'waiting' : 'resumed' };
@@ -442,6 +442,9 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
       createInterface({ input: child.stdout }).on('line', line => {
         const event = JSON.parse(line);
         events.push(event);
+        if (event.type === 'extension_ui_request' && event.title === 'pi-n:tool-file-evidence:v1') {
+          child.stdin.write(JSON.stringify({ type: 'extension_ui_response', id: event.id, confirmed: true }) + '\n');
+        }
         if (event.type === 'agent_settled') {
           if (++settled === 1) prompt('list', '/bg');
           else settleRpc(child, role);
@@ -462,6 +465,39 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
         'the wake reservation must precede the new turn');
       assert.ok(events.indexOf(jobs.at(-1)) > events.findLastIndex(event => event.type === 'agent_settled'),
         'only the actual delivery promise releases the wake');
+      const evidence = events.filter(event => event.title === 'pi-n:tool-file-evidence:v1')
+        .map(event => JSON.parse(event.message));
+      assert.deepEqual(evidence.filter(e => e.phase === 'finish').map(e => e.id), role === 'node' ? ['job-0'] : [],
+        'only the inline command finishes its sample at tool_result');
+      assert.deepEqual(jobs.flatMap(event => event.toolCallId ?? []).sort(), ['job-1', 'job-2']);
+      const inline = events.find(event => event.type === 'tool_execution_end' && event.toolCallId === 'job-0');
+      assert.equal(inline.result.details.bashStatus, 'completed');
+      assert.equal(inline.result.details.truncation.truncated, false);
+      const results = events.filter(event => event.type === 'pi_n_bash_result');
+      assert.equal(results.length, 2, 'only long jobs have a deferred display result');
+      const [stopped, failed] = results;
+      assert.equal(stopped.toolCallId, 'job-2');
+      assert.equal(stopped.result.details.bashStatus, 'cancelled');
+      assert.equal(stopped.isError, true);
+      assert.equal(failed.toolCallId, 'job-1');
+      assert.equal(failed.result.details.exitCode, 7);
+      assert.equal(failed.result.details.bashStatus, 'failed');
+      assert.equal(failed.isError, true);
+      assert.equal(failed.result.details.truncation.truncated, false);
+      assert.match(failed.result.content[0].text, /job-done <&> Full output:/);
+      assert.ok(failed.durationMs >= 500);
+      assert.ok(events.indexOf(failed) < events.indexOf(jobs.at(-2)));
+      const receipts = events.filter(event => event.type === 'tool_execution_end' && event.result?.details?.jobId);
+      assert.equal(receipts.length, 2);
+      assert.ok(receipts.every(event => event.result.details.bashStatus === 'background'));
+      // The child has exited. Both the inline and deferred commands keep
+      // their full logs, including the quiet job stopped via /bg.
+      const logs = { 'job-0': 'inline-done Full output:', 'job-1': 'job-done <&> Full output:', 'job-2': '' };
+      for (const event of [inline, ...receipts]) {
+        // Planner maps paths inside the workspace to relative paths.
+        const path = resolvePath(directory, event.result.details.fullOutputPath);
+        assert.equal(readFileSync(path, 'utf8'), logs[event.toolCallId]);
+      }
       assert.equal(settled, 2);
       assert.equal(requests.length, 3);
       assert.ok(requests[1].some(message => message.role === 'tool' && JSON.stringify(message.content).includes('inline-done')),

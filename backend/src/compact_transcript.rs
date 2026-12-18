@@ -394,14 +394,30 @@ fn detect_interrupted_output(text: &str) -> bool {
     lower.contains("terminated") || lower.contains("interrupted")
 }
 
+fn compact_result_details(result: Option<&Map<String, Value>>) -> Map<String, Value> {
+    let mut out = Map::new();
+    let Some(details) = result.and_then(|r| r.get("details")) else {
+        return out;
+    };
+    if let Some(code) = details["exitCode"].as_i64() {
+        out.insert("exitCode".into(), code.into());
+    }
+    if let Some(status @ ("completed" | "failed" | "cancelled" | "timed_out")) =
+        details["bashStatus"].as_str()
+    {
+        out.insert("bashStatus".into(), status.into());
+    }
+    if let Some(truncated) = details["truncation"]["truncated"].as_bool() {
+        out.insert("truncation".into(), json!({ "truncated": truncated }));
+    }
+    out
+}
+
 fn detect_tool_truncated(result_obj: Option<&Map<String, Value>>, text: &str) -> bool {
-    let details_truncated = result_obj
+    result_obj
         .and_then(|r| r.get("details"))
-        .and_then(|d| d.get("truncation"))
-        .and_then(|t| t.get("truncated"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    details_truncated || text.contains("[Showing lines") || text.contains("Full output:")
+        .and_then(|d| d["truncation"]["truncated"].as_bool())
+        .unwrap_or_else(|| text.contains("[Showing lines") || text.contains("Full output:"))
 }
 
 fn truncate_inline(value: &str, max_chars: usize) -> (String, bool) {
@@ -516,6 +532,10 @@ fn compact_args_for(args: Option<&Value>, projection: TranscriptProjection) -> (
     let mut omitted = false;
     let mut kept_keys = 0usize;
 
+    if let Some(background) = map.get("background").and_then(Value::as_bool) {
+        kept_keys += 1;
+        out.insert("background".into(), background.into());
+    }
     if let Some(command) = map.get("command").and_then(Value::as_str) {
         kept_keys += 1;
         let (compact, cut) = truncate_inline(command, MAX_COMPACT_ARG_CHARS);
@@ -837,26 +857,10 @@ fn compact_tool_result_message(
             out.insert(key.into(), val.clone());
         }
     }
-    let exit_code = msg
-        .get("details")
-        .and_then(|d| d.get("exitCode"))
-        .and_then(Value::as_i64);
-    let details_truncated = msg
-        .get("details")
-        .and_then(|d| d.get("truncation"))
-        .and_then(|t| t.get("truncated"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let text = extract_result_text(msg.get("content"));
     let inline = projection == TranscriptProjection::CardShell && text.len() <= CARD_SHELL_INLINE_BYTES;
 
-    let mut details = Map::new();
-    if let Some(code) = exit_code {
-        details.insert("exitCode".into(), Value::Number(code.into()));
-    }
-    if details_truncated {
-        details.insert("truncation".into(), json!({ "truncated": true }));
-    }
+    let mut details = compact_result_details(Some(msg));
     project_file_activity(msg, msg.get("details"), &mut out, &mut details);
     if !details.is_empty() {
         out.insert("details".into(), Value::Object(details));
@@ -1218,28 +1222,12 @@ fn compact_json_line(
                 }
             }
             let result_obj = obj.get("result").and_then(Value::as_object);
-            let exit_code = result_obj
-                .and_then(|r| r.get("details"))
-                .and_then(|d| d.get("exitCode"))
-                .and_then(Value::as_i64);
-            let details_truncated = result_obj
-                .and_then(|r| r.get("details"))
-                .and_then(|d| d.get("truncation"))
-                .and_then(|t| t.get("truncated"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             let text = extract_result_text(result_obj.and_then(|r| r.get("content")));
             let inline = projection == TranscriptProjection::CardShell
                 && text.len() <= CARD_SHELL_INLINE_BYTES;
 
             let mut result_out = Map::new();
-            let mut details = Map::new();
-            if let Some(code) = exit_code {
-                details.insert("exitCode".into(), Value::Number(code.into()));
-            }
-            if details_truncated {
-                details.insert("truncation".into(), json!({ "truncated": true }));
-            }
+            let mut details = compact_result_details(result_obj);
             project_file_activity(obj, result_obj.and_then(|r| r.get("details")), &mut out, &mut details);
             if !details.is_empty() {
                 result_out.insert("details".into(), Value::Object(details));
@@ -2184,6 +2172,23 @@ mod tests {
             true,
         );
         assert!(settled_interrupted.contains("Partial reply"));
+    }
+
+    #[test]
+    fn background_bash_retains_status_and_explicit_truncation_across_projections() {
+        let start = json!({"type":"tool_execution_start","toolCallId":"job","toolName":"bash",
+            "args":{"command":"x".repeat(4096),"background":true}});
+        let details = json!({"exitCode":7,"bashStatus":"failed","truncation":{"truncated":false}});
+        let end = json!({"type":"tool_execution_end","toolCallId":"job","toolName":"bash",
+            "result":{"details":details,"content":[{"type":"text","text":format!("{} Full output: log", "x".repeat(4096))}]}});
+        let raw = format!("{start}\n{end}\n");
+        for projection in [TranscriptProjection::Summary, TranscriptProjection::CardShell] {
+            let text = compact_transcript_chunk_with_options(&raw, 0, false, projection, true);
+            let events: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            assert_eq!(events[0]["args"]["background"], true);
+            assert_eq!(events[1]["result"]["details"], details);
+            assert!(events[1].get("piNTruncated").is_none());
+        }
     }
 
     #[test]

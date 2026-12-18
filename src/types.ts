@@ -388,7 +388,7 @@ export type PlannerAgentEvent =
   | { type: "tool_execution_start" | "tool_execution_end"; toolCallId?: string; toolName: string;
       args?: Record<string, unknown>; argsTruncated?: boolean; durationMs?: number; isError?: boolean;
       result?: { content?: { type: string; text?: string }[]; isError?: boolean;
-        details?: { exitCode?: number; truncation?: { truncated?: boolean }; [key: string]: unknown } } }
+        details?: { exitCode?: number | null; bashStatus?: TranscriptItem["bashStatus"]; truncation?: { truncated?: boolean }; [key: string]: unknown } } }
   | { type: "compaction_start" | "compaction_end" | "compaction"; [key: string]: unknown }
   | { type: "entry_appended"; entry?: { type: string; [key: string]: unknown } };
 
@@ -489,6 +489,7 @@ export interface TranscriptItem {
   summaryOpen?: boolean;
   status?: "running" | "success" | "error" | "interrupted";
   exitCode?: number | null;
+  bashStatus?: "completed" | "failed" | "cancelled" | "timed_out";
   /** Tool-reported result truncation, never the bounded UI display preview. */
   truncated?: boolean;
   // Monotonic tool duration measured by the runtime (Pi) and relayed by the

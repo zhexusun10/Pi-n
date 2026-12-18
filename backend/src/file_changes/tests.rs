@@ -434,6 +434,96 @@ fn chunked_stream_keeps_pending_calls_and_settles_on_the_next_chunk() {
 }
 
 #[test]
+fn bash_reuses_pending_scan_across_chunks_and_invalidates_on_command_change() {
+    use serde_json::json;
+
+    let mut acc = ChangeAccumulator { process_alive: true, ..Default::default() };
+    let feed = |acc: &mut ChangeAccumulator, event: serde_json::Value| {
+        apply_jsonl(acc, &event.to_string(), "worker", "exec", "/repo", "/repo", true);
+    };
+    let call = json!({"type":"toolCall","id":"b","name":"bash","arguments":{"command":"rm old"}});
+    feed(&mut acc, json!({"type":"message_update","assistantMessageEvent":{
+        "type":"toolcall_end","toolCall":call
+    }}));
+    feed(&mut acc, json!({"type":"message_end","message":{"role":"assistant","content":[call]}}));
+    let event = |kind: &str, command: &str| json!({
+        "type":kind, "toolName":"bash", "toolCallId":"b", "args":{"command":command}
+    });
+    feed(&mut acc, event("tool_execution_start", "rm old"));
+    feed(&mut acc, event("tool_execution_update", "rm old"));
+    feed(&mut acc, json!({"type":"tool_execution_update","toolName":"bash","toolCallId":"b"}));
+    assert_eq!(acc.bash_scans, 1);
+    assert_eq!(accumulator_summary(&acc).active_file_path.as_deref(), Some("old"));
+
+    // The actual command can differ from the assistant's proposed arguments.
+    for _ in 0..2 {
+        feed(&mut acc, event("tool_execution_update", "pwd"));
+    }
+    assert_eq!(acc.bash_scans, 2);
+    assert!(accumulator_summary(&acc).is_empty());
+    assert!(acc.pending_overlay_base().is_none());
+
+    feed(&mut acc, event("tool_execution_end", "rm final"));
+    feed(&mut acc, event("tool_execution_update", "rm stale"));
+    assert_eq!(acc.bash_scans, 3);
+    assert!(acc.pending.is_empty());
+    let summary = acc.into_settled_summary();
+    assert_eq!(summary.total_files, 1);
+    assert_eq!(summary.files[0].path, "final");
+}
+
+#[test]
+fn bash_reuses_pending_snapshot_only_for_the_same_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let path = dir.path().join("notes");
+    let mut acc = ChangeAccumulator { track_operation_snapshots: true, ..Default::default() };
+    let feed = |acc: &mut ChangeAccumulator, event: &str| {
+        apply_jsonl(acc, event, "worker", "exec", root, root, true);
+    };
+    feed(&mut acc, r#"{"type":"tool_execution_start","toolName":"bash","toolCallId":"a","args":{"command":"echo proposed >> notes"}}"#);
+    fs::write(&path, "intervening edit\n").unwrap();
+    feed(&mut acc, r#"{"type":"tool_execution_update","toolName":"bash","toolCallId":"a","args":{"command":"echo actual >> notes"}}"#);
+    fs::write(&path, "intervening edit\nactual\n").unwrap();
+    feed(&mut acc, r#"{"type":"tool_execution_end","toolName":"bash","toolCallId":"a"}"#);
+    assert_eq!(acc.into_settled_summary().total_additions, 1);
+}
+
+#[test]
+fn bash_reuses_pending_leads_without_counting_overlapping_writers_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let mut acc = ChangeAccumulator { track_operation_snapshots: true, ..Default::default() };
+    let feed = |acc: &mut ChangeAccumulator, event: &str| {
+        apply_jsonl(acc, event, "worker", "exec", root, root, true);
+    };
+    feed(&mut acc, r#"{"type":"tool_execution_start","toolName":"bash","toolCallId":"bg","args":{"command":"echo bg >> notes","background":true}}
+{"type":"tool_execution_start","toolName":"bash","toolCallId":"fg","args":{"command":"echo fg >> notes"}}"#);
+    fs::write(dir.path().join("notes"), "fg\n").unwrap();
+    feed(&mut acc, r#"{"type":"tool_execution_end","toolName":"bash","toolCallId":"fg","piNFileCoverageIncomplete":true}"#);
+    fs::write(dir.path().join("notes"), "fg\nbg\n").unwrap();
+    feed(&mut acc, r#"{"type":"tool_execution_end","toolName":"bash","toolCallId":"bg","piNFileCoverageIncomplete":true}"#);
+    assert!(acc.incomplete);
+    assert!(is_candidate(&acc.committed["notes"]));
+    assert_eq!(acc.into_settled_summary().total_additions, 0);
+}
+
+#[test]
+fn background_bash_releases_pending_paths_on_process_restart() {
+    let mut acc = ChangeAccumulator::default();
+    let feed = |acc: &mut ChangeAccumulator, events: &str| {
+        apply_jsonl(acc, events, "worker", "exec", "/repo", "/repo", true);
+    };
+    feed(&mut acc, r#"{"type":"pi_n_process_started"}
+{"type":"tool_execution_start","toolName":"bash","toolCallId":"bg","args":{"command":"echo bg >> notes","background":true}}
+{"type":"agent_settled"}"#);
+    assert!(accumulator_summary(&acc).is_running);
+    feed(&mut acc, r#"{"type":"pi_n_process_started"}"#);
+    assert!(acc.pending.is_empty());
+    assert!(accumulator_summary(&acc).is_empty());
+}
+
+#[test]
 fn finishing_an_execution_drops_an_unfinished_tool_call() {
     let start = r#"{"type":"tool_execution_start","toolCallId":"t1","toolName":"write","args":{"path":"src/new.ts","content":"export const x = 1;"}}"#;
     let mut acc = ChangeAccumulator {

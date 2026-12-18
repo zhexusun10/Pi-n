@@ -13,6 +13,28 @@ pub(super) struct ToolOutputProjection {
     ended_tool_calls: HashSet<String>,
 }
 
+// Serial Bash reports the exit code only on structuredContent. Save its
+// scalar metadata before dropping the duplicate output. Native details win
+// when Pi clipped the text preview but retained a larger structured result.
+fn project_bash_metadata(result: &mut Value) {
+    let structured = &result["structuredContent"];
+    let exit_code = structured["exit_code"].as_i64();
+    let truncated = structured["truncated"].as_bool();
+    if exit_code.is_none() && truncated.is_none() {
+        return;
+    }
+    let details = &mut result["details"];
+    if !details.is_object() && !details.is_null() {
+        return;
+    }
+    if let Some(code) = exit_code.filter(|_| details["exitCode"].is_null()) {
+        details["exitCode"] = code.into();
+    }
+    if let Some(flag) = truncated.filter(|_| details["truncation"].is_null()) {
+        details["truncation"] = json!({"truncated": flag});
+    }
+}
+
 impl ToolOutputProjection {
     /// False means a redundant progress or duplicate lifecycle event has no
     /// display-log payload.
@@ -67,7 +89,11 @@ impl ToolOutputProjection {
                     self.progress_seen.remove(id);
                     self.ended_tool_calls.insert(id.to_owned());
                 }
+                let bash = event["toolName"] == "bash";
                 if let Some(result) = event.get_mut("result") {
+                    if bash {
+                        project_bash_metadata(result);
+                    }
                     limit_result(result);
                 }
             }
@@ -130,6 +156,9 @@ impl ToolOutputProjection {
         // Limit any remaining standalone tool result copies while retaining
         // errors, assistant replies, exit status and timing for runtime consumers.
         if let Some(message) = event.get_mut("message") {
+            if message["role"] == "toolResult" && message["toolName"] == "bash" {
+                project_bash_metadata(message);
+            }
             limit_message(message, false);
         }
         // `write`/`edit` arguments carry whole file bodies; the browser only
@@ -341,6 +370,19 @@ mod tests {
         let original = final_event.clone();
         assert!(projection.project(&mut final_event));
         assert_eq!(final_event, original);
+    }
+
+    #[test]
+    fn background_bash_keeps_inline_exit_and_native_truncation_without_duplicate_output() {
+        let mut projection = ToolOutputProjection::default();
+        for details in [Value::Null, json!({"truncation":{"truncated":true}})] {
+            let mut end = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"inline",
+                "result":{"details":details, "structuredContent":{"exit_code":7,"output":"failed","truncated":false}}});
+            assert!(projection.project(&mut end));
+            assert_eq!(end["result"]["details"]["exitCode"], 7);
+            assert_eq!(end["result"]["details"]["truncation"]["truncated"], !details.is_null());
+            assert!(end["result"].get("structuredContent").is_none());
+        }
     }
 
     #[test]

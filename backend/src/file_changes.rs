@@ -1382,6 +1382,7 @@ struct OperationFileSnapshot {
 
 #[derive(Clone, Debug)]
 struct PendingTool {
+    bash_key: Option<u64>,
     items: Vec<FileChangeItem>,
     before: Option<HashMap<String, OperationFileSnapshot>>,
 }
@@ -1391,6 +1392,8 @@ struct ChangeAccumulator {
     known_existing: HashSet<String>,
     settled_ids: HashSet<String>,
     pending: HashMap<String, PendingTool>,
+    #[cfg(test)]
+    bash_scans: usize,
     pending_reads: HashMap<String, String>,
     committed: BTreeMap<String, FileChangeItem>,
     // A cumulative observation can replace only its own uninterrupted history.
@@ -1421,7 +1424,7 @@ impl From<ChangeAccumulator> for LiveEntry {
 
 impl ChangeAccumulator {
     fn pending_overlay_base(&self) -> Option<FileChangeSummary> {
-        (self.process_alive && !self.pending.is_empty()).then(|| {
+        (self.process_alive && self.pending.values().any(|tool| !tool.items.is_empty())).then(|| {
             FileChangeSummary::from_files(self.committed.values().cloned().collect(), false, None)
                 .with_incomplete(self.incomplete)
         })
@@ -1636,21 +1639,6 @@ fn materialize_pending_tool(
     result
 }
 
-fn remember_pending_tool(
-    acc: &mut ChangeAccumulator,
-    id: String,
-    items: Vec<FileChangeItem>,
-) {
-    if id.is_empty() || items.is_empty() {
-        return;
-    }
-    if let Some(pending) = acc.pending.get_mut(&id) {
-        pending.items = items;
-        return;
-    }
-    acc.pending.insert(id, PendingTool { items, before: None });
-}
-
 /// Source of a path that a bash command *may* have written (`sed -i`,
 /// redirects, formatters, interpreter scripts). It is a lead, never proof: the
 /// read-time check in `bash_verify` keeps it only when the working tree really
@@ -1764,6 +1752,60 @@ fn apply_jsonl(
     repository: &str,
     is_execution_running: bool,
 ) {
+    use serde_json::Value;
+
+    let remember = |acc: &mut ChangeAccumulator, id: &Value, name: &Value, args: &Value| {
+        let Some(id) = id.as_str().filter(|id| !id.is_empty()) else { return };
+        if acc.settled_ids.contains(id) {
+            return;
+        }
+        let tool = name.as_str().unwrap_or_default();
+        if tool == "read" {
+            if let Some(path) = args["path"].as_str()
+                .and_then(|p| normalize_workspace_path(p, worktree, repository))
+            {
+                acc.pending_reads.insert(id.to_owned(), path);
+            }
+            return;
+        }
+
+        // Pi repeats one command across assistant, start and progress records.
+        // Keep only a fingerprint until settlement, including scans with no paths.
+        // Absent progress arguments must not erase a previously observed command.
+        let bash_key = if tool == "bash" {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let Some(command) = args["command"].as_str() else { return };
+            let mut hash = DefaultHasher::new();
+            (command, worktree, repository, node, execution_id).hash(&mut hash);
+            let key = hash.finish();
+            if acc.pending.get(id).is_some_and(|p| p.bash_key == Some(key)) {
+                return;
+            }
+            #[cfg(test)]
+            { acc.bash_scans += 1; }
+            Some(key)
+        } else {
+            None
+        };
+        let items = build_tool_change_items(
+            tool, args, &acc.known_existing, worktree, repository, node, execution_id,
+        );
+        if bash_key.is_none() && items.is_empty() {
+            return;
+        }
+        if let Some(pending) = acc.pending.get_mut(id) {
+            // A revised command can target different files, or the same file
+            // after intervening edits. Sample it again at the batch boundary.
+            if pending.bash_key != bash_key {
+                pending.before = None;
+            }
+            pending.items = items;
+            pending.bash_key = bash_key;
+        } else {
+            acc.pending.insert(id.to_owned(), PendingTool { bash_key, items, before: None });
+        }
+    };
+
     for raw_line in jsonl.lines() {
         let line = raw_line.trim();
         if line.is_empty() || (!line.contains("\"tool") && !line.contains("\"pi_n_process")) {
@@ -1778,71 +1820,22 @@ fn apply_jsonl(
 
         match event_type {
             "tool_execution_start" | "tool_execution_update" => {
-                let id = event["toolCallId"].as_str().unwrap_or_default().to_string();
-                if !id.is_empty() && acc.settled_ids.contains(&id) {
-                    continue;
-                }
-                let tool_name = event["toolName"].as_str().unwrap_or_default();
-                let args = &event["args"];
-                if tool_name == "read" {
-                    if let Some(raw_p) = args["path"].as_str() {
-                        if let Some(norm) = normalize_workspace_path(raw_p, worktree, repository) {
-                            if !id.is_empty() {
-                                acc.pending_reads.insert(id, norm);
-                            }
-                        }
-                    }
-                    continue;
-                }
-                let items = build_tool_change_items(
-                    tool_name,
-                    args,
-                    &acc.known_existing,
-                    worktree,
-                    repository,
-                    node,
-                    execution_id,
-                );
-                remember_pending_tool(acc, id, items);
+                remember(acc, &event["toolCallId"], &event["toolName"], &event["args"]);
             }
             "message_update" => {
                 let sub = &event["assistantMessageEvent"];
                 if sub["type"] == "toolcall_end" {
                     let tc = &sub["toolCall"];
-                    let id = tc["id"].as_str().unwrap_or_default().to_string();
-                    if !id.is_empty() && acc.settled_ids.contains(&id) {
-                        continue;
-                    }
-                    let tool_name = tc["name"].as_str().unwrap_or_default();
-                    let args = &tc["arguments"];
-                    if tool_name == "read" {
-                        if let Some(raw_p) = args["path"].as_str() {
-                            if let Some(norm) =
-                                normalize_workspace_path(raw_p, worktree, repository)
-                            {
-                                if !id.is_empty() {
-                                    acc.pending_reads.insert(id, norm);
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    let items = build_tool_change_items(
-                        tool_name,
-                        args,
-                        &acc.known_existing,
-                        worktree,
-                        repository,
-                        node,
-                        execution_id,
-                    );
-                    remember_pending_tool(acc, id, items);
+                    remember(acc, &tc["id"], &tc["name"], &tc["arguments"]);
                 }
             }
             "tool_execution_end" => {
                 let id = event["toolCallId"].as_str().unwrap_or_default();
                 if !id.is_empty() && acc.settled_ids.contains(id) {
                     continue;
+                }
+                if event["toolName"] == "bash" && event["args"]["command"].is_string() {
+                    remember(acc, &event["toolCallId"], &event["toolName"], &event["args"]);
                 }
                 if !id.is_empty() {
                     acc.settled_ids.insert(id.to_string());
@@ -1863,11 +1856,14 @@ fn apply_jsonl(
                     pending
                         .items
                         .retain(|item| !observations.contains_key(&item.path));
+                    // Explicitly incomplete coverage can mean two overlapping
+                    // writers. Never turn those omitted paths back into precise
+                    // deltas using a delayed sample. Keep the baseline leads.
                     materialize_pending_tool(
                         pending,
                         worktree,
                         repository,
-                        acc.track_operation_snapshots,
+                        acc.track_operation_snapshots && event[operations::INCOMPLETE] != true,
                         is_error,
                     )
                 } else {
@@ -1914,34 +1910,7 @@ fn apply_jsonl(
                     if let Some(parts) = msg["content"].as_array() {
                         for part in parts {
                             if part["type"] == "toolCall" {
-                                let id = part["id"].as_str().unwrap_or_default().to_string();
-                                if !id.is_empty() && acc.settled_ids.contains(&id) {
-                                    continue;
-                                }
-                                let tool_name = part["name"].as_str().unwrap_or_default();
-                                let args = &part["arguments"];
-                                if tool_name == "read" {
-                                    if let Some(raw_p) = args["path"].as_str() {
-                                        if let Some(norm) =
-                                            normalize_workspace_path(raw_p, worktree, repository)
-                                        {
-                                            if !id.is_empty() {
-                                                acc.pending_reads.insert(id, norm);
-                                            }
-                                        }
-                                    }
-                                    continue;
-                                }
-                                let items = build_tool_change_items(
-                                    tool_name,
-                                    args,
-                                    &acc.known_existing,
-                                    worktree,
-                                    repository,
-                                    node,
-                                    execution_id,
-                                );
-                                remember_pending_tool(acc, id, items);
+                                remember(acc, &part["id"], &part["name"], &part["arguments"]);
                             }
                         }
                     }
@@ -1973,12 +1942,12 @@ fn apply_jsonl(
                     }
                 }
             }
-            "pi_n_process_exited" => {
-                acc.process_alive = false;
+            "pi_n_process_exited" | "pi_n_process_started" => {
+                // A crash can omit the exit marker. Pending snapshots and
+                // commands belong to one process, even across model turns.
+                acc.process_alive = event_type == "pi_n_process_started" && is_execution_running;
                 acc.pending.clear();
-            }
-            "pi_n_process_started" => {
-                acc.process_alive = is_execution_running;
+                acc.pending_reads.clear();
             }
             _ => {}
         }
@@ -1986,7 +1955,7 @@ fn apply_jsonl(
     // The writer can flush start and completion together. Only outstanding
     // calls can still supply a useful before-sample at this batch boundary.
     if acc.track_operation_snapshots {
-        for pending in acc.pending.values_mut() {
+        for pending in acc.pending.values_mut().filter(|p| !p.items.is_empty()) {
             pending.before.get_or_insert_with(|| {
                 capture_pending_snapshots(&pending.items, worktree, repository)
             });

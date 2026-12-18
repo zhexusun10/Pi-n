@@ -143,7 +143,7 @@ type TimeoutTool = ReturnType<TimeoutFactory>;
 
 export interface BashTimeoutPolicy {
   definition: TimeoutTool;
-  createScopedTool(cwd: string, operations: BashOperations): TimeoutTool;
+  createScopedTool(cwd: string, operations: BashOperations, view?: (text: string) => string): TimeoutTool;
 }
 
 export interface BashTimeoutBridge {
@@ -206,22 +206,48 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
     loader.import<TimeoutModule>(bashTimeoutPath),
     loader.import<typeof import('../node_modules/pi-simple-timeout/lib/background.ts')>(backgroundPath),
   ]);
-  // Keep the original RPC owner while jobs can still produce a turn. Do not
-  // copy commands, logs or job IDs into the host protocol. Pi owns delivery.
+  // Associate a launch with its original call even when several tools execute
+  // concurrently. The plugin only passes the parameters to BackgroundJobs.
+  type Call = { toolCallId: string; view?: (text: string) => string };
+  type Job = Call & {
+    started: number;
+    fullOutputPath?: string;
+    exitCode: number | null;
+    status: 'completed' | 'failed' | 'timed_out' | 'cancelled';
+  };
+  const calls = new AsyncLocalStorage<Call>();
+  function createTool(options: Parameters<TimeoutFactory>[0], view?: Call['view']) {
+    const tool = originalBashTimeout.createDefaultTimeoutBashToolDefinition(options);
+    if (options.backgroundEnabled) {
+      const execute = tool.execute.bind(tool);
+      tool.execute = (id, input, ...args) => 'background' in input && input.background === true
+        ? calls.run({ toolCallId: id, view }, () => execute(id, input, ...args))
+        : execute(id, input, ...args);
+    }
+    return tool;
+  }
+
+  // Pi owns launch receipts and agent notifications. Emit just one final
+  // display result per background call, before releasing the RPC lease.
   class SessionJobs extends BackgroundJobs {
     private session?: AgentSession;
     private rpc = false;
-    private readonly pending = new Set<string>();
+    private readonly pending = new Map<string, Job>();
     private deliveries = 0;
 
     constructor(pi: ExtensionAPI) {
       super({ sendMessage: (message, options) => {
-        this.pending.delete((message.details as { jobId: string }).jobId);
+        this.finish((message.details as { jobId: string }).jobId, String(message.content));
         const session = this.session;
         if (!session || session.isStreaming) {
           // Streaming results enter Pi's steering queue synchronously.
-          try { pi.sendMessage(message, options); }
-          finally { this.publish(); }
+          try {
+            pi.sendMessage(message, options);
+          } catch (error) {
+            this.publish(true);
+            throw error;
+          }
+          this.publish();
           return;
         }
         this.deliveries++;
@@ -235,6 +261,39 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
         this.rpc = ctx.mode === 'rpc';
         if (this.rpc) this.session = sessionsByManager.get(ctx.sessionManager);
       });
+    }
+
+    private finish(id: string, notification?: string) {
+      const job = this.pending.get(id);
+      if (!job) return;
+      this.pending.delete(id);
+      if (!this.rpc || !job.toolCallId) return;
+      // The pinned extension already supplies a bounded, XML-escaped tail.
+      // Use it for display only. Command output never determines the exit code.
+      const body = notification?.match(/^<background-result [^>]+>\nCommand: [^\n]*\nFull output: [^\n]*\n([\s\S]*)\n<\/background-result>$/)?.[1];
+      const truncated = !!notification && (!body || body === '[Job details truncated]' ||
+        body.split('\n\n', 2)[1]?.startsWith('[Output truncated; showing tail]\n') === true);
+      if (!notification) job.status = 'cancelled';
+      else if (body?.startsWith('Could not capture command output:')) job.status = 'failed';
+      let text = body?.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
+        ?? (notification ? '[Job details truncated]' : 'Command cancelled');
+      if (job.fullOutputPath) text += `\n\nFull output: ${job.fullOutputPath}`;
+      // Never expose an unmapped workspace path or lose the original wake
+      // if display formatting fails.
+      if (job.view) {
+        try { text = job.view(text); }
+        catch { text = '[Background Bash output unavailable]'; }
+      }
+      const frame = {
+        type: 'pi_n_bash_result', toolCallId: job.toolCallId,
+        durationMs: Math.round(performance.now() - job.started),
+        isError: job.status !== 'completed',
+        result: {
+          content: [{ type: 'text', text }],
+          details: { bashStatus: job.status, exitCode: job.exitCode, truncation: { truncated } },
+        },
+      };
+      writeRawStdout(`${JSON.stringify(frame)}\n`);
     }
 
     private async wake(session: AgentSession, ...args: Parameters<AgentSession['sendCustomMessage']>) {
@@ -261,9 +320,9 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
       this.publish(failed);
     }
 
-    private publish(failed = false) {
+    private publish(failed = false, toolCallId?: string) {
       if (!this.session) return;
-      const state = { type: 'pi_n_bash_jobs', pending: this.pending.size, waking: this.deliveries > 0, failed };
+      const state = { type: 'pi_n_bash_jobs', toolCallId, pending: this.pending.size, waking: this.deliveries > 0, failed };
       writeRawStdout(`${JSON.stringify(state)}\n`);
     }
 
@@ -277,12 +336,40 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
     async start(...args: Parameters<typeof BackgroundJobs.prototype.start>) {
       // If the SDK binding changes, fail before spawning an untracked job.
       if (this.rpc && !this.session) throw new Error('Background Bash needs a live RPC session.');
-      const result = await super.start(...args);
+      const call = calls.getStore();
+      const job: Job = { toolCallId: call?.toolCallId ?? '', view: call?.view,
+        started: performance.now(), status: 'failed', exitCode: null };
+      const [input, signal, run] = args;
+      const result = await super.start(input, signal, async (jobSignal, onData) => {
+        try {
+          const value = await run(jobSignal, onData);
+          const data = value.structuredContent;
+          if (data && typeof data === 'object' && 'exit_code' in data && typeof data.exit_code === 'number') {
+            job.exitCode = data.exit_code;
+          }
+          if (!value.isError && job.exitCode === 0) job.status = 'completed';
+          return value;
+        } catch (error) {
+          if (error instanceof Error && /^Command timed out after /.test(error.message)) job.status = 'timed_out';
+          throw error;
+        }
+      });
       // Only a launch receipt promises a later notification. Fast commands
       // finish inline, and /bg stop can cancel a job before it gets a receipt.
       if (result.details.jobId) {
-        this.pending.add(result.details.jobId);
-        this.publish();
+        job.fullOutputPath = result.details.fullOutputPath;
+        this.pending.set(result.details.jobId, job);
+        if (this.rpc && job.toolCallId) Object.assign(result.details, { bashStatus: 'background' });
+        this.publish(false, job.toolCallId);
+      } else if (this.rpc) {
+        // Planner may replace structuredContent during path mapping. Preserve
+        // an explicit false even when output contains a literal "Full output:".
+        const data = result.structuredContent;
+        Object.assign(result.details, {
+          bashStatus: result.isError && job.status === 'completed' ? 'failed' : job.status,
+          ...(data && typeof data === 'object' && 'truncated' in data && typeof data.truncated === 'boolean'
+            ? { truncation: { truncated: data.truncated } } : {}),
+        });
       }
       return result;
     }
@@ -291,7 +378,10 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
     // exclusive. Only the winning stop releases a job, after its pipes close.
     async stop(id: string) {
       const stopped = await super.stop(id);
-      if (stopped && this.pending.delete(id)) this.publish();
+      if (stopped && this.pending.has(id)) {
+        this.finish(id);
+        this.publish();
+      }
       return stopped;
     }
   }
@@ -302,7 +392,7 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
       // Apply the role ceiling on every registration, including session replay
       // and /timeout changes. Never write it back to Direct/Planner settings.
       const options = bridge.allowBackground ? requested : { ...requested, backgroundEnabled: false };
-      const tool = originalBashTimeout.createDefaultTimeoutBashToolDefinition(options);
+      const tool = createTool(options);
       if (options.backgroundEnabled) {
         tool.description += ' In Pi^n, unfinished background jobs keep the execution open. Set a timeout for jobs that may not exit on their own.';
       }
@@ -310,9 +400,9 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
         definition: tool,
         // Keep the extension's live settings and per-session jobs, but route
         // both foreground and background execution through workspace operations.
-        createScopedTool: (cwd, operations) => originalBashTimeout.createDefaultTimeoutBashToolDefinition({
+        createScopedTool: (cwd, operations, view) => createTool({
           ...options, cwd, baseOptions: { operations },
-        }),
+        }, view),
       });
       return tool;
     },

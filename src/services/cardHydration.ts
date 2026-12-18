@@ -1,5 +1,5 @@
 import type { TranscriptItem } from "../types";
-import { toolOutputPreview, truncateToolArgs } from "./toolOutput";
+import { isToolOutputTruncated, toolOutputPreview, truncateToolArgs } from "./toolOutput";
 
 /** Threshold below which expanding an `ActivitySummaryRow` eagerly hydrates all
  * omitted children in parallel with its 260ms open animation; larger groups
@@ -147,8 +147,7 @@ function mergeToolResultPatch(
     ...prev,
     result: preview.text,
     exitCode: effectiveExitCode,
-    truncated: !!(result?.details?.truncation?.truncated ||
-      preview.text.includes("[Showing lines") || preview.text.includes("Full output:")),
+    truncated: isToolOutputTruncated(preview.text, result?.details?.truncation?.truncated),
     isError: !!failed,
     durationMs: typeof durationMs === "number" ? durationMs : prev.durationMs,
     resultOmitted: false,

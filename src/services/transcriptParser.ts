@@ -12,10 +12,10 @@ import {
   resetNoticeCacheTracking,
   type NoticeTrackerState,
 } from "./transcriptNotices";
-import { toolOutputPreview, truncateToolArgs } from "./toolOutput";
+import { isToolOutputTruncated, toolOutputPreview, truncateToolArgs } from "./toolOutput";
 import { findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
-import { settleInterruptedItems } from "./transcriptSettle";
+import { isExecutingBackgroundBash, settleInterruptedItems } from "./transcriptSettle";
 import { backfillAssistantText, markAssistantReply, markFirstText } from "./transcriptUpdates";
 
 function imageContent(content: unknown): ImageAttachment[] | undefined {
@@ -109,12 +109,16 @@ export function parseTranscriptChunkLines(
   // An interrupt-and-send can start another turn in the *same* process
   // without a tool_execution_end. Only settle rows parsed up to this boundary,
   // never a later live card in a retained tail.
-  const settleTurn = () => {
+  const settleTurn = (boundary: "turn" | "execution" = "turn") => {
     resetThinkingTags();
-    currentItems = settleInterruptedItems(currentItems);
+    currentItems = settleInterruptedItems(currentItems, boundary);
     if (tailItems) {
       for (const item of currentItems) if (item.status === "interrupted" && item.toolCallId) pendingTools.delete(item.toolCallId);
-    } else pendingTools.clear();
+    } else {
+      for (const [id, item] of pendingTools) {
+        if (boundary === "execution" || !isExecutingBackgroundBash(item)) pendingTools.delete(id);
+      }
+    }
     state.assistantStartIndex = currentItems.length;
   };
 
@@ -291,12 +295,8 @@ export function parseTranscriptChunkLines(
       result: resultText,
       ...settledFileActivity(matched, resolvedToolName, resultMeta?.fileEvidence, result?.details?.piNCreatedFile, failed),
       exitCode,
-      // Only the tool's own truncation (or its visible truncation notice)
-      // belongs here. A bounded UI/log preview and the projection's
-      // `details.truncated` marker must not imply the tool result itself was
-      // truncated.
-      truncated: !!(resultMeta?.truncated || result?.details?.truncation?.truncated ||
-        resultText.includes("[Showing lines") || resultText.includes("Full output:")),
+      bashStatus: result?.details?.bashStatus,
+      truncated: isToolOutputTruncated(resultText, result?.details?.truncation?.truncated, resultMeta?.truncated),
       isError: !!failed,
       status: failed ? "error" as const : "success" as const,
       durationMs: typeof durationMs === "number" ? durationMs : matched.durationMs,
@@ -669,8 +669,14 @@ export function parseTranscriptChunkLines(
         continue;
       }
 
-      if (event.type === "agent_end" || event.type === "agent_settled" || event.type === "pi_n_process_exited") {
-        if (event.type === "pi_n_process_exited") state.compacting = false;
+      // A restarted process cannot finish the previous process's background
+      // jobs, even if a crash kept its exit marker out of the log.
+      if (event.type === "pi_n_process_started" || event.type === "pi_n_process_exited") {
+        state.compacting = false;
+        settleTurn("execution");
+        continue;
+      }
+      if (event.type === "agent_end" || event.type === "agent_settled") {
         settleTurn();
         continue;
       }

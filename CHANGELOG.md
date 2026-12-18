@@ -9,12 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- File changes reuse Bash command analysis across repeated events. Simple read-only commands in Direct skip the second file check.
 - The sidebar’s Settings button now matches the height of workspace and conversation cards, with slightly more space around it.
 - **Software Update** in Settings now groups version details and install controls with Markdown release notes.
 - Refreshing updates, storage usage and MCP servers keeps the previous results visible. Settings, Git menus and file previews keep button labels in place during short operations.
 
 ### Fixed
 
+- Direct now includes late file writes from background Bash jobs in change summaries and diffs. Direct and Planner keep the command card running until the job finishes, show its exit code, cancellation or timeout, and distinguish a log link from truncated output.
+- A successful model retry no longer hides a failed background Bash result delivery.
 - The 15-minute window for recovering a cached planning result after a disconnect now starts when planning finishes.
 - Hooks retry missed turn notifications when conversation history is temporarily unreadable during startup.
 - Project file suggestions respect Git ignore rules even when Git returns an empty list.

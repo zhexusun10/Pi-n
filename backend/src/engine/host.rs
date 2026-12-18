@@ -128,6 +128,9 @@ pub(super) fn release_if_idle(
 pub(super) struct BackgroundBash {
     pub(super) active: bool,
     pub(super) waking: bool,
+    // Keep completed IDs too. A slow tool_result hook can emit the launch
+    // receipt after the command has already reported its final result.
+    reported: std::collections::BTreeMap<String, bool>,
     notice: Option<crate::activity::ActivityGuard>,
 }
 
@@ -140,10 +143,47 @@ impl BackgroundBash {
 
     pub(super) fn update(&mut self, event: &Value) {
         if let Some(count) = event["pending"].as_u64() {
+            if let Some(id) = event["toolCallId"].as_str().filter(|id| !id.is_empty()) {
+                self.reported.entry(id.to_owned()).or_insert(false);
+            }
             self.active = count != 0;
             // Absolute state makes repeated frames idempotent. Only the
             // owning extension can acknowledge its own delivery.
             self.waking = event["waking"] == true;
+        }
+    }
+
+    pub(super) fn owns(&self, id: &str) -> bool {
+        self.reported.contains_key(id)
+    }
+
+    pub(super) fn finish(&mut self, id: &str) -> bool {
+        self.reported.get_mut(id).is_some_and(|done| !std::mem::replace(done, true))
+    }
+
+    pub(super) fn interrupted(&self) -> impl Iterator<Item = &str> {
+        self.reported.iter().filter_map(|(id, done)| (!done).then_some(id.as_str()))
+    }
+
+    pub(super) fn is_intermediate(&mut self, event: &Value) -> bool {
+        if event["type"] == "tool_execution_start" {
+            if let Some(id) = event["toolCallId"].as_str() {
+                self.reported.remove(id);
+            }
+            return false;
+        }
+        let receipt = |value: &Value| {
+            value["toolName"] == "bash" && value["toolCallId"].as_str().is_some_and(|id| self.owns(id))
+        };
+        match event["type"].as_str() {
+            Some("tool_execution_end") => receipt(event),
+            Some("message_start" | "message_end" | "message") => {
+                let msg = &event["message"];
+                (msg["role"] == "toolResult" && receipt(msg))
+                    || (msg["role"] == "custom" && msg["customType"] == "bash-background-result"
+                        && msg["display"] == false)
+            }
+            _ => false,
         }
     }
 

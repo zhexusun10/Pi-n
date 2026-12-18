@@ -1,3 +1,4 @@
+use super::host::BackgroundBash;
 use crate::file_changes::operations::{ToolEvidence, FIELD, INCOMPLETE};
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::mpsc::Sender};
@@ -43,7 +44,11 @@ impl EvidenceBridge {
         }
     }
 
-    fn sample(&mut self, message: &str) -> Option<()> {
+    pub(super) fn finish_background(&mut self, id: &str) {
+        self.evidence.finish(&self.root, id);
+    }
+
+    fn sample(&mut self, message: &str, background: &BackgroundBash) -> Option<bool> {
         if message.len() > MAX_REQUEST_BYTES {
             return None;
         }
@@ -56,18 +61,24 @@ impl EvidenceBridge {
                 let tool = request["tool"]
                     .as_str()
                     .filter(|tool| matches!(*tool, "bash" | "write" | "edit"))?;
-                self.evidence.begin(&self.root, id, tool, &request["args"]);
+                let needs_finish = self.evidence.begin(&self.root, id, tool, &request["args"]);
+                // Older clients interpret false as a timeout and discard coverage.
+                return Some(needs_finish || request["skipReadOnly"] != true);
             }
+            // A third-party tool_result hook can replace receipt metadata.
+            // Only the owner of a deferred command may settle its evidence.
+            "finish" | "discard" if background.owns(id) => {}
             "finish" => self.evidence.finish(&self.root, id),
             "discard" => self.evidence.discard(id),
             _ => return None,
         }
-        Some(())
+        Some(true)
     }
 }
 
 pub(super) fn handle_request(
     evidence: Option<&mut EvidenceBridge>,
+    background: &BackgroundBash,
     event: &Value,
     sender: Option<&Sender<String>>,
 ) -> bool {
@@ -79,8 +90,8 @@ pub(super) fn handle_request(
     }
     let observed = evidence
         .zip(event["message"].as_str())
-        .and_then(|(bridge, message)| bridge.sample(message))
-        .is_some();
+        .and_then(|(bridge, message)| bridge.sample(message, background))
+        .unwrap_or(false);
     if let (Some(sender), Some(id)) = (sender, event["id"].as_str()) {
         let _ = sender.send(
             json!({ "type":"extension_ui_response", "id":id, "confirmed":observed }).to_string(),
@@ -97,6 +108,73 @@ mod tests {
         parse_jsonl_file_changes,
     };
     use std::{fs, sync::mpsc};
+
+    #[test]
+    fn only_simple_read_only_bash_can_skip_the_finish_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bridge = EvidenceBridge::new(dir.path().to_owned());
+        for (command, skip, needs_finish) in [
+            ("ls *.rs", true, false),
+            ("pwd", false, true),
+            ("echo hi > output", true, true),
+            ("echo hi 2>error", true, true),
+            ("echo $(touch file)", true, true),
+            ("cat notes | tee copy", true, true),
+            ("sh generate.sh", true, true),
+        ] {
+            let begin = json!({"phase":"begin","id":"call","tool":"bash",
+                "args":{"command":command},"skipReadOnly":skip});
+            assert_eq!(bridge.sample(&begin.to_string(), &Default::default()), Some(needs_finish), "{command}");
+            if needs_finish {
+                bridge.evidence.finish(dir.path(), "call");
+            }
+            let mut end = json!({"type":"tool_execution_end","toolName":"bash","toolCallId":"call"});
+            bridge.insert_result(&mut end);
+            if !needs_finish {
+                assert!(end.get(INCOMPLETE).is_none());
+                assert!(end.get(FIELD).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn background_bash_keeps_late_writes_and_marks_overlapping_paths_ambiguous() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut bridge = EvidenceBridge::new(root.to_owned());
+        let args = json!({"command":"sleep 1; echo late >> notes.txt; echo other >> shared.txt","background":true});
+        bridge.evidence.begin(root, "job", "bash", &args);
+        bridge.evidence.begin(root, "fg", "write", &json!({"path":"shared.txt"}));
+        fs::write(root.join("shared.txt"), "concurrent\n").unwrap();
+        bridge.evidence.finish(root, "fg");
+        fs::write(root.join("notes.txt"), "late\n").unwrap();
+        bridge.finish_background("job");
+        let mut end = json!({"type":"tool_execution_end","toolName":"bash","toolCallId":"job","isError":true});
+        bridge.insert_result(&mut end);
+        assert_eq!(end[FIELD]["notes.txt"]["item"]["additions"], 1);
+        assert!(end[FIELD].get("shared.txt").is_none());
+        assert_eq!(end[INCOMPLETE], true);
+    }
+
+    #[test]
+    fn background_bash_samples_leave_room_for_foreground_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut bridge = EvidenceBridge::new(root.to_owned());
+        for i in 0..12 {
+            let args = json!({"command":format!("echo late > job-{i}"),"background":true});
+            bridge.evidence.begin(root, &i.to_string(), "bash", &args);
+        }
+        for path in ["notes.txt", "job-11"] {
+            bridge.evidence.begin(root, "fg", "write", &json!({"path":path}));
+            fs::write(root.join(path), "change\n").unwrap();
+            bridge.evidence.finish(root, "fg");
+            let mut end = json!({"type":"tool_execution_end","toolName":"write","toolCallId":"fg"});
+            bridge.insert_result(&mut end);
+            assert_eq!(end[FIELD].get(path).is_some(), path == "notes.txt");
+            assert_eq!(end[INCOMPLETE] == true, path != "notes.txt");
+        }
+    }
 
     #[test]
     fn tool_file_evidence_drives_summary_and_diff_with_delayed_tool_events() {
@@ -125,7 +203,7 @@ mod tests {
                 }
                 let request = json!({ "type":"extension_ui_request", "method":"confirm", "title":TITLE, "id":"transport",
                     "message":json!({"phase":phase, "id":id, "tool":"bash", "args":args}).to_string() });
-                assert!(handle_request(Some(&mut bridge), &request, Some(&sender)));
+                assert!(handle_request(Some(&mut bridge), &Default::default(), &request, Some(&sender)));
                 let reply: Value = serde_json::from_str(&receiver.recv().unwrap()).unwrap();
                 assert_eq!(reply["confirmed"], true);
             }
@@ -482,12 +560,13 @@ mod tests {
         assert!(bridge
             .sample(
                 &json!({ "phase": "begin", "id": "failed", "tool": "write", "args": args })
-                    .to_string()
+                    .to_string(),
+                &Default::default(),
             )
             .is_some());
         fs::write(&file, "partial\n").unwrap();
         assert!(bridge
-            .sample(&json!({ "phase": "finish", "id": "failed" }).to_string())
+            .sample(&json!({ "phase": "finish", "id": "failed" }).to_string(), &Default::default())
             .is_some());
 
         let start = json!({ "type": "tool_execution_start", "toolCallId": "failed", "toolName": "write", "args": args });

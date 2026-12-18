@@ -24,7 +24,8 @@ import {
 import { TranscriptItem } from "../types";
 import { formatToolDuration } from "../utils/toolTiming";
 import { copyTextToClipboard } from "../services/externalLink";
-import { truncateToolText } from "../services/toolOutput";
+import { isToolOutputTruncated, truncateToolText } from "../services/toolOutput";
+import { isExecutingBackgroundBash } from "../services/transcriptSettle";
 import { syncOverscrollContainment } from "../services/transcriptScroll";
 import { observeElementResize } from "../services/sharedResizeObserver";
 
@@ -142,10 +143,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
     // Only the tool's own result truncation matters here. Bounded previews for
     // display (the 100 KiB result/argument cap) are an implementation detail and
     // must not present the tool call as truncated.
-    const isTruncated = useMemo(() => {
-      return !!(item.truncated ||
-        resultText.includes("[Showing lines") || resultText.includes("Full output:"));
-    }, [item.truncated, resultText]);
+    const isTruncated = useMemo(() => isToolOutputTruncated(resultText, item.truncated), [item.truncated, resultText]);
 
     // Detect masked subcommand step errors or real test failures (avoiding false positives from mere word FAIL)
     const hasSubcommandWarning = useMemo(() => {
@@ -240,10 +238,15 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
       }).catch(() => {});
     };
 
-    const isInterrupted = useMemo(
-      () => Boolean(item.interruptedOutput) || /(?:中断|终止|terminated|interrupted)/i.test(resultText),
-      [item.interruptedOutput, resultText]
-    );
+    const failureLabel = () => {
+      if (toolName === "bash") {
+        if (item.bashStatus === "cancelled") return t("已取消");
+        if (item.bashStatus === "timed_out") return t("已超时");
+        if (exitCode !== null) return t("失败 (Exit {0})", exitCode);
+        if (item.bashStatus === "failed") return t("失败");
+      }
+      return item.interruptedOutput || /(?:中断|终止|terminated|interrupted)/i.test(resultText) ? t("已中断") : t("失败");
+    };
 
     const animateAppear = useCardAppear(item.id, status === "running", item.timestamp, directAnimateAppear ?? item.animateAppear);
 
@@ -294,7 +297,8 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
                 <span className="tool-status running">
                   <Loader2 size={12} className="spin" />
                   <span>{item.toolPhase === "generating" ? t("正在生成调用…")
-                    : item.toolPhase === "pending" ? t("等待执行…") : t("执行中...")}</span>
+                    : item.toolPhase === "pending" ? t("等待执行…")
+                    : isExecutingBackgroundBash(item) ? t("后台执行中…") : t("执行中...")}</span>
                 </span>
               )}
               {status === "interrupted" && (
@@ -318,13 +322,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
               {isError && (
                 <span className="tool-status error">
                   <AlertCircle size={13} />
-                  <span>
-                    {toolName === "bash" && exitCode !== null
-                      ? t("失败 (Exit {0})", exitCode)
-                      : isInterrupted
-                        ? t("已中断")
-                        : t("失败")}
-                  </span>
+                  <span>{failureLabel()}</span>
                 </span>
               )}
               <button
