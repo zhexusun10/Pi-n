@@ -134,6 +134,51 @@ fn checkpoint_import_replays_only_the_selected_path_and_resumes_independently() 
 }
 
 #[test]
+fn fork_read_image_keeps_session_bytes_and_owns_its_display_snapshot() {
+    let (_temp, runtime, path) = source();
+    let bytes = b"\x89PNG\r\n\x1a\nimage";
+    let data = crate::codec::encode_base64_std(bytes);
+    let records = fs::read_to_string(&path).unwrap()
+        + &line(
+            json!({"type":"message","id":"read","parentId":"a2","message":{
+            "role":"toolResult","toolName":"read","toolCallId":"shot",
+            "content":[{"type":"image","mimeType":"image/png","data":data}]}}),
+        )
+        + &reply("a3", "read", 30, "Done");
+    fs::write(path, records).unwrap();
+    let fork = import(&runtime, None).unwrap();
+    let child = runtime.open_run(&fork.run_id).unwrap();
+    let page = runtime
+        .store
+        .execution_log_page(&fork.run_id, &child.state.executions[0].id, 0, 10000)
+        .unwrap();
+    assert!(!page.content.contains(&data));
+    let result: Value = serde_json::from_str(
+        page.content
+            .lines()
+            .find(|s| s.contains("toolResult"))
+            .unwrap(),
+    )
+    .unwrap();
+    let target = result["message"]["content"][0]["piNReadImageId"]
+        .as_str()
+        .unwrap();
+    let saved =
+        crate::attachment_inputs::resolve_read_image(&child.root, &fork.run_id, target).unwrap();
+    assert!(crate::attachment_inputs::resolve_read_image(
+        &child.root,
+        &runtime.state.run_id,
+        target
+    )
+    .is_err());
+    assert_eq!(fs::read(saved).unwrap(), bytes);
+    let (session, _) = session_export::main_session_file(&child.root, &child.state)
+        .unwrap()
+        .unwrap();
+    assert!(fs::read_to_string(session).unwrap().contains(&data));
+}
+
+#[test]
 fn image_only_fork_rebuilds_its_direct_plan_without_a_planning_summary() {
     let (_temp, mut runtime, path) = source();
     runtime.state.graph.original_goal.clear();

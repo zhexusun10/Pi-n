@@ -14,7 +14,7 @@ import {
 import { settleInterruptedItems } from "./transcriptSettle";
 import { codeModeSummary, upsertToolCall, toolNameUpdate } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
-import { toolResultStatus } from "./toolOutput";
+import { toolReadImage, toolResultStatus } from "./toolOutput";
 import { appendItemDelta, backfillAssistantText, markAssistantReply, markFirstText } from "./transcriptUpdates";
 import { extensionErrorText } from "./extensionErrors";
 
@@ -336,6 +336,7 @@ export function applyPlannerToolExecutionEnd(
       ...(codeModeCalls ? { codeModeCalls } : {}),
       ...settledFileActivity(t, toolName, pEvent, pEvent.result?.details?.piNCreatedFile, isErr),
       result: resText,
+      readImage: isErr ? undefined : toolReadImage(toolName, pEvent.result?.content),
       exitCode,
       bashStatus: pEvent.result?.details?.bashStatus,
       truncated: status !== "background" && truncated,

@@ -9,6 +9,7 @@ import {
   FileText,
   Folder,
   Globe,
+  ImageIcon,
   Layers,
   Network,
   Search,
@@ -19,6 +20,7 @@ import {
 import type { TranscriptItem } from "../types";
 import { summarizeActivityGroup, type ActivitySummaryIcon } from "../services/activitySummary";
 import { CollapsibleCardBody } from "./CollapsibleCardBody";
+import { ReadImagePreview } from "./ReadImagePreview";
 import { ToolCallCard } from "./ToolCallCard";
 import { ThinkingCard } from "./ThinkingCard";
 import { CompactedCard } from "./CompactedCard";
@@ -133,6 +135,8 @@ function renderSummaryIcon(icon: ActivitySummaryIcon) {
       return <Search size={14} className="activity-summary-icon" />;
     case "read":
       return <FileText size={14} className="activity-summary-icon" />;
+    case "image":
+      return <ImageIcon size={14} className="activity-summary-icon" />;
     case "write":
       return <FileCode size={14} className="activity-summary-icon" />;
     case "edit":
@@ -355,6 +359,13 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
   );
 
   const renderCards = () => {
+    // Global transitions still need to measure the detailed card, but should
+    // never load a preview just because all summary bodies are mounted.
+    if (!isGlobalTransition && items.length === 1 && items[0].readImage) {
+      return <div className="activity-summary-cards">
+        <ReadImagePreview image={items[0].readImage} path={items[0].args?.path} />
+      </div>;
+    }
     // The transition track clips the leading portion of a tall group. Avoid
     // remounting and measuring all those offscreen cards just to clip them again.
     const tailCardLimit = getTransitionTailCardLimit();

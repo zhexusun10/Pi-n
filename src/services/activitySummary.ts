@@ -7,6 +7,7 @@ export type ActivitySummaryIcon =
   | "folder"
   | "search"
   | "read"
+  | "image"
   | "write"
   | "edit"
   | "terminal"
@@ -69,6 +70,16 @@ export function summarizeActivityGroup(
   tr: TranslateFn = t,
   options?: { isOpen?: boolean },
 ): ActivitySummary {
+  if (items.length === 1 && items[0].readImage) {
+    const path = inlineFilePath(items[0]);
+    return {
+      icon: "image",
+      text: path ? tr("查看图片 {0}", path) : tr("查看图片"),
+      isRunning: false,
+      hasError: false,
+      itemCount: 1,
+    };
+  }
   let listCount = 0;
   let searchCount = 0;
   let readCount = 0;

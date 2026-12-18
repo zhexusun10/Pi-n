@@ -2,7 +2,8 @@ import type { PlanStreamEvent, PlannerAgentEvent, Snapshot } from "../../../type
 import { PlannerGraphEditQueue, plannerEdgeEdits, plannerNodeEdits } from "../../../lib/plannerGraphEdits";
 import { closeThinkingItems, finishThinkingTags, visitThinkingTagDelta, type ThinkingTagState } from "../../../services/thinkingTranscript";
 import { plannerContentSteerId } from "../../../services/plannerText";
-import { toolResultTruncated } from "../../../services/toolOutput";
+import { toolNameUpdate } from "../../../services/toolCallUpdates";
+import { toolOutputPreview, toolReadImage, toolResultTruncated } from "../../../services/toolOutput";
 import {
   applyPlannerAssistantMessageEnd, applyPlannerCompaction, applyPlannerEntryAppended, applyPlannerExtensionError,
   applyPlannerGraphEditsToState, applyPlannerTextDelta, applyPlannerThinkingUpdate, applyPlannerToolCallUpdate,
@@ -96,12 +97,34 @@ export function createPlannerTurn() {
         }
         break;
       }
-      case "message_end":
+      case "message_end": {
         if (event.message?.role === "assistant") {
           return afterText(prev => applyPlannerAssistantMessageEnd(prev, event.message, event.piNReceivedAt ?? event.timestamp,
             event.piNTiming), event.message.content);
         }
+        // Some streams only deliver the image on a standalone toolResult.
+        // Keep an execution_end authoritative when both records are present.
+        const message = event.message;
+        if (message?.role === "toolResult" && typeof message.toolCallId === "string" && message.toolCallId &&
+            Array.isArray(message.content) && message.content.some(part => part?.type === "image")) {
+          const toolCallId = message.toolCallId;
+          const args = pending.get(toolKey(toolCallId)) ?? {};
+          return { immediate: true, stream: prev => {
+            const call = prev.tools.find(item => item.toolCallId === toolCallId);
+            if (call && call.status !== "running") return prev;
+            const toolName = toolNameUpdate(call?.toolName, typeof message.toolName === "string" ? message.toolName : undefined);
+            if (!toolReadImage(toolName, message.content)) return prev;
+            const details = message.details && typeof message.details === "object" ? message.details : undefined;
+            const exitCode = details && "exitCode" in details && typeof details.exitCode === "number" ? details.exitCode : null;
+            const failed = !!message.isError || (exitCode !== null && exitCode !== 0);
+            const { text } = toolOutputPreview(message.content);
+            return applyPlannerToolExecutionEnd(prev, {
+              toolCallId, toolName, parentToolCallId: message.parentToolCallId, result: message, durationMs: message.durationMs,
+            }, text, exitCode, failed, toolResultTruncated(details, text), args);
+          } };
+        }
         break;
+      }
       case "tool_execution_start": {
         if (event.args) pending.set(toolKey(event.toolCallId, event.toolName), event.args);
         if (event.toolName === "edit_graph" && !authoritative) edits.start(event.toolCallId);
@@ -109,7 +132,7 @@ export function createPlannerTurn() {
       }
       case "tool_execution_end": {
         const { result, toolName, toolCallId } = event;
-        const text = (result?.content ?? []).filter(part => part.type === "text").map(part => part.text).join("\n");
+        const { text } = toolOutputPreview(result?.content);
         const exitCode = typeof result?.details?.exitCode === "number" ? result.details.exitCode : null;
         const isError = !!(event.isError || result?.isError || (exitCode !== null && exitCode !== 0));
         const truncated = toolResultTruncated(result?.details, text);

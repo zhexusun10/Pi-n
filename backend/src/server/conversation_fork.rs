@@ -116,9 +116,7 @@ fn import(runtime: &Runtime, checkpoint: Option<&Checkpoint>) -> Result<Snapshot
         .ok_or("Missing sessions directory")?
         .join(&id);
     fs::create_dir(&directory).map_err(|e| e.to_string())?;
-    let attachments = root
-        .join(crate::attachment_inputs::BUCKET)
-        .join(&fork.run_id);
+    let fork_id = fork.run_id.clone();
     let result = (|| {
         let rebind = |text: &mut String| {
             crate::attachment_inputs::fork_mentions(root, &state.run_id, &fork.run_id, text)
@@ -133,6 +131,7 @@ fn import(runtime: &Runtime, checkpoint: Option<&Checkpoint>) -> Result<Snapshot
             edges: vec![],
         };
         let history = prefix.save(
+            root,
             &directory.join(format!("pi_n_{session_id}.jsonl")),
             &source,
             &cwd,
@@ -203,8 +202,14 @@ fn import(runtime: &Runtime, checkpoint: Option<&Checkpoint>) -> Result<Snapshot
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(directory);
-        if let Ok(Some(path)) = crate::path_safety::real_child_path(root, &attachments, false) {
-            let _ = fs::remove_dir_all(path);
+        for bucket in [
+            crate::attachment_inputs::BUCKET,
+            crate::attachment_inputs::READ_IMAGE_BUCKET,
+        ] {
+            let target = root.join(bucket).join(&fork_id);
+            if let Ok(Some(path)) = crate::path_safety::real_child_path(root, &target, false) {
+                let _ = fs::remove_dir_all(path);
+            }
         }
     }
     result

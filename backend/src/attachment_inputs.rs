@@ -13,6 +13,10 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) const BUCKET: &str = "attachment-inputs";
+// Display-only snapshots must never be mounted alongside user uploads in
+// another agent's sandbox or accepted by the attachment deletion API.
+pub(crate) const READ_IMAGE_BUCKET: &str = "read-images";
+pub(crate) const MAX_ATTACHMENT_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -153,6 +157,61 @@ fn canonical_image_ext(mime_type: &str) -> (&'static str, &'static [&'static str
         "image/webp" => ("webp", &["webp"]),
         _ => ("png", &["png"]),
     }
+}
+
+pub(crate) fn detect_raster_attachment_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn read_image_id(bytes: &[u8]) -> Result<String, String> {
+    git2::Oid::hash_object(git2::ObjectType::Blob, bytes)
+        .map(|id| id.to_string())
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn valid_read_image_id(id: &str) -> bool {
+    id.len() == 40
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+}
+
+fn read_image_directory(root: &Path, run: &str) -> Result<PathBuf, String> {
+    let run = Uuid::parse_str(run).map_err(|_| "Invalid read image Run ID")?;
+    Ok(root.join(READ_IMAGE_BUCKET).join(run.to_string()))
+}
+
+/// Save the exact image returned by Pi, which may have been resized. Repeated
+/// reads in a Run share one file. The log stores no machine-specific paths.
+pub(crate) fn store_read_image(root: &Path, run: &str, mime: &str, data: &str) -> Option<String> {
+    let directory = read_image_directory(root, run).ok()?;
+    let bytes =
+        crate::codec::decode_base64(data, false, MAX_ATTACHMENT_IMAGE_BYTES as usize).ok()?;
+    if detect_raster_attachment_mime(&bytes)? != mime {
+        return None;
+    }
+    let id = read_image_id(&bytes).ok()?;
+    ensure_directory(root, &directory).ok()?;
+    immutable_file(root, &directory.join(&id), &bytes).ok()?;
+    Some(id)
+}
+
+pub(crate) fn resolve_read_image(root: &Path, run: &str, id: &str) -> Result<PathBuf, String> {
+    if !valid_read_image_id(id) {
+        return Err("Invalid read image ID".into());
+    }
+    let file = read_image_directory(root, run)?.join(id);
+    real_child_path(root, &file, true)?.ok_or_else(|| "Read image not found".into())
 }
 
 /// Produce a safe filename whose extension matches the actual image MIME type

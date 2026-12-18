@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import React, { useEffect, useLayoutEffect, useRef, useState, useMemo, useCallback } from "react";
-import { rowOffsets, rowAt, visibleRows, visibleTranscriptRows, matchActivitySummary, stabilizeActivitySummaryIds, type ActivitySummaryAnchor } from "../services/transcriptLayout";
+import { rowOffsets, rowAt, visibleRows, visibleTranscriptRows, activitySummaryAnchor, matchActivitySummary, stabilizeActivitySummaryIds, type ActivitySummaryAnchor } from "../services/transcriptLayout";
 import { type ChatMessage, type FileAttachment, type ImageAttachment, TranscriptItem } from "../types";
 import { plannerUserTurnKey } from "../services/plannerUserTurns";
 import { distanceFromBottom, type TranscriptRestoreAnchor } from "../services/conversationScroll";
@@ -961,7 +961,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
     };
     for (const row of items) {
       if (row.type === "activity_summary") {
-        if (!expandedRows.current.get(row.id)) continue;
+        if (!expandedRows.current.get(row.id) || row.summaryItems?.[0]?.readImage) continue;
         for (const child of row.summaryItems ?? []) considerCard(child);
       } else {
         considerCard(row);
@@ -1118,17 +1118,13 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
         let target: TranscriptItem | undefined;
         if (summaryIndex >= 0) {
           target = summaries[summaryIndex];
-          const toolCallIds = (target.summaryItems ?? [])
-            .map(child => child.toolCallId)
-            .filter((callId): callId is string => Boolean(callId));
-          expandedSummaryMetaRef.current.set(id, {
-            toolCallIds,
-            itemIds: (target?.summaryItems ?? []).map(child => child.id),
-            ordinalFromEnd: summaries.length - 1 - summaryIndex,
-          });
+          expandedSummaryMetaRef.current.set(id, activitySummaryAnchor(summaries, summaryIndex));
         }
         const children = target?.summaryItems ?? [];
-        const omittedChildren = children.filter(child => child.bodyOmitted);
+        // A compact image row opens just its preview. Its tool text and
+        // arguments are only needed when expanding the detailed card.
+        const imageOnly = children.length === 1 && children[0].readImage;
+        const omittedChildren = imageOnly ? [] : children.filter(child => child.bodyOmitted);
         const ranges = collectHydrationRanges(omittedChildren);
         if (onHydrateItems && ranges.length > 0) {
           // Eagerly hydrate reasonably-sized groups in parallel with the 260ms
@@ -1136,7 +1132,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
           if (totalHydrationRangeBytes(ranges) <= EAGER_SUMMARY_HYDRATION_MAX_BYTES) {
             onHydrateItems(omittedChildren);
           }
-        } else if (!hasRangeSupportRef.current) {
+        } else if (!imageOnly && !hasRangeSupportRef.current) {
           // Older backend or mock summary without per-record raw ranges: fall
           // back to upgrading the window so expanding still exposes full bodies.
           onExpandSummary?.();
@@ -1298,17 +1294,11 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
   itemsSnapshotRef.current = items;
   if (cardsCollapsed && expandedSummaryMetaRef.current.size > 0) {
     const summaries = items.filter(row => row.type === "activity_summary");
-    const summaryById = new Map(summaries.map((row, index) => [row.id, { row, index }]));
+    const summaryById = new Map(summaries.map((row, index) => [row.id, index]));
     for (const [savedId, meta] of [...expandedSummaryMetaRef.current.entries()]) {
       const existing = summaryById.get(savedId);
-      if (existing) {
-        expandedSummaryMetaRef.current.set(savedId, {
-          toolCallIds: (existing.row.summaryItems ?? [])
-            .map(child => child.toolCallId)
-            .filter((callId): callId is string => Boolean(callId)),
-          itemIds: (existing.row.summaryItems ?? []).map(child => child.id),
-          ordinalFromEnd: summaries.length - 1 - existing.index,
-        });
+      if (existing !== undefined) {
+        expandedSummaryMetaRef.current.set(savedId, activitySummaryAnchor(summaries, existing));
         continue;
       }
       const matched = matchActivitySummary(summaries, meta);
@@ -1317,13 +1307,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
         expandedRows.current.set(matched.id, true);
         expandedSummaryMetaRef.current.delete(savedId);
         const nextIndex = summaries.indexOf(matched);
-        expandedSummaryMetaRef.current.set(matched.id, {
-          toolCallIds: (matched.summaryItems ?? [])
-            .map(child => child.toolCallId)
-            .filter((callId): callId is string => Boolean(callId)),
-          itemIds: (matched.summaryItems ?? []).map(child => child.id),
-          ordinalFromEnd: summaries.length - 1 - nextIndex,
-        });
+        expandedSummaryMetaRef.current.set(matched.id, activitySummaryAnchor(summaries, nextIndex));
       }
     }
   }

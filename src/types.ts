@@ -479,6 +479,8 @@ export interface TranscriptItem {
   /** Display preview only: `write`/`edit` arguments can carry whole file bodies. */
   argsTruncated?: boolean;
   result?: string;
+  /** Image returned by read. Older display logs retained only the image marker. */
+  readImage?: { kind: "snapshot"; id: string } | { kind: "inline"; mimeType: string; data: string } | { kind: "workspace" };
   /** The write call successfully created its target file. */
   createdFile?: boolean;
   /** Settled file facts emitted by the shared file-change evidence layer. */

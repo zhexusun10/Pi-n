@@ -1,6 +1,7 @@
 import { t } from "../i18n";
 import React, { useState, useMemo, useRef, useLayoutEffect, useEffect } from "react";
 import { CollapsibleCardBody } from "./CollapsibleCardBody";
+import { ReadImagePreview } from "./ReadImagePreview";
 import { CardReveal } from "./CardReveal";
 import { useCardAppear } from "../services/cardAnimations";
 import {
@@ -8,6 +9,7 @@ import {
   Code2,
   CornerDownRight,
   FileText,
+  ImageIcon,
   FileCode,
   FileEdit,
   GitFork,
@@ -196,7 +198,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
     // in JSON without trying to render an object directly as a React child.
     const command = typeof args.command === "string" ? args.command : "";
     const path = typeof args.path === "string" ? args.path : "";
-    const missingOutput = item.parentToolCallId && item.result === undefined && item.status !== "running";
+    const missingOutput = item.parentToolCallId && !item.readImage && item.result === undefined && item.status !== "running";
     const activity = toolName === "codemode" ? codeModeActivity(item) : undefined;
     const failedCalls = activity?.failed ?? 0;
     const runningCalls = activity?.running ?? 0;
@@ -271,7 +273,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
           };
         case "read":
           return {
-            icon: <FileText size={14} className="tool-icon read" />,
+            icon: item.readImage ? <ImageIcon size={14} className="tool-icon read" /> : <FileText size={14} className="tool-icon read" />,
             badge: "read",
             summary: path || t("读取工作区文件"),
             type: "file",
@@ -516,14 +518,17 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
               {missingOutput && status === "success" && (
                 <div className="section-label">{t("历史记录未保留此调用的输出。")}</div>
               )}
-              {item.result !== undefined && item.result !== null && !(item.hydrating && item.resultOmitted) && (
+              {(item.readImage || (item.result != null && !(item.hydrating && item.resultOmitted))) && (
                 <div className="tool-result-section">
                   <div className="section-label">
                     {isError ? t("错误输出 (Error Output)") : t("执行结果 (Result Output)")}
                   </div>
-                  <pre className={`tool-result-code ${isError ? "error" : ""}`}>
-                    {resultText.trim() || t("(无文本输出)")}
-                  </pre>
+                  {item.readImage && <ReadImagePreview image={item.readImage} path={path} />}
+                  {(!item.readImage || resultText.trim()) && (
+                    <pre className={`tool-result-code ${isError ? "error" : ""}`}>
+                      {resultText.trim() || t("(无文本输出)")}
+                    </pre>
+                  )}
                 </div>
               )}
               {!nested && timing && (

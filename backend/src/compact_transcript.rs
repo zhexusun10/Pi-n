@@ -932,6 +932,41 @@ fn project_nested_calls(msg: &Map<String, Value>, out: &mut Map<String, Value>) 
     out.insert("nestedCalls".into(), Value::Object(summary));
 }
 
+/// A read image is a standalone row even when its text is omitted. Copy only
+/// the display reference, never inline image bytes from a Pi session.
+fn project_read_image(tool: Option<&Value>, content: Option<&Value>, out: &mut Map<String, Value>) {
+    if !matches!(tool.and_then(Value::as_str), Some("read" | "view_file")) {
+        return;
+    }
+    let Some(part) = content
+        .and_then(Value::as_array)
+        .and_then(|parts| parts.iter().find(|part| part["type"] == "image"))
+    else {
+        return;
+    };
+    let mut image = json!({"type":"image", "omitted":true});
+    if let Some(mime) = part["mimeType"].as_str().filter(|mime| mime.len() <= 64) {
+        image["mimeType"] = mime.into();
+    }
+    if let Some(value) = part.get("piNReadImageId") {
+        // A corrupted snapshot must not turn into a preview of today's file.
+        let Some(id) = value
+            .as_str()
+            .filter(|id| crate::attachment_inputs::valid_read_image_id(id))
+        else {
+            return;
+        };
+        image["piNReadImageId"] = id.into();
+    } else if part["omitted"] != true && !part["data"].as_str().is_some_and(|data| !data.is_empty())
+    {
+        return;
+    }
+    let parts = out.entry("content").or_insert_with(|| json!([]));
+    if let Some(parts) = parts.as_array_mut() {
+        parts.push(image);
+    }
+}
+
 fn compact_tool_result_message(
     msg: &Map<String, Value>,
     projection: TranscriptProjection,
@@ -973,6 +1008,7 @@ fn compact_tool_result_message(
             out.insert("piNInterrupted".into(), Value::Bool(true));
         }
     }
+    project_read_image(msg.get("toolName"), msg.get("content"), &mut out);
     Value::Object(out)
 }
 
@@ -1354,6 +1390,11 @@ fn compact_json_line(
                     out.insert("piNInterrupted".into(), Value::Bool(true));
                 }
             }
+            project_read_image(
+                obj.get("toolName"),
+                result_obj.and_then(|r| r.get("content")),
+                &mut result_out,
+            );
             if !result_out.is_empty() {
                 out.insert("result".into(), Value::Object(result_out));
             }
@@ -2073,6 +2114,54 @@ pub fn hydrate_raw_slice(raw: &str, base_offset: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_image_projections_retain_references_without_inline_data() {
+        let image = json!({"type":"image", "mimeType":"image/png", "data":"UNWANTED",
+            "piNReadImageId":"a".repeat(40)});
+        let content = json!([{"type":"text","text":"Read image file [image/png]"}, image]);
+        let raw = [
+            json!({"type":"tool_execution_end","toolName":"read","result":{"content":content}}),
+            json!({"type":"message","message":{"role":"toolResult","toolName":"read",
+                "content":[{"type":"image","mimeType":"image/png","omitted":true}]}}),
+            json!({"type":"tool_execution_end","toolName":"bash","result":{"content":content}}),
+            json!({"type":"tool_execution_end","toolName":"read","result":{"content":[
+                {"type":"image","omitted":true,"piNReadImageId":"malformed"}
+            ]}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+            + "\n";
+        for projection in [
+            TranscriptProjection::Summary,
+            TranscriptProjection::CardShell,
+        ] {
+            let compacted = compact_transcript_chunk_with_options(&raw, 0, false, projection, true);
+            assert!(!compacted.contains("UNWANTED"));
+            let rows: Vec<Value> = compacted
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let parts = rows[0]["result"]["content"].as_array().unwrap();
+            assert_eq!(
+                parts.last().unwrap()["piNReadImageId"],
+                image["piNReadImageId"]
+            );
+            assert_eq!(
+                parts.len(),
+                if projection == TranscriptProjection::Summary {
+                    1
+                } else {
+                    2
+                }
+            );
+            assert_eq!(rows[1]["message"]["content"][0]["type"], "image");
+            assert!(!rows[2].to_string().contains("piNReadImageId"));
+            assert!(rows[3]["result"]["content"][0].is_null());
+        }
+    }
 
     #[test]
     fn background_bash_receipt_and_final_result_keep_distinct_statuses() {

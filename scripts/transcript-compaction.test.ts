@@ -44,6 +44,70 @@ const parse = (events: unknown[], state = freshState()) =>
     { showUserTurns: false, skipFirstUser: false },
   );
 
+test("standalone read image results agree in the live Planner, replay and a paged tail", () => {
+  const start = { type: "tool_execution_start" as const, toolName: "read", toolCallId: "shot", args: { path: "shot.png" } };
+  const image = { type: "image", mimeType: "image/png", omitted: true, piNReadImageId: "a".repeat(40) };
+  const result = { type: "message_end" as const, message: {
+    role: "toolResult", toolName: "read", toolCallId: "shot", content: [{ type: "text", text: "note" }, image],
+  } };
+  const expected = { kind: "snapshot", id: image.piNReadImageId };
+  for (const withStart of [true, false]) {
+    const events = withStart ? [start, { ...result, message: { ...result.message, toolName: undefined } }] : [result];
+    const consume = createPlannerTurn();
+    let live = initialPlannerStream;
+    for (const event of events) live = consume({ type: "planner", event }, true).stream!(live);
+    live = consume({ type: "planner", event: { type: "agent_end" } }, true).stream!(live);
+    const replay = parse(events).currentItems;
+    for (const rows of [live.items, replay]) {
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].status, "success");
+      assert.equal(rows[0].result, "note");
+      assert.deepEqual(rows[0].readImage, expected);
+    }
+    if (!withStart) {
+      const earlier = parseTranscriptChunkLines([line(start)], [], new Map(), freshState(),
+        { showUserTurns: false, skipFirstUser: false }, replay);
+      assert.equal(earlier.currentItems.length, 0);
+      assert.deepEqual(replay[0].args, start.args);
+      assert.deepEqual(replay[0].readImage, expected);
+    }
+  }
+});
+
+test("a standalone read image remains under its Code Mode script in Planner and replay", () => {
+  const parent = { type: "tool_execution_start" as const, toolName: "codemode", toolCallId: "script" };
+  const image = { type: "image", omitted: true, piNReadImageId: "b".repeat(40) };
+  const result = { type: "message_end" as const, message: {
+    role: "toolResult", toolName: "read", toolCallId: "shot", parentToolCallId: "script", content: [image],
+  } };
+  const consume = createPlannerTurn();
+  let live = initialPlannerStream;
+  for (const event of [parent, result]) live = consume({ type: "planner", event }, true).stream!(live);
+  for (const items of [live.items, parse([parent, result]).currentItems]) {
+    const { rows } = visibleTranscriptRows(items);
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].codeModeChildren?.[0].readImage, { kind: "snapshot", id: image.piNReadImageId });
+  }
+});
+
+test("a duplicate read image message cannot replace a tool execution result", () => {
+  const end = { type: "tool_execution_end" as const, toolName: "read", toolCallId: "shot", isError: true,
+    result: { content: [{ type: "text", text: "access denied" }] } };
+  const duplicate = { type: "message_end" as const, message: {
+    role: "toolResult", toolName: "read", toolCallId: "shot",
+    content: [{ type: "image", mimeType: "image/png", omitted: true, piNReadImageId: "b".repeat(40) }],
+  } };
+  const consume = createPlannerTurn();
+  const first = consume({ type: "planner", event: end }, true).stream!(initialPlannerStream);
+  const live = consume({ type: "planner", event: duplicate }, true).stream!(first);
+  for (const rows of [live.items, parse([end, duplicate]).currentItems]) {
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, "error");
+    assert.equal(rows[0].result, "access denied");
+    assert.equal(rows[0].readImage, undefined);
+  }
+});
+
 test('turn timing survives Direct settlement and live Planner, ignores replay and does not log content', t => {
   assert.deepEqual(timingPercentiles([100, 4, 3, 2, 1]), { samples: 5, p50: 3, p95: 100 });
   const marker = { turn: '12345678-1234-1234-1234-123456789abc', run: 'private-run', stage: 'process' as const,

@@ -1,4 +1,22 @@
 import type { TranscriptItem } from "../types";
+import { fileToolKind } from "./fileChangeActivity";
+
+/** Use the result block, not the file extension: read can return text or an
+ * omission notice even for an image path. Pi returns one image per read. */
+export function toolReadImage(toolName: string, content: unknown): TranscriptItem["readImage"] {
+  if (fileToolKind(toolName) !== "read" || !Array.isArray(content)) return;
+  const image = content.find(part => part?.type === "image");
+  if (!image) return;
+  if (image.piNReadImageId !== undefined) {
+    // A damaged snapshot reference must never fall back to a different file.
+    if (typeof image.piNReadImageId !== "string" || !/^[a-f0-9]{40}$/.test(image.piNReadImageId)) return;
+    return { kind: "snapshot", id: image.piNReadImageId };
+  }
+  if (typeof image.data === "string" && image.data && typeof image.mimeType === "string") {
+    return { kind: "inline", mimeType: image.mimeType, data: image.data };
+  }
+  if (image.omitted === true) return { kind: "workspace" };
+}
 
 /** Display-only limit. Agent tool results and saved Pi sessions are not trimmed. */
 export const TOOL_OUTPUT_PREVIEW_BYTES = 100 * 1024;

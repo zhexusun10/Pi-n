@@ -425,6 +425,8 @@ export const runtimeService = {
   getWorkspaceImage: (runId: string, path: string, executionId?: string, signal?: AbortSignal): Promise<Blob> =>
     readImage('get_workspace_image', { runId, path, ...(executionId ? { executionId } : {}) },
       /^image\/(?:png|jpeg|gif|webp|bmp|avif|x-icon|svg\+xml)$/i, signal),
+  getReadImage: (runId: string, readImageId: string, signal?: AbortSignal): Promise<Blob> =>
+    readImage('get_attachment_image', { runId, readImageId }, /^image\/(?:png|jpeg|gif|webp)$/i, signal),
   getAttachmentImage: (path: string, runId?: string, signal?: AbortSignal): Promise<Blob> =>
     readImage('get_attachment_image', { path, ...(runId ? { runId } : {}) }, /^image\/(?:png|jpeg|gif|webp)$/i, signal),
   getMergerPrompt: async (runId: string, executionId: string, signal?: AbortSignal): Promise<string> => {

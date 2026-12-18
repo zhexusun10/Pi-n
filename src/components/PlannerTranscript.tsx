@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { stripPlannerContext } from "../services/plannerText";
 import type { ChatMessage, ImageAttachment, TranscriptItem } from "../types";
 import { VirtualizedList } from "./VirtualizedList";
-import { visibleTranscriptRows, matchActivitySummary, stabilizeActivitySummaryIds, type ActivitySummaryAnchor } from "../services/transcriptLayout";
+import { visibleTranscriptRows, activitySummaryAnchor, matchActivitySummary, stabilizeActivitySummaryIds, type ActivitySummaryAnchor } from "../services/transcriptLayout";
 import { CodeModeViews, ToolCallCard } from "./ToolCallCard";
 import { ThinkingCard } from "./ThinkingCard";
 import { CompactedCard } from "./CompactedCard";
@@ -118,17 +118,11 @@ export const PlannerTranscript = memo(function PlannerTranscript(props: Props) {
   itemsRef.current = items;
   if (props.cardsCollapsed && expandedSummaryMeta.current.size > 0) {
     const summaries = items.filter(row => row.type === "activity_summary");
-    const summaryById = new Map(summaries.map((row, index) => [row.id, { row, index }]));
+    const summaryById = new Map(summaries.map((row, index) => [row.id, index]));
     for (const [savedId, meta] of [...expandedSummaryMeta.current.entries()]) {
       const existing = summaryById.get(savedId);
-      if (existing) {
-        expandedSummaryMeta.current.set(savedId, {
-          toolCallIds: (existing.row.summaryItems ?? [])
-            .map(child => child.toolCallId)
-            .filter((callId): callId is string => Boolean(callId)),
-          itemIds: (existing.row.summaryItems ?? []).map(child => child.id),
-          ordinalFromEnd: summaries.length - 1 - existing.index,
-        });
+      if (existing !== undefined) {
+        expandedSummaryMeta.current.set(savedId, activitySummaryAnchor(summaries, existing));
         continue;
       }
       const matched = matchActivitySummary(summaries, meta);
@@ -137,13 +131,7 @@ export const PlannerTranscript = memo(function PlannerTranscript(props: Props) {
         expanded.current.set(matched.id, true);
         expandedSummaryMeta.current.delete(savedId);
         const nextIndex = summaries.indexOf(matched);
-        expandedSummaryMeta.current.set(matched.id, {
-          toolCallIds: (matched.summaryItems ?? [])
-            .map(child => child.toolCallId)
-            .filter((callId): callId is string => Boolean(callId)),
-          itemIds: (matched.summaryItems ?? []).map(child => child.id),
-          ordinalFromEnd: summaries.length - 1 - nextIndex,
-        });
+        expandedSummaryMeta.current.set(matched.id, activitySummaryAnchor(summaries, nextIndex));
       }
     }
   }
@@ -167,14 +155,7 @@ export const PlannerTranscript = memo(function PlannerTranscript(props: Props) {
         const summaries = itemsRef.current.filter(row => row.type === "activity_summary");
         const summaryIndex = summaries.findIndex(row => row.id === id);
         if (summaryIndex >= 0) {
-          const target = summaries[summaryIndex];
-          expandedSummaryMeta.current.set(id, {
-            toolCallIds: (target.summaryItems ?? [])
-              .map(child => child.toolCallId)
-              .filter((callId): callId is string => Boolean(callId)),
-            itemIds: (target.summaryItems ?? []).map(child => child.id),
-            ordinalFromEnd: summaries.length - 1 - summaryIndex,
-          });
+          expandedSummaryMeta.current.set(id, activitySummaryAnchor(summaries, summaryIndex));
         }
       } else {
         expandedSummaryMeta.current.delete(id);

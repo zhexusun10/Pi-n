@@ -3,7 +3,8 @@ import test from "node:test";
 import { appendTranscriptPage, prependTranscriptPage, renderTranscriptWindow, windowFromPage } from "../src/services/transcriptWindow.ts";
 import { cancelTranscriptReaders, executionTranscriptCache, invalidateTranscriptCaches, registerTranscriptReader } from "../src/services/transcriptCache.ts";
 import { transcriptAutoFillBudget, TranscriptAutoFillBudget } from "../src/services/transcriptPaging.ts";
-import { matchActivitySummary, retainedRowAnchor, rowOffsets, stabilizeActivitySummaryIds, visibleTranscriptRows } from "../src/services/transcriptLayout.ts";
+import { activitySummaryAnchor, matchActivitySummary, retainedRowAnchor, rowOffsets, stabilizeActivitySummaryIds, visibleTranscriptRows } from "../src/services/transcriptLayout.ts";
+import { applyPlannerToolExecutionEnd, initialPlannerStream } from "../src/services/plannerStream.ts";
 import { summarizeActivityGroup } from "../src/services/activitySummary.ts";
 import { applyHydratedCardPatches, collectHydrationRanges, extractHydratedCardPatches, hydrationKeyForItem, isItemHydrated } from "../src/services/cardHydration.ts";
 import { parseTranscriptChunkLines, type ParseTranscriptChunkState } from "../src/services/transcriptParser.ts";
@@ -376,6 +377,40 @@ test("collapsed activity summaries distinguish writes from edits", () => {
   ], en).text, "Wrote 2 files · Edited 1 file");
 });
 
+test("read images stay separate in live and compact history, including adjacent and extensionless reads", () => {
+  const zh = (key: string, ...values: unknown[]) => translate("zh-CN", key, ...values);
+  const image = { type: "image", mimeType: "image/png", omitted: true };
+  const snapshot = { ...image, piNReadImageId: "a".repeat(40) };
+  const calls = [
+    { toolCallId: "text", result: { content: [{ type: "text", text: "Read image file [image/png]" }] } },
+    { toolCallId: "failed", isError: true, result: { content: [snapshot] } },
+    { toolCallId: "snapshot", result: { content: [snapshot] }, piNBodyOmitted: true, piNRawRange: [100, 300] },
+    { toolCallId: "legacy", result: { content: [image] } },
+  ];
+  const lines = calls.flatMap(call => [
+    JSON.stringify({ type: "tool_execution_start", toolName: "read", toolCallId: call.toolCallId,
+      args: { path: call.toolCallId === "text" ? "note.png" : "shot" } }),
+    JSON.stringify({ type: "tool_execution_end", toolName: "read", ...call }),
+  ]);
+  const state: ParseTranscriptChunkState = {
+    source: "exec", byteOffset: 0, leadingFragment: false, inTagThinking: false,
+    inFinalResponse: false, finalResponseSuppressed: false, seenFirstUser: false,
+    pendingUserStart: false, assistantStartIndex: 0, userMessageStarts: new Set(), compacting: false,
+  };
+  const { currentItems } = parseTranscriptChunkLines(lines, [], new Map(), state, { showUserTurns: false, skipFirstUser: false });
+  assert.deepEqual(currentItems.map(item => item.readImage), [
+    undefined, undefined, { kind: "snapshot", id: snapshot.piNReadImageId }, { kind: "workspace" },
+  ]);
+  assert.equal(currentItems[2].resultOmitted, true);
+  const { rows } = visibleTranscriptRows(currentItems, new Map(), { collapseCards: true, live: true });
+  assert.deepEqual(rows.map(row => row.summaryItems?.map(child => child.toolCallId)),
+    [["text", "failed"], ["snapshot"], ["legacy"]]);
+  assert.equal(summarizeActivityGroup(rows[2].summaryItems!, zh, { isOpen: true }).text, "查看图片 shot");
+  const live = applyPlannerToolExecutionEnd(initialPlannerStream, { toolName: "read", ...calls[2] },
+    "", null, false, false, { path: "shot" });
+  assert.deepEqual(live.items[0].readImage, currentItems[2].readImage);
+});
+
 test("collapsed activity summaries show confirmed creations from tool results", () => {
   const zh = (key: string, ...values: unknown[]) => translate("zh-CN", key, ...values);
   const en = (key: string, ...values: unknown[]) => translate("en", key, ...values);
@@ -407,6 +442,26 @@ test("collapsed activity summaries show confirmed creations from tool results", 
     ...currentItems[1],
     args: { path: "raw.txt" },
   }], en).text, "Created b.txt");
+});
+
+test("read images splitting a live group do not take its expansion state", () => {
+  const thinking: TranscriptItem = { type: "thinking", id: "think", status: "success" };
+  const read: TranscriptItem = { type: "tool_call", id: "r", toolCallId: "r", toolName: "read", status: "running" };
+  const image: TranscriptItem = { ...read, status: "success", readImage: { kind: "workspace" } };
+  const project = (rows: TranscriptItem[]) => visibleTranscriptRows(rows, undefined, { collapseCards: true, live: true }).rows;
+  for (const imageFirst of [false, true]) {
+    const group = (item: TranscriptItem) => imageFirst ? [item, thinking] : [thinking, item];
+    const previous = project(group(read));
+    const next = stabilizeActivitySummaryIds(project(group(image)), previous);
+    const [preview, other] = imageFirst ? next : [...next].reverse();
+    assert.notEqual(preview.id, previous[0].id);
+    assert.equal(other.id, previous[0].id);
+    assert.equal(matchActivitySummary(next, { toolCallIds: ["r"], itemIds: ["think", "r"], ordinalFromEnd: 0 }), other);
+    assert.equal(matchActivitySummary([preview], { toolCallIds: [], itemIds: ["unrelated"], ordinalFromEnd: 0 }), undefined);
+    const anchor = activitySummaryAnchor([preview], 0);
+    assert.equal(matchActivitySummary([preview], anchor), preview);
+    assert.equal(matchActivitySummary([other], anchor), undefined);
+  }
 });
 
 test("activity summaries preview a leading transcript error without waiting for the group to close", () => {

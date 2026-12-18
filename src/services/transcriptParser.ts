@@ -13,7 +13,7 @@ import {
   type NoticeTrackerState,
 } from "./transcriptNotices";
 import { recordedNestedTools } from "./codeModeGroups";
-import { toolOutputPreview, toolResultStatus, toolResultTruncated, truncateToolArgs } from "./toolOutput";
+import { toolOutputPreview, toolReadImage, toolResultStatus, toolResultTruncated, truncateToolArgs } from "./toolOutput";
 import { codeModeSummary, findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
 import { isExecutingBackgroundBash, settleInterruptedItems } from "./transcriptSettle";
@@ -306,6 +306,7 @@ export function parseTranscriptChunkLines(
       ...(codeModeCalls ? { codeModeCalls } : {}),
       ...(resultMeta?.codeModeChildren ? { codeModeChildren: resultMeta.codeModeChildren } : {}),
       result: resultText,
+      readImage: failed ? undefined : toolReadImage(resolvedToolName, result?.content),
       ...settledFileActivity(matched, resolvedToolName, resultMeta?.fileEvidence, result?.details?.piNCreatedFile, failed),
       exitCode,
       bashStatus: result?.details?.bashStatus,
@@ -601,14 +602,19 @@ export function parseTranscriptChunkLines(
         // A toolResult can be the only surviving terminal record. Prefer an
         // actual execution_end when present; its result may carry more detail.
         if (message?.role === "toolResult") {
-          if (pendingTools.has(message.toolCallId)) {
+          const id = message.toolCallId;
+          // A history tail can begin at the standalone image result. Its
+          // matching call may arrive later when earlier pages are prepended.
+          const orphanImage = typeof id === "string" && id && toolReadImage(message.toolName, message.content)
+            && findToolCallIndex(currentItems, id) < 0 && (!tailItems || findToolCallIndex(tailItems, id) < 0);
+          if (pendingTools.has(id) || orphanImage) {
             pushSessionMessage(message, undefined, undefined, rawRange);
           } else if (message.nestedCalls) {
             // A cold tail may only include the parent's final call record.
-            const index = findToolCallIndex(currentItems, message.toolCallId);
+            const index = findToolCallIndex(currentItems, id);
             if (index < 0) pushSessionMessage(message, undefined, undefined, rawRange);
             else {
-              const codeModeChildren = recordedNestedTools(message.toolCallId, message.nestedCalls);
+              const codeModeChildren = recordedNestedTools(id, message.nestedCalls);
               if (codeModeChildren) currentItems[index] = { ...currentItems[index], codeModeChildren };
             }
           }

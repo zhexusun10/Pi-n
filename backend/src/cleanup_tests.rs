@@ -283,6 +283,25 @@ fn directory(path: &std::path::Path) {
 const BASH_LOG: &str = "pi-bash-0123456789abcdef.log";
 
 #[test]
+fn read_image_snapshots_survive_workspace_cleanup_until_their_run_is_deleted() {
+    let (_temp, _source, mut runtime) = setup();
+    let id = runtime.state.run_id.clone();
+    let other_id = Uuid::new_v4().to_string();
+    let bucket = crate::attachment_inputs::READ_IMAGE_BUCKET;
+    let images = runtime.root.join(bucket);
+    let owned = images.join(&id);
+    let unrelated = images.join(&other_id);
+    directory(&owned);
+    directory(&unrelated);
+    let workspace = cleanup::manifest(&runtime.root, &runtime.store, &runtime.state, false).unwrap();
+    assert!(!workspace.targets.contains(&Target::data(bucket, &id)));
+    assert!(Target::data(bucket, &other_id).resolve(&runtime.root, &id).is_err());
+    runtime.delete_run(&id).unwrap();
+    assert!(!owned.exists());
+    assert!(unrelated.join("nested/dependencies/file").is_file());
+}
+
+#[test]
 fn deletion_removes_sessions_mergers_planning_and_planner_sessions_only_for_its_owner() {
     let (temp, source, mut runtime) = setup();
     let id = runtime.state.run_id.clone();
