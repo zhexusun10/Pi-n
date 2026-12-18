@@ -802,6 +802,37 @@ test('Fast bolt toggles independently to the left of OpenAI/Codex models without
   } finally { await page.close(); }
 });
 
+test('idle /timeout uses the shared Direct and Planner Run or a specific Compile session', async () => {
+  const page = await browser.newPage();
+  try {
+    const executions = [];
+    await page.route('**/api/*', async route => {
+      const body = route.request().postDataJSON();
+      let result = {};
+      if (route.request().url().endsWith('/provider_auth')) result = { providers: [], models: [] };
+      if (route.request().url().endsWith('/extension_command')) {
+        if (body.operation === 'catalog') result = { instance: 'host', commands: [{ name: 'timeout', source: 'extension' }] };
+        if (body.operation === 'execute') executions.push([body.timeoutRunId, body.nodeScope, body.timeoutNodeSessionId]);
+        if (body.operation === 'poll') result = { status: 'complete', events: [] };
+      }
+      await route.fulfill({ json: { result } });
+    });
+    const base = `http://127.0.0.1:${server.httpServer.address().port}/__commands?run=1`;
+    const composer = page.locator('textarea').first();
+    for (const suffix of ['&conversationModel', '&conversationModel&node=task', '&node=a&nodeSessionId=session-a', '&node=b']) {
+      await page.goto(base + suffix);
+      if (suffix.includes('node=task')) await page.getByRole('button', { name: 'Switch mode' }).click();
+      await composer.fill('/timeout 90s');
+      await composer.press('Escape');
+      await composer.press('Enter');
+      if (suffix === '&node=b') await expect(page.locator('.prompt-command-popover[role="alert"]')).toBeVisible();
+      else await expect(composer).toHaveValue('');
+      assert.deepEqual(JSON.parse(await page.locator('output').textContent()).calls, []);
+    }
+    assert.deepEqual(executions, [['run-a', false, undefined], ['run-a', false, undefined], ['run-a', true, 'session-a']]);
+  } finally { await page.close(); }
+});
+
 test('Fast in an idle Compile composer targets its Run and never sends a model prompt', async () => {
   const page = await browser.newPage();
   try {
@@ -1245,7 +1276,7 @@ test("slash command confirmation notices auto-dismiss and reset on repeat, while
 });
 
 test("unrecognized slash prompts work with attachments and catalog failures while real commands still validate", { timeout: 30_000 }, async () => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: "zh-CN" });
   try {
     const errors = [];
     let catalogFails = false;
@@ -1284,6 +1315,11 @@ test("unrecognized slash prompts work with attachments and catalog failures whil
     assert.equal((await output()).calls[0].prompt, "@/tmp/attachment-inputs/11111111-1111-1111-1111-111111111111/note.txt /dashboard 页面报错，看附件");
     assert.equal(await page.locator('[role="alert"]').count(), 0);
 
+    // A disabled timeout extension must never turn the command into a model prompt.
+    await submit("/timeout 90s");
+    await expect(page.locator('.prompt-command-popover[role="alert"]')).toContainText("扩展指令加载失败");
+    assert.equal((await output()).calls.length, 1);
+
     // Even when extension catalog loading fails, unknown slash text and paths pass through as prompts,
     // while known history commands still fail explicitly.
     catalogFails = true;
@@ -1295,9 +1331,11 @@ test("unrecognized slash prompts work with attachments and catalog failures whil
     await page.waitForFunction(() => JSON.parse(document.querySelector("output").textContent).calls.length === 3);
     assert.deepEqual((await output()).calls[2], { prompt: "/Users/jerry/Desktop/pi-n/src/App.tsx" });
 
-    await submit("/compact");
-    await expect(page.locator('.prompt-command-popover[role="alert"]')).toContainText("扩展指令加载失败");
-    assert.equal((await output()).calls.length, 3);
+    for (const command of ["/compact", "/timeout off"]) {
+      await submit(command);
+      await expect(page.locator('.prompt-command-popover[role="alert"]')).toContainText("扩展指令加载失败");
+      assert.equal((await output()).calls.length, 3);
+    }
 
     assert.deepEqual(errors, []);
   } finally {

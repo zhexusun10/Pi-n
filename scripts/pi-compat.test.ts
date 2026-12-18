@@ -717,26 +717,23 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
     assert.ok(policyExt.tools.has('bash'), 'pi-n-workspace-policy remains the sole bash owner');
     assert.equal(timeoutExt.tools.has('bash'), false, 'pi-simple-timeout delegates bash registration through the bridge');
     assert.ok(timeoutExt.commands.has('timeout'), '/timeout command stays registered');
-    assert.match(
-      (policyExt.tools.get('bash')!.definition.parameters as any).properties.timeout.description,
-      /default 120s/,
-    );
+    const plannerTimeout = () => (policyExt.tools.get('bash')!.definition.parameters as any).properties.timeout.description;
+    const timeoutDescription = plannerTimeout();
+    assert.match(timeoutDescription, /session/i);
+    assert.doesNotMatch(timeoutDescription, /\d\s*(?:s|seconds?)\b|no default timeout/i);
     assert.ok(timeoutExt.commands.has('bg'));
     assert.ok((policyExt.tools.get('bash')!.definition.parameters as any).properties.background);
     assert.match(JSON.stringify(policyExt.tools.get('bash')!.definition.outputSchema), /"job_id"/);
     assert.doesNotMatch(policyExt.tools.get('bash')!.definition.description, /return immediately/);
 
-    // Live /timeout update refreshes pi-n-workspace-policy's bash schema and applies default timeout + prefix.
+    // The timer changes without changing the model's Bash declaration.
     const timeoutCmd = timeoutExt.commands.get('timeout')!;
     const notices: string[] = [];
     const ctx = { cwd: dir, sessionManager: SessionManager.inMemory(dir), hasUI: false,
       ui: { notify: (msg: string) => notices.push(msg) } } as any;
     await timeoutCmd.handler('0.2s', ctx);
     assert.match(notices[0] ?? '', /0\.2s/);
-    assert.match(
-      (policyExt.tools.get('bash')!.definition.parameters as any).properties.timeout.description,
-      /default 0\.2s/,
-    );
+    assert.equal(plannerTimeout(), timeoutDescription);
     await assert.rejects(
       policyExt.tools.get('bash')!.definition.execute(
         'bash-timeout-test',
@@ -792,7 +789,8 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
     const running = await launch('exec sleep 10');
     try {
       await timeoutCmd.handler('reset', ctx);
-      assert.match((policyExt.tools.get('bash')!.definition.parameters as any).properties.timeout.description, /default 120s/);
+      assert.equal(plannerTimeout(), timeoutDescription);
+      assert.equal(JSON.parse(readFileSync(join(dir, 'pi-timeout.json'), 'utf8')).defaultTimeoutSeconds, 120);
       await bg.handler('', ctx);
       assert.ok(notices.at(-1)?.includes(running.job_id), 'reset must keep the session job registry');
     } finally {
@@ -804,12 +802,9 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
     assert.match(notices.at(-1)!, /No running background bash job/);
     assert.equal(deliveries, 1, 'intentional stop does not wake the agent');
 
-    // Disabling via /timeout off updates the schema back to no default timeout.
     await timeoutCmd.handler('off', ctx);
-    assert.match(
-      (policyExt.tools.get('bash')!.definition.parameters as any).properties.timeout.description,
-      /no default timeout/,
-    );
+    assert.equal(plannerTimeout(), timeoutDescription);
+    assert.equal(JSON.parse(readFileSync(join(dir, 'pi-timeout.json'), 'utf8')).defaultTimeoutSeconds, null);
 
     // /timeout off disables the timer, not the plugin's foreground output limit.
     let output = 'é'.repeat(10 * 1024);
@@ -887,8 +882,7 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
     const serialTimeout = serialLoaded.extensions.find(ext => ext.path.includes(simpleTimeoutName))!;
     const serialBash = serialTimeout.tools.get('bash')!;
     assert.ok((serialBash.definition.parameters as any).properties.background);
-    assert.match((serialBash.definition.parameters as any).properties.timeout.description, /no default timeout/,
-      'restarting Pi^n preserves /timeout off');
+    assert.equal((serialBash.definition.parameters as any).properties.timeout.description, timeoutDescription);
     await serialTimeout.commands.get('bg')!.handler('off', ctx);
     assert.equal(JSON.parse(readFileSync(join(dir, 'pi-timeout.json'), 'utf8')).backgroundEnabled, false);
     assert.equal(serialTimeout.tools.get('bash'), serialBash, '/bg off only affects new sessions');
@@ -916,43 +910,135 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
   }
 });
 
-test('a reused Direct session reads a standalone timeout change before its next request and keeps its background choice', { timeout: 10_000 }, async t => {
+test('Direct /timeout affects the current and new sessions without changing the Bash declaration', { timeout: 15_000 }, async t => {
   const { createHarness, getMessageText, getToolResult } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
   const { fauxAssistantMessage, fauxToolCall, getCurrentTools } = await import('../pi/packages/ai/src/index.ts');
-  const previous = process.env.PI_TIMEOUT_SETTINGS;
+  const keys = ['PI_TIMEOUT_SETTINGS', 'PI_CODING_AGENT_DIR', 'PI_N_ACTIVE_RUN_ID', 'PI_N_MODE', 'PI_N_AGENT_KIND'];
+  const previous = new Map(keys.map(key => [key, process.env[key]]));
   const dir = mkdtempSync(join(tmpdir(), 'pi-n-resident-timeout-'));
   const file = join(dir, 'timeout.json');
   process.env.PI_TIMEOUT_SETTINGS = file;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  process.env.PI_N_MODE = 'node';
+  process.env.PI_N_AGENT_KIND = 'serial';
   t.after(() => {
-    if (previous === undefined) delete process.env.PI_TIMEOUT_SETTINGS; else process.env.PI_TIMEOUT_SETTINGS = previous;
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
     rmSync(dir, { recursive: true, force: true });
   });
-  const harness = await createHarness({ extensionFactories: [
-    { path: bundledSimpleTimeout, factory: await loadBundledSimpleTimeout(createBashTimeoutBridge('direct')) },
-  ] });
-  t.after(() => harness.cleanup());
-  const { session } = harness;
-  await session.bindExtensions({ mode: 'rpc' });
-  harness.setResponses([fauxAssistantMessage('ready'),
-    fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 1' })], { stopReason: 'toolUse' }),
-    fauxAssistantMessage('done'), fauxAssistantMessage('reset')]);
-  const parameters = () => {
-    const bash = getCurrentTools(session.messages).find(tool => tool.name === 'bash')!;
-    return (bash.parameters as { properties: { timeout: { description: string }; background?: object } }).properties;
+  const open = async (provider: string, runId = crypto.randomUUID()) => {
+    process.env.PI_N_ACTIVE_RUN_ID = runId;
+    const harness = await createHarness({ provider, sessionManager: SessionManager.inMemory(dir, { id: runId }), extensionFactories: [
+      { path: bundledSimpleTimeout, factory: await loadBundledSimpleTimeout(createBashTimeoutBridge('direct')) },
+    ] });
+    t.after(() => harness.cleanup());
+    const { session } = harness;
+    await session.bindExtensions({ mode: 'rpc' });
+    const prompt = (text: string) => {
+      process.env.PI_N_ACTIVE_RUN_ID = runId;
+      return session.prompt(text, { source: 'rpc' });
+    };
+    harness.setResponses([fauxAssistantMessage('ready')]);
+    await prompt('start');
+    const declaration = () => structuredClone(getCurrentTools(session.messages).find(tool => tool.name === 'bash')!);
+    const original = declaration();
+    const run = async (timeout?: number) => {
+      const command = 'sleep 0.5 && printf finished';
+      harness.setResponses([
+        fauxAssistantMessage([fauxToolCall('bash', timeout === undefined ? { command } : { command, timeout })], { stopReason: 'toolUse' }),
+        fauxAssistantMessage('done'),
+      ]);
+      await prompt('run');
+      assert.deepEqual(declaration(), original, 'the model must see the same Bash declaration after /timeout');
+      return getMessageText(getToolResult(harness, 'bash'));
+    };
+    return { runId, prompt, original, run };
   };
-  await session.prompt('first');
-  assert.match(parameters().timeout.description, /default 120s/);
-  const saved = JSON.stringify({ version: 1, defaultTimeoutSeconds: 0.1, backgroundEnabled: false });
+
+  const current = await open('timeout-current');
+  const other = await open('timeout-existing');
+  const { timeout, background } = (current.original.parameters as {
+    properties: { timeout: { description: string }; background?: object };
+  }).properties;
+  assert.ok(background);
+  assert.match(timeout.description, /session/i);
+  assert.doesNotMatch(timeout.description, /\d\s*(?:s|seconds?)\b|no default timeout/i);
+
+  await current.prompt('/timeout 0.1s');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).defaultTimeoutSeconds, 0.1);
+  const next = await open('timeout-new');
+  assert.deepEqual(next.original, current.original);
+  const timedOut = /Default timeout: Command timed out after 0\.1/;
+  assert.match(await current.run(), timedOut);
+  assert.match(await current.run(5), /finished/, 'an explicit timeout overrides the session setting');
+  assert.match(await other.run(), /finished/);
+  assert.match(await next.run(), timedOut);
+
+  await current.prompt('/timeout off');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).defaultTimeoutSeconds, null);
+  assert.match(await current.run(), /finished/);
+  assert.match(await next.run(), timedOut);
+
+  // A settings change made by another process only seeds new sessions.
+  const saved = JSON.stringify({ version: 1, defaultTimeoutSeconds: 0.2, backgroundEnabled: false });
   writeFileSync(file, saved);
-  await session.prompt('second');
-  assert.match(parameters().timeout.description, /default 0\.1s/);
-  assert.ok(parameters().background);
-  assert.match(getMessageText(getToolResult(harness, 'bash')), /Default timeout: Command timed out after 0\.1/);
-  assert.equal(readFileSync(file, 'utf8'), saved, 'refresh must not write settings back');
-  writeFileSync(file, JSON.stringify({ version: 1, defaultTimeoutSeconds: null, backgroundEnabled: false }));
-  await session.prompt('third');
-  assert.match(parameters().timeout.description, /no default timeout/);
-  assert.ok(parameters().background);
+  assert.match(await current.run(), /finished/);
+  assert.match(await next.run(), timedOut);
+  const fresh = await open('timeout-external');
+  assert.match(await fresh.run(), /Default timeout: Command timed out after 0\.2/);
+
+  // A new process for this Run restores "off", even though the global
+  // setting has changed. An idle command then targets just that Run.
+  const resumed = await open('timeout-resumed', current.runId);
+  assert.match(await resumed.run(), /finished/);
+  writeFileSync(join(dir, 'timeout-sessions', current.runId + '.json'), JSON.stringify({ defaultTimeoutSeconds: 0.1 }));
+  assert.match(await resumed.run(), timedOut);
+  assert.match(await other.run(), /finished/);
+  assert.equal(readFileSync(file, 'utf8'), saved);
+});
+
+test('a prewarmed session restores its previous Bash timeout from the saved tool declaration', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-n-legacy-timeout-'));
+  const keys = ['PI_TIMEOUT_SETTINGS', 'PI_N_ACTIVE_RUN_ID', 'PI_N_AGENT_KIND', 'PI_N_MODE'];
+  const previous = new Map(keys.map(key => [key, process.env[key]]));
+  for (const key of keys) delete process.env[key];
+  process.env.PI_TIMEOUT_SETTINGS = join(dir, 'timeout.json');
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const factory = await loadBundledSimpleTimeout(createBashTimeoutBridge('direct'));
+  const starts: Function[] = [];
+  const commands = new Map();
+  await factory({
+    on(name: string, handler: Function) { if (name === 'session_start') starts.push(handler); },
+    registerCommand(name: string, command: unknown) { commands.set(name, command); },
+    registerTool() {}, appendEntry() {},
+  } as any);
+  for (const [run, field, expected] of [
+    ['numeric', 'default 0.25s for foreground commands, no default for background commands', 0.25],
+    ['disabled', 'no default timeout', null],
+  ] as const) {
+    const bash = { name: 'bash', description: 'Output is truncated to 20 KiB.',
+      parameters: { properties: { timeout: { description: `Timeout in seconds (optional, ${field})` } } } };
+    const message = { role: 'system', toolsAdded: [bash] };
+    const sessionManager = {
+      getHeader: () => ({ piNRunId: run, id: 'pi-session' }),
+      getBranch: () => run === 'numeric' ? [{ type: 'message', message }] : [{ type: 'compaction', systemMessage: message }],
+    };
+    for (const start of starts) await start({}, { cwd: dir, sessionManager });
+    const path = join(dir, 'timeout-sessions', run + '.json');
+    assert.equal(JSON.parse(readFileSync(path, 'utf8')).defaultTimeoutSeconds, expected);
+    writeFileSync(path, JSON.stringify({ defaultTimeoutSeconds: 30 }));
+    let title = '';
+    await commands.get('timeout').handler('', { hasUI: true, ui: { select(value: string) { title = value; } } });
+    assert.match(title, /30s/, 'an idle command is visible before the next model turn');
+  }
+  assert.equal(existsSync(process.env.PI_TIMEOUT_SETTINGS), false, 'migration keeps the new-session default untouched');
 });
 
 test('background Bash waits for compaction and the end of settlement before waking the original session', { timeout: 10_000 }, async t => {

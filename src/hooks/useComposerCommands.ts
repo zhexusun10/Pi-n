@@ -44,8 +44,8 @@ async function cancelDialogs(session: CommandSession, requests: ExtensionUIReque
   }).catch(() => {})));
 }
 
-export function useComposerCommands({ text, repository, runId, node, planMode, conversationModel, extensionDraftIds, draftKey, setText }: {
-  text: string; repository?: string; runId?: string; node?: string; planMode?: string; conversationModel?: boolean;
+export function useComposerCommands({ text, repository, runId, node, nodeSessionId, planMode, conversationModel, extensionDraftIds, draftKey, setText }: {
+  text: string; repository?: string; runId?: string; node?: string; nodeSessionId?: string; planMode?: string; conversationModel?: boolean;
   extensionDraftIds: Map<string, string>; draftKey: string;
   setText: (text: string) => void;
 }) {
@@ -53,7 +53,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
   const role = node || (planMode ?? context?.snapshot.planType) === "serial" ? "nodeAgent" : "planner";
   const modelNode = conversationModel ? undefined : node;
   const commandRepository = repository || context?.config.repository;
-  const scopeKey = JSON.stringify([commandRepository, runId, node, role, conversationModel]);
+  const scopeKey = JSON.stringify([commandRepository, runId, node, nodeSessionId, role, conversationModel]);
   const identity = useRef(scopeKey);
   identity.current = scopeKey;
   const authorHook = context?.supportsAmbientHooks && !modelNode ? context.authorHook : undefined;
@@ -368,6 +368,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     const requiresHistory = command.name === "compact"
       || (!command.args && ["session", "stats", "copy"].includes(command.name));
     const speedCommand = command.name === 'fast' || command.name === 'ultra';
+    const timeoutCommand = command.name === 'timeout';
     const notify = (event: ExtensionUIRequest) => {
       // The bolt already confirms a successful toggle. Keep warnings and errors visible.
       if (options?.fromFastToggle && event.notifyType === 'info') return;
@@ -380,7 +381,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
         ? items.find(item => item.source === 'extension' && item.name === `codex-${command.args}`) : undefined);
     const cachedMatch = commandResult && findCommand(commandResult.catalog.commands);
     const mayUpgradeToActive = Boolean(runId && !runId.startsWith("pending-") && commandResult?.standalone);
-    if (commandResultFresh && !requiresHistory && !speedCommand && !backgroundCommand && !mayUpgradeToActive && (!cachedMatch || cachedMatch.source === "prompt")) {
+    if (commandResultFresh && !requiresHistory && !speedCommand && !backgroundCommand && !timeoutCommand && !mayUpgradeToActive && (!cachedMatch || cachedMatch.source === "prompt")) {
       return "prompt";
     }
     const knownExtensionCommand = Boolean(cachedMatch && cachedMatch.source !== "prompt");
@@ -391,7 +392,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     } catch (error) {
       if (!isCurrent() || catalogIdentity.current !== catalogKey) return 'menu';
       if (error instanceof ExpiredHomeSession) throw error;
-      if (backgroundCommand || requiresHistory || speedCommand || knownExtensionCommand || hadDraft) throw new Error(t('扩展指令加载失败，请重试。'));
+      if (backgroundCommand || timeoutCommand || requiresHistory || speedCommand || knownExtensionCommand || hadDraft) throw new Error(t('扩展指令加载失败，请重试。'));
       return "prompt";
     }
     if (!isCurrent() || (resolved.standalone && catalogIdentity.current !== catalogKey)) return 'menu';
@@ -404,9 +405,15 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     const commandText = registeredItem && registeredItem.name !== command.name ? `/${registeredItem.name}` : text;
     const registered = Boolean(registeredItem && registeredItem.source !== "prompt");
     if (backgroundCommand && !registered) throw new Error(t('当前会话没有可用的 /bg 指令。请检查 pi-simple-timeout 是否已启用。'));
+    if (timeoutCommand && !registered) throw new Error(t('扩展指令加载失败，请重试。'));
     if (!registered && !requiresHistory) return "prompt";
     ensureNoAttachment();
     if (requiresHistory && resolved.standalone) throw new Error(t('此 Pi 指令需要活动会话，请先开始对话。'));
+    // The main Direct composer also has a node, but shares its Run preference
+    // with Planner. Only a Compile node needs a separate saved Pi session ID.
+    if (timeoutCommand && resolved.standalone && (runId?.startsWith("pending-") || (modelNode && (!runId || !nodeSessionId)))) {
+      throw new Error(t('此 Pi 指令需要活动会话，请先开始对话。'));
+    }
     const repository = commandRepository;
     if (active.current) {
       const previous = active.current;
@@ -429,6 +436,8 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
           // The Planner may be idle while the rest of the graph is running.
           ...(speedCommand && runId && !runId.startsWith('pending-') && !modelNode
             ? { fastRunId: runId } : {}),
+          ...(timeoutCommand && runId
+            ? { timeoutRunId: runId, timeoutNodeSessionId: modelNode ? nodeSessionId : undefined } : {}),
           draftId: resolved.draftId, text: commandText });
         while (isCurrent() && active.current === session) {
           const state = await runtimeService.extensionCommand<StandaloneCommandState>({ ...fields, operation: 'poll' });

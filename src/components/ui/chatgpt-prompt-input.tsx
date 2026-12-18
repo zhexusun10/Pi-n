@@ -282,7 +282,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     useLayoutEffect(() => {
       if (!draftText.startsWith("/")) setTypedSlashKey(null);
     }, [draftText]);
-    const commands = useComposerCommands({ text: commandText, repository, runId, node, planMode,
+    const commands = useComposerCommands({ text: commandText, repository, runId, node, nodeSessionId, planMode,
       conversationModel, extensionDraftIds: drafts.extensionDraftIds, draftKey: extensionKey, setText: setCommandText,
     });
 

@@ -402,13 +402,14 @@ test('pi-trim transforms actual provider requests for every role without removin
 test('background Bash keeps /bg in the original RPC session and wakes idle Pi exactly once', { timeout: 45000 }, async () => {
   const directory = mkdtempSync(join(tmpdir(), 'pi-n-background-bash-'));
   const agent = join(directory, 'agent');
+  const timeoutFile = join(agent, 'pi-timeout.json');
   mkdirSync(agent);
   const requests = [];
   let delayedCommand;
   const server = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    requests.push(JSON.parse(Buffer.concat(chunks).toString()).messages);
+    requests.push(JSON.parse(Buffer.concat(chunks).toString()));
     const first = requests.length === 1;
     const delta = first ? { role: 'assistant', tool_calls: [
       'printf inline-done', `until test -f finish; do sleep 0.05; done; ${delayedCommand}`, 'exec sleep 30',
@@ -433,6 +434,7 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
       const child = spawn(process.execPath, [join(root, 'engine/entrypoint.mjs'), '--mode', 'rpc', '--no-session',
         '--no-context-files', '--no-skills', '--no-prompt-templates', '--model', 'background-audit/local'], {
         cwd: directory, timeout: 19000, env: { ...process.env, PI_CODING_AGENT_DIR: agent, TMPDIR: directory, TEMP: directory, TMP: directory,
+          PI_TIMEOUT_SETTINGS: timeoutFile,
           PI_N_GLOBAL_PI_AGENT_DIR: directory, PI_N_ISOLATED_PI_MODELS: '1', PI_N_MODE: role,
           PI_N_EXECUTION_KIND: 'source', PI_OFFLINE: '1', ...(role === 'node' ? { PI_N_AGENT_KIND: 'serial' } : {}) },
       });
@@ -448,9 +450,10 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
           child.stdin.write(`${JSON.stringify({ type: 'extension_ui_response', id: event.id, confirmed: true })}\n`);
         }
         if (event.type === 'agent_settled') {
-          if (++settled === 1) prompt('list', '/bg');
+          if (++settled === 1) prompt('timeout', role === 'node' ? '/timeout off' : '/timeout reset');
           else settleRpc(child, role);
         }
+        if (event.type === 'response' && event.id === 'timeout') prompt('list', '/bg');
         if (event.type === 'extension_ui_request' && event.method === 'notify') {
           const stop = /^([a-f0-9]+): "exec sleep 30"/m.exec(event.message);
           if (stop) prompt('stop', `/bg stop ${stop[1]}`);
@@ -485,9 +488,15 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
         'only the actual delivery promise releases the wake');
       assert.equal(settled, 2);
       assert.equal(requests.length, 3);
-      assert.ok(requests[1].some(message => message.role === 'tool' && JSON.stringify(message.content).includes('inline-done')),
+      assert.ok(events.some(event => event.type === 'response' && event.id === 'timeout' && event.success));
+      assert.equal(JSON.parse(readFileSync(timeoutFile, 'utf8')).defaultTimeoutSeconds, role === 'node' ? null : 120);
+      const bash = requests.map(request => request.tools.find(tool => tool.function.name === 'bash').function);
+      assert.match(bash[0].parameters.properties.timeout.description, /session/i);
+      assert.doesNotMatch(bash[0].parameters.properties.timeout.description, /\d+s|no default timeout/i);
+      assert.equal(JSON.stringify(bash[2]), JSON.stringify(bash[0]), 'changing /timeout must preserve the serialized Bash declaration on wake');
+      assert.ok(requests[1].messages.some(message => message.role === 'tool' && JSON.stringify(message.content).includes('inline-done')),
         'short commands return inline without acquiring a background lease');
-      assert.match(JSON.stringify(requests[2]), /<background-result/);
+      assert.match(JSON.stringify(requests[2].messages), /<background-result/);
       assert.ok(events.some(event => event.method === 'notify' && /Stopped background bash job/.test(event.message)));
       assert.equal(events.filter(event => event.type === 'message_end' && event.message.role === 'user').length, 1);
     }

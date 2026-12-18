@@ -106,6 +106,38 @@ test('standalone command discovery loads user extensions, bundled commands and M
   for (const directory of [paths.own, paths.a]) assert.equal(existsSync(join(directory, 'sessions')), false);
 }));
 
+test('standalone /timeout binds an idle Run or an existing Compile node session', { timeout: 30_000 }, () => fixture(async (host, paths) => {
+  const timeoutRunId = randomUUID();
+  const timeoutNodeSessionId = randomUUID();
+  const main = { repository: paths.a, instance: host.instance, commandId: randomUUID(), operation: 'execute',
+    text: '/timeout 45s', timeoutRunId };
+  const node = { ...main, commandId: randomUUID(), nodeScope: true, timeoutNodeSessionId, text: '/timeout 90s' };
+  for (const invalid of [
+    { ...main, timeoutRunId: '../outside' }, { ...main, text: '/timeout-other' },
+    { ...main, timeoutNodeSessionId }, { ...node, timeoutNodeSessionId: '../outside' },
+    { ...node, timeoutRunId: undefined }, { ...node, timeoutNodeSessionId: undefined },
+    { ...main, nodeScope: 'true' }, { ...node, text: '/bg' },
+  ]) await assert.rejects(host.dispatch(invalid), /Invalid timeout session/);
+
+  const seconds = (...path: string[]) => JSON.parse(readFileSync(join(paths.own, ...path), 'utf8')).defaultTimeoutSeconds;
+  for (const request of [main, node]) {
+    await host.dispatch(request);
+    const { commandId, instance, repository } = request;
+    await poll(host, { commandId, instance, repository }, state => state.status === 'complete');
+    assert.equal(seconds('timeout-sessions', timeoutRunId + '.json'), 45);
+    assert.equal(seconds('pi-timeout.json'), request === main ? 45 : 90);
+  }
+  assert.equal(seconds('timeout-sessions', timeoutRunId, timeoutNodeSessionId + '.json'), 90);
+  // The latest global timeout is 90s. A fresh worker must still show 45s for this Run.
+  const menu = { ...main, commandId: randomUUID(), text: '/timeout' };
+  await host.dispatch(menu);
+  const select = dialog(await poll(host, menu, state => !!dialog(state, 'select')), 'select');
+  assert.match(select.title, /45s/);
+  await respond(host, menu, select, { cancelled: true });
+  await poll(host, menu, state => state.status === 'complete');
+  assert.equal(existsSync(join(paths.own, 'sessions')), false);
+}));
+
 test('standalone Fast can update the selected Run while its Planner is idle', { timeout: 30_000 }, () => fixture(async (host, paths) => {
   writeFileSync(join(paths.own, 'extensions.json'), JSON.stringify({ overrides: { 'pi-n:fast': true }, fastScope: 'session' }));
   const fastRunId = randomUUID();

@@ -538,18 +538,29 @@ test('Direct preloads only bundled code and binds current preferences and timeou
     assert.ok(enabled.extensionFactories.includes(prepared.timeout));
     const timeoutFile = join(f.own, 'late-timeout.json');
     process.env.PI_TIMEOUT_SETTINGS = timeoutFile;
-    const tools = new Map();
-    const pi = { registerTool(tool: any) { tools.set(tool.name, tool); }, registerCommand() {}, on() {} };
     const load = async (seconds: number) => {
       writeFileSync(timeoutFile, JSON.stringify({ version: 1, defaultTimeoutSeconds: seconds }));
+      const tools = new Map(), commands = new Map();
+      const pi = {
+        registerTool(tool: any) { tools.set(tool.name, tool); },
+        registerCommand(name: string, command: any) { commands.set(name, command); },
+        on() {},
+      };
       for (const item of [prepared.search, prepared.timeout]) {
         assert.ok(item && typeof item === 'object');
         await item.factory(pi as any);
       }
-      assert.match(tools.get('bash').parameters.properties.timeout.description, new RegExp(`default ${seconds}s`));
-      return tools.get('web_search').renderCall;
+      let title = '';
+      await commands.get('timeout').handler('', {
+        hasUI: true, ui: { select(value: string) { title = value; } },
+      });
+      assert.match(title, new RegExp(`\\b${seconds}s\\b`));
+      return { render: tools.get('web_search').renderCall, schema: tools.get('bash').parameters };
     };
-    assert.notEqual(await load(31), await load(42), 'a reload must import a fresh search module');
+    const first = await load(31), next = await load(42);
+    assert.notEqual(first.render, next.render, 'a reload must import a fresh search module');
+    assert.match(first.schema.properties.timeout.description, /session/i);
+    assert.deepEqual(next.schema, first.schema, 'the timeout value must stay out of the tool schema');
   } finally {
     for (const [key, value] of previous) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -590,12 +601,15 @@ test('Compile spares keep separate timeout bridges and never reuse Direct or ano
 
 test('pi-simple-timeout keeps Node and Merger foreground-only across replay, settings changes and prewarm', async () => {
   const f = fixture();
-  const env = ['PI_N_MODE', 'PI_N_AGENT_KIND', 'PI_N_EXECUTION_KIND', 'PI_N_ORIGINAL_ROOT', 'PI_TIMEOUT_SETTINGS'];
+  const env = ['PI_N_MODE', 'PI_N_AGENT_KIND', 'PI_N_EXECUTION_KIND', 'PI_N_ORIGINAL_ROOT',
+    'PI_TIMEOUT_SETTINGS', 'PI_CODING_AGENT_DIR', 'PI_N_ACTIVE_RUN_ID'];
   const previous = new Map(env.map(key => [key, process.env[key]]));
   const file = join(f.own, 'timeout.json');
   try {
     process.env.PI_TIMEOUT_SETTINGS = file;
+    process.env.PI_CODING_AGENT_DIR = f.own;
     process.env.PI_N_ORIGINAL_ROOT = f.workspace;
+    process.env.PI_N_ACTIVE_RUN_ID = 'worker-timeout';
     for (const [role, kind, warm] of [['node', 'source', false], ['node', 'graph', true], ['merger', 'graph', false]] as const) {
       process.env.PI_N_MODE = role;
       process.env.PI_N_EXECUTION_KIND = kind;
@@ -623,23 +637,43 @@ test('pi-simple-timeout keeps Node and Merger foreground-only across replay, set
         assert.ok(!commands.has('bg'));
       };
       check();
-      const ctx = { cwd: f.workspace, sessionManager: { getBranch: () => entries }, hasUI: true,
-        ui: { notify() {}, select(_title: string, choices: string[]) {
+      const ctx = {
+        cwd: f.workspace, hasUI: true,
+        sessionManager: { getBranch: () => entries, getSessionId: () => `${role}-${kind}` },
+        ui: { notify() {}, select(title: string, choices: string[]) {
+          assert.match(title, /\b42s\b/);
           assert.ok(choices.every(choice => !/background/i.test(choice)));
           return choices.find(choice => choice.startsWith('30s'));
         } } };
       for (const start of starts) await start({}, ctx);
       assert.equal(entries.at(-1).data, false);
       entries.at(-1).data = true; // A previous release recorded background support.
+      // A sibling with the same Run ID changes the default. This session
+      // must still reopen with 42s and keep its own setting when edited.
+      const sibling = { ...ctx, sessionManager: { ...ctx.sessionManager, getSessionId: () => `${role}-${kind}-other` } };
+      for (const start of starts) await start({}, sibling);
+      await commands.get('timeout').handler('60s', sibling);
       for (const start of starts) await start({}, ctx);
+      assert.equal(JSON.parse(readFileSync(file, 'utf8')).defaultTimeoutSeconds, 60);
       check();
-      assert.match(tools.get('bash').parameters.properties.timeout.description, /default 42s/);
+      const parameters = () => structuredClone(tools.get('bash').parameters);
+      const schema = parameters();
+      assert.match(schema.properties.timeout.description, /session/i);
+      assert.doesNotMatch(schema.properties.timeout.description, /\d+s|no default timeout/i);
       await commands.get('timeout').handler('', ctx);
-      assert.match(tools.get('bash').parameters.properties.timeout.description, /default 30s/);
+      assert.equal(JSON.parse(readFileSync(file, 'utf8')).defaultTimeoutSeconds, 30);
+      assert.deepEqual(parameters(), schema);
       await commands.get('timeout').handler('off', ctx);
       check();
-      assert.equal(JSON.parse(readFileSync(file, 'utf8')).backgroundEnabled, true);
+      assert.deepEqual(parameters(), schema);
+      const saved = JSON.parse(readFileSync(file, 'utf8'));
+      assert.equal(saved.defaultTimeoutSeconds, null);
+      assert.equal(saved.backgroundEnabled, true);
       await assert.rejects(tools.get('bash').execute('bg', { command: 'exit 0', background: true }, undefined, undefined, ctx), /disabled/);
+      for (const start of starts) await start({}, sibling);
+      let title = '';
+      await commands.get('timeout').handler('', { ...sibling, ui: { select(value: string) { title = value; } } });
+      assert.match(title, /\b60s\b/, '/timeout off in another node must not change this session');
     }
   } finally {
     for (const [key, value] of previous) {

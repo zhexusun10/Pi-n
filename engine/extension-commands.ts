@@ -10,6 +10,9 @@ import { globalAgentDir } from './global-extensions.ts';
 import { samePath } from './path-identity.mjs';
 
 type Event = Record<string, any>;
+type CommandScope = { nodeScope: boolean; fastRunId?: string; timeoutRunId?: string; timeoutNodeSessionId?: string };
+const validSessionId = (id: unknown): id is string =>
+  typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 type Job = {
   repository: string;
   status: 'pending' | 'complete' | 'cancelled' | 'failed';
@@ -30,11 +33,12 @@ class Worker {
   private closing = false;
   private pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void }>();
   private closed = false;
-  constructor(repository: string, model: string, event: (value: Event) => void, nodeScope: boolean, fastRunId = '') {
+  constructor(repository: string, model: string, event: (value: Event) => void, scope: CommandScope) {
     this.child = spawn(process.execPath, ['--import', resolver, resolve(root, 'engine/extension-command-worker.ts'), model], {
       cwd: repository || (process.env.PI_CODING_AGENT_DIR ? resolveAgentDir() : globalAgentDir()), windowsHide: true,
       env: { ...process.env, PI_N_MODE: 'node', PI_N_EXECUTION_KIND: 'source', PI_N_COMMAND_PROJECT: repository ? '1' : '0',
-        PI_N_AGENT_KIND: nodeScope ? 'node' : '', PI_N_COMMAND_RUN_ID: fastRunId },
+        PI_N_AGENT_KIND: scope.nodeScope ? 'node' : '', PI_N_COMMAND_RUN_ID: scope.fastRunId ?? '',
+        PI_N_TIMEOUT_RUN_ID: scope.timeoutRunId, PI_N_TIMEOUT_NODE_SESSION_ID: scope.timeoutNodeSessionId },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let resolveDone!: () => void;
@@ -126,7 +130,7 @@ export class ExtensionCommands {
     job.dialogs.clear();
     job.worker?.close();
   }
-  private async execute(text: string, model: string, job: Job, nodeScope: boolean, fastRunId?: string) {
+  private async execute(text: string, model: string, job: Job, scope: CommandScope) {
     try {
       const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
       if (!match) throw new Error('Unknown extension command');
@@ -137,7 +141,7 @@ export class ExtensionCommands {
         }
         job.events.push(event);
         if (job.events.length > 256) this.cancel(job);
-      }, nodeScope, fastRunId);
+      }, scope);
       job.worker = worker;
       const catalog = await worker.request({ type: 'get_commands' });
       if (job.status !== 'pending') return;
@@ -170,7 +174,7 @@ export class ExtensionCommands {
     if (model && !/^[^/\0\r\n]+\/[^\0\r\n]+$/.test(model)) throw new Error('Expected provider/model');
     if (request.operation === 'catalog') {
       if (this.catalogs.size >= 4) throw new Error('Too many extension catalog requests');
-      const worker = new Worker(repository, model, () => {}, request.nodeScope === true);
+      const worker = new Worker(repository, model, () => {}, { nodeScope: request.nodeScope === true });
       this.catalogs.add(worker);
       const timeout = setTimeout(() => worker.close(), 25_000);
       timeout.unref();
@@ -187,14 +191,21 @@ export class ExtensionCommands {
       if (this.jobs.has(id)) throw new Error('Extension command already started');
       if ([...this.jobs.values()].filter(job => job.status === 'pending').length >= 4) throw new Error('Too many pending extension commands');
       if (typeof request.text !== 'string' || request.text.length > 8192) throw new Error('Invalid extension command');
-      const fastRunId = request.fastRunId;
-      if (fastRunId !== undefined && (typeof fastRunId !== 'string' ||
-          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(fastRunId) ||
+      const { fastRunId, timeoutRunId, timeoutNodeSessionId } = request;
+      const nodeScope = request.nodeScope === true;
+      if (fastRunId !== undefined && (!validSessionId(fastRunId) ||
           !/^\/(fast|ultra)(?:\s|$)/.test(request.text.trim()))) throw new Error('Invalid Fast session');
+      if (timeoutRunId !== undefined || timeoutNodeSessionId !== undefined) {
+        if (!/^\/timeout(?:[ \t]|$)/.test(request.text.trim()) || !validSessionId(timeoutRunId) ||
+            (request.nodeScope !== undefined && typeof request.nodeScope !== 'boolean') ||
+            (nodeScope ? !validSessionId(timeoutNodeSessionId) : timeoutNodeSessionId !== undefined)) {
+          throw new Error('Invalid timeout session');
+        }
+      }
       const job: Job = { repository, status: 'pending', events: [], dialogs: new Map() };
       this.jobs.set(id, job);
       this.touch(id, job);
-      void this.execute(request.text, model, job, request.nodeScope === true, fastRunId);
+      void this.execute(request.text, model, job, { nodeScope, fastRunId, timeoutRunId, timeoutNodeSessionId });
       return { status: job.status };
     }
     const job = this.jobs.get(id);

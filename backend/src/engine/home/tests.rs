@@ -105,6 +105,7 @@ fn same_live_session_reaches_direct_and_planner_first_requests() {
         let mut command = crate::native::command(role, &repository, &repository).unwrap();
         command
             .env("PI_CODING_AGENT_DIR", &agent)
+            .env("PI_TIMEOUT_SETTINGS", agent.join("pi-timeout.json"))
             .env("PI_N_GLOBAL_PI_AGENT_DIR", &global)
             .env("PI_SESSION_ID", "outer-session")
             .env("PI_MODEL", "outer-model")
@@ -222,6 +223,7 @@ fn same_live_session_reaches_direct_and_planner_first_requests() {
         }
         assert_eq!(fast_mode(Some(&id), None).as_deref(), Some("fast"));
         assert!(!agent.join("fast-sessions").exists());
+        assert!(!agent.join("timeout-sessions").exists());
         assert!(!session_dir.exists() && !agent.join("sessions").exists());
         assert!(server.try_recv().unwrap().is_none());
         let mut foreign = catalog.clone();
@@ -308,21 +310,24 @@ fn same_live_session_reaches_direct_and_planner_first_requests() {
         assert_eq!(body["probe"], format!("{pid}:{session}:1:2:second"));
         assert_eq!(body["model"], "second");
         assert_eq!(body["service_tier"], "priority");
+        let timer = agent
+            .join("timeout-sessions")
+            .join(format!("{session}.json"));
+        let saved_timeout: Value = serde_json::from_slice(&fs::read(timer).unwrap()).unwrap();
+        assert_eq!(saved_timeout["defaultTimeoutSeconds"], 120);
+        let bash = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["function"]["name"] == "bash")
+            .unwrap();
+        let timeout = bash["function"]["parameters"]["properties"]["timeout"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(timeout.contains("session"), "{bash}");
+        assert!(!timeout.contains("120s"), "{bash}");
         if planner {
             assert!(!body["messages"].to_string().contains("not a turn"));
-            let bash = body["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|tool| tool["function"]["name"] == "bash")
-                .unwrap();
-            assert!(
-                bash["function"]["parameters"]["properties"]["timeout"]["description"]
-                    .as_str()
-                    .unwrap()
-                    .contains("default 120s"),
-                "{bash}"
-            );
             assert!(body["messages"].to_string().contains("HOME PLANNER POLICY"));
             assert!(body["tools"]
                 .as_array()

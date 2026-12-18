@@ -41,6 +41,7 @@ import { fileURLToPath } from 'node:url';
 import { withPiNSearchPreferences, withInheritedSearchCredentials } from './search-credentials.mjs';
 import { resolveAgentDir } from './agent-dir.mjs';
 import { bundledGoalRail, goalTask } from './goal.ts';
+import { createSessionTimeout } from './bash-timeout-session.ts';
 
 function extensionLoaderModules() {
   return Promise.all([
@@ -225,9 +226,12 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
     loader.import<typeof import('../node_modules/pi-simple-timeout/lib/config.ts')>(configPath),
     loader.import<typeof import('../node_modules/pi-simple-timeout/lib/timeout-command.ts')>(commandPath),
   ]);
+  const { Type } = VIRTUAL_MODULES.typebox as typeof import('typebox');
+  const timeouts = new WeakMap<object, ReturnType<typeof createSessionTimeout>>();
   // Keep the original RPC owner while jobs can still produce a turn. Pi owns
   // model delivery. The host gets a separate terminal record for the display log.
   class SessionJobs extends BackgroundJobs {
+    readonly timeout: ReturnType<typeof createSessionTimeout>;
     private session?: AgentSession;
     private rpc = false;
     private readonly pending = new Map<string, { started: number; path: string }>();
@@ -250,6 +254,8 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
           () => this.delivered(session, true),
         );
       } });
+      this.timeout = createSessionTimeout(pi, config);
+      timeouts.set(pi, this.timeout);
       pi.on('session_start', (_event, ctx) => {
         this.rpc = ctx.mode === 'rpc';
         if (this.rpc) this.session = sessionsByManager.get(ctx.sessionManager);
@@ -335,10 +341,19 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
   const bashTimeout = {
     ...originalBashTimeout,
     createDefaultTimeoutBashToolDefinition: (requested: Parameters<TimeoutFactory>[0]) => {
-      // Apply the role ceiling on every registration, including session replay
-      // and /timeout changes. Never write it back to Direct/Planner settings.
-      const options = bridge.allowBackground ? requested : { ...requested, backgroundEnabled: false };
+      const jobs = requested.backgroundJobs as SessionJobs;
+      const options = { ...requested, backgroundEnabled: bridge.allowBackground && requested.backgroundEnabled,
+        getDefaultTimeoutSeconds: jobs.timeout.currentSeconds };
       const tool = originalBashTimeout.createDefaultTimeoutBashToolDefinition(options);
+      // The plugin normally embeds the current seconds in the tool schema.
+      // Preserve TypeBox validation and the optional marker, even for /timeout off.
+      const { properties } = tool.parameters;
+      const description = options.backgroundEnabled
+        ? 'Timeout in seconds (optional). Foreground commands use the session setting. Background commands have no default.'
+        : 'Timeout in seconds (optional, overrides the session setting).';
+      tool.parameters = Type.With(tool.parameters, { properties: {
+        ...properties, timeout: Type.With(properties.timeout, { description }),
+      } });
       if (options.backgroundEnabled) {
         tool.description += ' In Pi^n, unfinished background jobs keep the execution open. Set a timeout for jobs that may not exit on their own.';
       }
@@ -353,30 +368,13 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
       return tool;
     },
   };
-  // Idle commands run in a separate process. Reuse the plugin's synchronous
-  // setter so its menu, Bash declaration and executor all see the same timeout.
-  // Never persist a refresh or change the session's background preference.
-  let refreshing = false;
-  type TimeoutCommandArgs = Parameters<typeof commands.registerTimeoutCommand>;
-  const registerTimeoutCommand = (pi: TimeoutCommandArgs[0] & Pick<ExtensionAPI, 'on'>, controller: TimeoutCommandArgs[1]) => {
-    let saved = controller.getTimeoutSeconds();
-    pi.on('session_start', () => { saved = controller.getTimeoutSeconds(); });
-    pi.on('before_agent_start', () => {
-      const next = config.readTimeoutSettings().defaultTimeoutSeconds;
-      if (next === saved) return; // Also keep a session-only change after a failed save.
-      refreshing = true;
-      try {
-        controller.setTimeoutSeconds(next);
-        saved = next;
-      } finally { refreshing = false; }
-    });
-    commands.registerTimeoutCommand(pi, {
-      ...controller,
-      setTimeoutSeconds(seconds) {
-        const ok = controller.setTimeoutSeconds(seconds);
-        if (ok) saved = seconds;
-        return ok;
-      },
+  // The plugin's setter would re-register Bash and invalidate the prompt
+  // prefix. The menu and the executor instead share one per-session timer.
+  const registerTimeoutCommand: typeof commands.registerTimeoutCommand = (pi, controller) => {
+    const timeout = timeouts.get(pi);
+    if (!timeout) throw new Error('Missing Bash session timer');
+    commands.registerTimeoutCommand(pi, { ...controller,
+      getTimeoutSeconds: timeout.getTimeoutSeconds, setTimeoutSeconds: timeout.setTimeoutSeconds,
     });
   };
   const jiti = createJiti(import.meta.url, {
@@ -386,8 +384,6 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
       '../lib/bash-timeout.ts': bashTimeout,
       '../lib/background.ts': { BackgroundJobs: SessionJobs },
       '../lib/timeout-command.ts': { ...commands, registerTimeoutCommand },
-      '../lib/config.ts': { ...config, writeTimeoutSettings: (...args: Parameters<typeof config.writeTimeoutSettings>) =>
-        refreshing || config.writeTimeoutSettings(...args) },
     },
     tsconfigPaths: true,
   });
