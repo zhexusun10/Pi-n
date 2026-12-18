@@ -333,6 +333,7 @@ export function applyPlannerToolExecutionEnd(
       ...t,
       toolName,
       ...(pEvent.parentToolCallId ? { parentToolCallId: pEvent.parentToolCallId } : {}),
+      ...(toolName === "codemode" && pEvent.result?.details?.backgroundStatus ? { backgroundScript: true } : {}),
       ...(codeModeCalls ? { codeModeCalls } : {}),
       ...settledFileActivity(t, toolName, pEvent, pEvent.result?.details?.piNCreatedFile, isErr),
       result: resText,

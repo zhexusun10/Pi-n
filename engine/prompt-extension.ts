@@ -8,6 +8,7 @@ import { managedLaunch, managedBashOptions, managedBashCommand } from './launch-
 import {
   createBashToolDefinition,
   createLocalBashOperations,
+  scriptToolCallId,
   type BashOperations,
   type BashTimeoutBridge,
   type BashTimeoutPolicy,
@@ -298,7 +299,7 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
             const oldest = toolCallExitCodes.keys().next().value;
             if (oldest !== undefined) toolCallExitCodes.delete(oldest);
           }
-          toolCallExitCodes.set(toolCallId, { exitCode, command: rawCmd, truncated: isTruncated });
+          toolCallExitCodes.set(scriptToolCallId(toolCallId), { exitCode, command: rawCmd, truncated: isTruncated });
 
           if (execError) {
             if (execError instanceof Error && activePaths) execError.message = view(execError.message);
@@ -322,8 +323,9 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
 
     pi.on("tool_result", async event => {
       if (event.toolName !== "bash") return;
-      const recorded = toolCallExitCodes.get(event.toolCallId);
-      if (recorded) toolCallExitCodes.delete(event.toolCallId);
+      const id = scriptToolCallId(event.toolCallId);
+      const recorded = toolCallExitCodes.get(id);
+      if (recorded) toolCallExitCodes.delete(id);
       // Strictly preserve null when unknown; NEVER guess 0 without provenance
       const details: Record<string, unknown> = { ...((event.details || {}) as Record<string, unknown>) };
       details.exitCode = recorded ? recorded.exitCode : null;

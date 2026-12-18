@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, relative, isAbsolute } from 'node:path';
 import { Agent } from '../pi/packages/agent/src/index.ts';
 import { InMemoryCredentialStore } from '../pi/packages/ai/src/auth/credential-store.ts';
+import { withBackgroundCodemode } from '../engine/codemode-background.ts';
 import { ForegroundBash } from '../engine/foreground-bash.ts';
 import { configureAgentDir } from '../engine/agent-dir.mjs';
 import { createPiNModelRuntime } from '../engine/pi-provider-compat.ts';
@@ -21,7 +22,7 @@ import { createWorkspacePolicy } from '../engine/prompt-extension.ts';
 import { buildSystemPromptState } from '../pi/packages/coding-agent/src/core/system-prompt.ts';
 import {
   ModelRuntime, SettingsManager, resolveToCwd, getModelThinkingCapabilities, composerCommandsExtension, clearUnreadQueue,
-  createBashTimeoutBridge, createBashToolDefinition, createLocalBashOperations, loadBundledSimpleTimeout,
+  createBashTimeoutBridge, createCodemodeExtension, createBashToolDefinition, createLocalBashOperations, loadBundledSimpleTimeout,
   createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
   assertCurrentPiDirectories, assertCurrentPiSettings, DefaultPackageManager, installQueueIdentity,
   runPiCli,
@@ -943,6 +944,99 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
       else process.env[key] = previous[key];
     }
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('codemode preserves Pi options and delivers background results with the Bash plugin off', { timeout: 15_000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-n-codemode-'));
+  const previous = process.env.PI_TIMEOUT_SETTINGS;
+  const file = process.env.PI_TIMEOUT_SETTINGS = join(dir, 'timeout.json');
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_TIMEOUT_SETTINGS; else process.env.PI_TIMEOUT_SETTINGS = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  writeFileSync(file, JSON.stringify({ version: 1, defaultTimeoutSeconds: 120, backgroundEnabled: false }));
+  const bridge = createBashTimeoutBridge('direct');
+  const loader = new DefaultResourceLoader({
+    cwd: dir, agentDir: dir, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
+    additionalExtensionPaths: ['builtin:codemode'],
+    extensionFactories: [{ name: 'codemode', builtin: true, replaceable: true,
+      factory: pi => createCodemodeExtension()(withBackgroundCodemode(pi, bridge, false)) }],
+  });
+  await loader.reload();
+  const { extensions, errors, runtime } = loader.getExtensions();
+  assert.deepEqual(errors, []);
+  const tool = extensions.find(ext => ext.path === 'builtin:codemode')!.tools.get('codemode')!.definition;
+  assert.equal(tool.defaultActive, false);
+  assert.equal(tool.exposure, 'model-only');
+  assert.equal(tool.constrainedSampling && tool.constrainedSampling.type, 'grammar');
+  assert.ok(tool.prepareLoadout && tool.renderResult);
+  runtime.getAllTools = () => [];
+  runtime.getActiveTools = () => ['codemode'];
+  const sessionManager = SessionManager.inMemory(dir);
+  const ctx = { cwd: dir, tools: [], sessionManager } as any;
+  const run = (code: string, signal?: AbortSignal) => tool.execute('script', { code }, signal, undefined, ctx);
+  const start = '// @options: {"background":true}';
+  sessionManager.appendCustomEntry('pi-timeout:background', false);
+  for (const ext of extensions) {
+    for (const handler of ext.handlers.get('session_start') ?? []) await handler({} as any, ctx);
+  }
+  assert.match(tool.description, /"background":true/);
+  assert.equal(extensions.some(ext => ext.commands.has('timeout')), false);
+  const bg = extensions.find(ext => ext.commands.has('bg'))!.commands.get('bg')!;
+  const notices: string[] = [];
+  await bg.handler('on', { ...ctx, ui: { notify: (msg: string) => notices.push(msg) } });
+  assert.match(notices.at(-1)!, /Usage/);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).backgroundEnabled, false);
+  assert.equal(existsSync(join(dir, 'timeout-sessions')), false);
+  await assert.rejects(run('// @options: {"background":"yes"}\nreturn 1'), /boolean/);
+  await assert.rejects(run('// @options: {"background":false,"timeout_ms":0}\nreturn 1'), /timeout_ms/);
+  await assert.rejects(run(start + '\nreturn 1', AbortSignal.abort()), /aborted/);
+  const completion = Promise.withResolvers<Parameters<typeof runtime.sendMessage>>();
+  let deliveries = 0;
+  runtime.sendMessage = (...args) => { deliveries++; completion.resolve(args); };
+  const inline = await run('  // @options: {"background":true,"max_output_tokens":20}\r\ntext("partial".repeat(100)); throw Error("oops")');
+  assert.equal(inline.isError, true);
+  assert.match(JSON.stringify(inline.content), /partial/);
+  const inlineDetails = inline.details as any;
+  assert.deepEqual(inlineDetails.calls, []);
+  assert.equal(inlineDetails.jobId, undefined);
+  assert.equal(deliveries, 0);
+  assert.ok(inlineDetails.fullOutputPath, 'Pi still applies max_output_tokens to inline output');
+  rmSync(inlineDetails.fullOutputPath, { force: true });
+
+  // Pi's own script deadline remains in force after the foreground turn ends.
+  ctx.tools = [{ name: 'wait', description: 'Wait', parameters: { type: 'object', properties: {} } }];
+  ctx.executeTool = (_name: string, _args: unknown, { signal }: { signal: AbortSignal }) =>
+    new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  const usage = { totalTokens: 10, cost: { total: 0.01 } };
+  const charges: unknown[] = [];
+  runtime.appendUsage = record => charges.push(record.usage);
+  ctx.modelRegistry = {
+    getModelOfType: () => ({ provider: 'test', id: 'classifier' }),
+    classify: async () => ({ stopReason: 'stop', usage }),
+  };
+  const caller = new AbortController();
+  const receipt = await run(`// @options: {"timeout_ms":1200,"background":true}
+    await models.classify({ provider: 'test', id: 'classifier' }, { state: {}, questions: {
+      ready: { type: 'bool', instructions: 'Is it ready?', criteria: { true: 'ready', false: 'pending' } }
+    } });
+    await tools.wait({});`, caller.signal);
+  const { jobId, fullOutputPath } = receipt.details as any;
+  assert.ok(jobId, JSON.stringify(receipt));
+  assert.equal((receipt.details as any).backgroundStatus, 'launched');
+  try {
+    caller.abort();
+    const [message, options] = await completion.promise;
+    assert.equal(deliveries, 1);
+    assert.deepEqual(charges, [usage], 'delayed model usage is recorded once');
+    assert.equal(message.customType, 'codemode-background-result');
+    assert.equal((message.details as any).jobId, jobId);
+    assert.match(String(message.content), /failed[\s\S]*timed out/i);
+    assert.equal(options?.deliverAs, 'steer');
+    assert.equal(options?.triggerTurn, true);
+  } finally {
+    rmSync(fullOutputPath, { force: true });
   }
 });
 

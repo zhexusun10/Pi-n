@@ -9,12 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- In Direct and Planner, Code Mode can run a whole script in the background with `// @options: {"background":true}`. Use `/bg` to list jobs or `/bg stop <id>` to stop one. Scripts keep their optional `timeout_ms` and work with `pi-simple-timeout` disabled.
 - Workbench gives each image returned by `read` its own **View image** row in compact mode. Expand the row or the detailed tool card to see the image, then click it to zoom in. New runs keep a snapshot of the returned image. For older logs that only recorded the path, Workbench labels the preview as the current file.
 
 ### Changed
 
 - Upgraded `pi-better-web-search` to 1.0.8. Code Mode scripts can read search results and fetched pages directly from `await tools.web_search(...)`, check `searchStatus` for partial failures and detect truncated output. Direct calls keep their text format.
-- **Settings → Harness** offers Off, Auto (default), Always on and Code Mode only. Active Code Mode sessions use Pi’s native Bash and skip `pi-simple-timeout`, including its default timeout and background jobs. Your plugin preference stays saved.
+- **Settings → Harness** offers Off, Auto (default), Always on and Code Mode only. Code Mode preserves native Bash output and honors the session’s `/timeout` setting for each Bash call when `pi-simple-timeout` is enabled. Background Bash jobs and automatic backgrounding on steer are disabled in Code Mode.
 - **Settings → Harness** previews each MCP server’s configured exposure for Direct, flags per-tool overrides and shows which file controls automatic activation in Auto mode.
 - Workbench groups Code Mode calls under their script. Expand a script to inspect its JavaScript, browse nested calls in batches of ten, filter for failed or cancelled calls and open individual results. The collapsed summary keeps the call count and flags handled failures.
 - Deleting a conversation now removes its new background Bash logs and full output from truncated foreground commands. Shared sessions keep their logs until the last conversation is deleted. Older logs in the system temporary directory are left untouched.
@@ -27,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Planner and Graph workspaces preserve structured results from Bash, image tools, MCP and extensions when mapping paths for Code Mode scripts.
-- In Auto mode, switching Code Mode during a session refreshes the Bash instructions and preserves the session’s background job setting when the timeout plugin resumes.
+- In Auto mode, switching Code Mode during a session refreshes the Bash instructions and preserves the session’s Bash background preference when you leave Code Mode.
 - `/timeout` changes the current session and the default for new sessions. Other sessions keep their timers across reloads and resumes. Changing the timer preserves the Bash tool definition used for prompt caching.
 - When the original session is unavailable, `/bg` shows only the default for new sessions.
 - Background Bash cards now distinguish a launch from the final result and show failures, stops and actual output truncation. Direct records file changes when the job exits, including delayed writes in folders without Git.

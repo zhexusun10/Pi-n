@@ -39,13 +39,13 @@ export function toolResultTruncated(details: ResultDetails | undefined, text: st
 export function toolResultStatus(
   toolName: string, details: ResultDetails | undefined, text: string, failed: boolean,
 ): NonNullable<TranscriptItem["status"]> {
-  if (toolName === "bash") {
+  if (toolName === "bash" || toolName === "codemode") {
     if (details?.backgroundStatus === "stopped") return "interrupted";
     if (details?.backgroundStatus === "failed") return "error";
-    const receipt = details?.backgroundStatus === "launched" ||
+    const legacy = toolName === "bash" && !details?.backgroundStatus && (
       (typeof details?.jobId === "string" && details.jobId.length > 0) ||
-      (!details?.backgroundStatus && text.startsWith("Started background bash job ") && text.includes("\nFull output: "));
-    if (!failed && receipt) return "background";
+      (text.startsWith("Started background bash job ") && text.includes("\nFull output: ")));
+    if (!failed && (details?.backgroundStatus === "launched" || legacy)) return "background";
   }
   return failed ? "error" : "success";
 }

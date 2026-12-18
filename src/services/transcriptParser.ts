@@ -16,7 +16,7 @@ import { recordedNestedTools } from "./codeModeGroups";
 import { toolOutputPreview, toolReadImage, toolResultStatus, toolResultTruncated, truncateToolArgs } from "./toolOutput";
 import { codeModeSummary, findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
-import { isExecutingBackgroundBash, settleInterruptedItems } from "./transcriptSettle";
+import { settleInterruptedItems } from "./transcriptSettle";
 import { backfillAssistantText, markAssistantReply, markFirstText } from "./transcriptUpdates";
 
 function imageContent(content: unknown): ImageAttachment[] | undefined {
@@ -112,13 +112,12 @@ export function parseTranscriptChunkLines(
   // never a later live card in a retained tail.
   const settleTurn = (boundary: "turn" | "execution" = "turn") => {
     resetThinkingTags();
-    currentItems = settleInterruptedItems(currentItems, boundary);
-    if (tailItems) {
-      for (const item of currentItems) if (item.status === "interrupted" && item.toolCallId) pendingTools.delete(item.toolCallId);
-    } else {
-      for (const [id, item] of pendingTools) {
-        if (boundary === "execution" || !isExecutingBackgroundBash(item)) pendingTools.delete(id);
+    const settled = settleInterruptedItems(currentItems, boundary);
+    if (settled !== currentItems) {
+      for (const item of settled) {
+        if (item.status === "interrupted" && item.toolCallId) pendingTools.delete(item.toolCallId);
       }
+      currentItems = settled;
     }
     state.assistantStartIndex = currentItems.length;
   };
@@ -303,6 +302,7 @@ export function parseTranscriptChunkLines(
       ...matched,
       toolName: resolvedToolName,
       ...(resultMeta?.parentToolCallId ? { parentToolCallId: resultMeta.parentToolCallId } : {}),
+      ...(resolvedToolName === "codemode" && result?.details?.backgroundStatus ? { backgroundScript: true } : {}),
       ...(codeModeCalls ? { codeModeCalls } : {}),
       ...(resultMeta?.codeModeChildren ? { codeModeChildren: resultMeta.codeModeChildren } : {}),
       result: resultText,

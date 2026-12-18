@@ -92,7 +92,8 @@ function collapseTranscriptCards(rows: TranscriptItem[], starts: Map<string, num
     }
     const first = summaryCards[0];
     const last = summaryCards[summaryCards.length - 1];
-    const hasRunning = summaryCards.some(item => item.status === "running" || item.codeModeChildren?.some(child => child.status === "running"));
+    const hasRunning = summaryCards.some(item => item.status === "running" ||
+      (item.backgroundScript && item.status === "background") || item.codeModeChildren?.some(child => child.status === "running"));
     const hasError = summaryCards.some(item => isActivitySummaryError(item));
     const summaryOpen = !first.readImage && end === rows.length && (live || hasRunning);
     // Only a leading settled group that can still grow at the front when older

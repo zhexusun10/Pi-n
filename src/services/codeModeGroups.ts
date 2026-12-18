@@ -30,7 +30,11 @@ export function groupCodeModeCalls(rows: TranscriptItem[], starts = new Map<stri
   const children = new Map<number, Map<string, TranscriptItem>>();
   const nested = new Set<number>();
   const calls = new Map<string, number>();
+  // A steer can split a running script from calls it starts later. Only
+  // explicitly backgrounded scripts cross a user turn, never a revision.
+  const background = new Map<string, number>();
   for (let start = 0; start < rows.length;) {
+    if (boundaries.has(start) || rows[start].type === "divider") background.clear();
     let end = start;
     calls.clear();
     while (end < rows.length) {
@@ -38,6 +42,7 @@ export function groupCodeModeCalls(rows: TranscriptItem[], starts = new Map<stri
       if (end > start && (boundaries.has(end) || row.role === "user" || row.type === "divider")) break;
       // A repeated ID, even on another type of tool, is not a safe parent.
       if (row.type === "tool_call" && row.toolCallId) {
+        background.delete(row.toolCallId);
         calls.set(row.toolCallId, calls.has(row.toolCallId) ? -1 : end);
       }
       end++;
@@ -48,6 +53,7 @@ export function groupCodeModeCalls(rows: TranscriptItem[], starts = new Map<stri
     for (let index = start; index < end; index++) {
       const parent = rows[index];
       if (parent.toolName !== "codemode" || !parent.toolCallId || calls.get(parent.toolCallId) !== index) continue;
+      if (parent.backgroundScript) background.set(parent.toolCallId, index);
       for (const recorded of parent.codeModeChildren ?? []) {
         if (!calls.has(recorded.id)) owners.set(recorded.id, index);
       }
@@ -55,13 +61,16 @@ export function groupCodeModeCalls(rows: TranscriptItem[], starts = new Map<stri
     for (let index = start; index < end; index++) {
       const row = rows[index];
       if (row.type !== "tool_call" || !row.parentToolCallId || row.toolName === "codemode") continue;
-      const parentIndex = owners.get(row.parentToolCallId) ?? calls.get(row.parentToolCallId);
+      const parentIndex = owners.get(row.parentToolCallId) ?? calls.get(row.parentToolCallId) ?? background.get(row.parentToolCallId);
       if (parentIndex === undefined || parentIndex < 0) continue;
       const parent = rows[parentIndex];
       if (parent.toolName !== "codemode" || parent.parentToolCallId ||
           parent.source !== row.source || parent.executionId !== row.executionId) continue;
       if (row.toolCallId && calls.get(row.toolCallId) !== index) continue;
-      if (row.toolCallId) owners.set(row.toolCallId, parentIndex);
+      if (row.toolCallId) {
+        owners.set(row.toolCallId, parentIndex);
+        if (parent.backgroundScript) background.set(row.toolCallId, parentIndex);
+      }
       const group = children.get(parentIndex) ?? new Map(parent.codeModeChildren?.map(child => [child.id, child]));
       // Prefer actual results and ranges. A validation failure may carry
       // its measured duration only in the session record.

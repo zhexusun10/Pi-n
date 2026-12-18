@@ -433,12 +433,16 @@ fn compact_result_details(
         {
             details.insert("bashStatus".into(), status.into());
         }
+    }
+    if let Some(name @ ("bash" | "codemode")) = tool.and_then(Value::as_str) {
         let status = source.and_then(|d| d["backgroundStatus"].as_str());
+        let legacy = name == "bash" && status.is_none() && (
+            source.and_then(|d| d["jobId"].as_str()).is_some_and(|id| !id.is_empty())
+            || (text.starts_with("Started background bash job ") && text.contains("\nFull output: "))
+        );
         if let Some(status @ ("completed" | "failed" | "stopped")) = status {
             details.insert("backgroundStatus".into(), Value::String(status.into()));
-        } else if source.and_then(|d| d["jobId"].as_str()).is_some_and(|id| !id.is_empty())
-            || (text.starts_with("Started background bash job ") && text.contains("\nFull output: "))
-        {
+        } else if legacy || status == Some("launched") {
             receipt = true;
             details.insert("backgroundStatus".into(), Value::String("launched".into()));
         }
@@ -2176,12 +2180,19 @@ mod tests {
                 "content":receipt}}),
             json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"inline",
                 "result":{"content":[{"type":"text","text":"[Output truncated; showing tail]\nend\nFull output: /log"}]}}),
+            json!({"type":"tool_execution_end", "toolName":"codemode", "toolCallId":"script",
+                "result":{"details":{"backgroundStatus":"launched","jobId":"script"}}}),
+            json!({"type":"tool_execution_end", "toolName":"codemode", "toolCallId":"script",
+                "result":{"details":{"backgroundStatus":"stopped","calls":[{"status":"cancelled"}]}}}),
         ];
         let raw = events.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n";
         for projection in [TranscriptProjection::Summary, TranscriptProjection::CardShell] {
             let compacted = compact_transcript_chunk_with_options(&raw, 0, false, projection, true);
             let rows: Vec<Value> = compacted.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-            assert_eq!(rows.len(), 4);
+            assert_eq!(rows.len(), 6);
+            assert_eq!(rows[4]["result"]["details"]["backgroundStatus"], "launched");
+            assert_eq!(rows[5]["result"]["details"]["backgroundStatus"], "stopped");
+            assert_eq!(rows[5]["result"]["details"]["piNCalls"]["failed"], 1);
             assert_eq!(rows[0]["result"]["details"]["backgroundStatus"], "launched");
             assert_eq!(rows[1]["result"]["details"]["backgroundStatus"], "failed");
             assert_eq!(rows[1]["result"]["details"]["exitCode"], 7);

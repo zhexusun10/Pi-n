@@ -1816,7 +1816,7 @@ fn run_turn(
     let mut turn = host::TurnState::default();
     let allow_background = rpc_agent && (request.role == PiRole::Planner
         || (request.role == PiRole::NodeAgent && request_agent_kind(request) == Some("serial")));
-    let mut background = host::BackgroundBash::default();
+    let mut background = host::BackgroundJobs::default();
     // A model retry can recover its own error but cannot restore another
     // job's lost delivery. Keep that failure for the entire RPC turn.
     let mut delivery_failed = false;
@@ -1907,7 +1907,7 @@ fn run_turn(
                             background.update(current);
                             delivery_failed |= current["failed"] == true;
                             if let Some(tracker) = source_write_tracker.as_mut() {
-                                tracker.background_bash(background.active);
+                                tracker.background_jobs(background.active);
                             }
                             if turn.settled() {
                                 // Restart the handoff window, including for /bg stop.
@@ -2128,14 +2128,13 @@ fn run_turn(
                     // The display and file history settle only once, after the job
                     // has closed its pipes (including an intentional /bg stop).
                     if event["type"] == "pi_n_bash_result" {
-                        let Some(id) = event["toolCallId"].as_str().filter(|id| background.finish(id)) else {
-                            continue;
-                        };
-                        if let Some(bridge) = file_evidence.as_mut() {
+                        let Some(id) = event["toolCallId"].as_str() else { continue };
+                        let Some(tool) = background.finish(id) else { continue };
+                        if let Some(bridge) = file_evidence.as_mut().filter(|_| tool == "bash") {
                             bridge.finish_background(id);
                         }
                         event["type"] = "tool_execution_end".into();
-                        event["toolName"] = "bash".into();
+                        event["toolName"] = tool.into();
                     } else if allow_background && background.is_intermediate(event) {
                         continue;
                     }
@@ -2191,14 +2190,14 @@ fn run_turn(
     // is no acknowledgement that the command finished, so this is partial
     // evidence and cannot establish an exit code or a successful execution.
     let mut lost_jobs = false;
-    for id in background.interrupted() {
+    for (id, tool) in background.interrupted() {
         lost_jobs = true;
         let mut end = serde_json::json!({
-            "type":"tool_execution_end", "toolName":"bash", "toolCallId":id,
+            "type":"tool_execution_end", "toolName":tool, "toolCallId":id,
             "isError":true, "piNReceivedAt":crate::model::now(),
-            "result":{"content":[{"type":"text","text":"Background Bash interrupted before reporting its result."}]}
+            "result":{"content":[{"type":"text","text":"Background job interrupted before reporting its result."}]}
         });
-        if let Some(bridge) = file_evidence.as_mut() {
+        if let Some(bridge) = file_evidence.as_mut().filter(|_| tool == "bash") {
             bridge.finish_background(id);
             bridge.insert_result(&mut end);
             end[crate::file_changes::operations::INCOMPLETE] = true.into();
@@ -2213,10 +2212,10 @@ fn run_turn(
         eprintln!("[Pi^n] [Turn] role={} first_model_delta_ms={first_delta:?} first_text_delta_ms={first_text_delta:?} pipe_peak_bytes={} pid={} stage={}", request.role.name(), channels.receiver.peak_bytes(), child.id(), binding.stage);
     }
     if delivery_failed {
-        agent_error = Some("Pi could not deliver the background Bash result".into());
+        agent_error = Some("Pi could not deliver the background job result".into());
     } else if !timed_out && agent_error.is_none() && (lost_jobs || background.holds_rpc(false)) {
         // An earlier successful answer must not mask a lost job or wake-up.
-        agent_error = Some("Pi exited before background Bash work finished".into());
+        agent_error = Some("Pi exited before background jobs finished".into());
     }
     Ok(TurnOutcome {
         final_text,

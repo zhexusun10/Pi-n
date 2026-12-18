@@ -1,4 +1,4 @@
-use super::host::BackgroundBash;
+use super::host::BackgroundJobs;
 use crate::file_changes::operations::{ToolEvidence, FIELD, INCOMPLETE};
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::mpsc::Sender};
@@ -48,7 +48,7 @@ impl EvidenceBridge {
         self.evidence.finish(&self.root, id);
     }
 
-    fn sample(&mut self, message: &str, background: &BackgroundBash) -> Option<bool> {
+    fn sample(&mut self, message: &str, background: &BackgroundJobs) -> Option<bool> {
         if message.len() > MAX_REQUEST_BYTES {
             return None;
         }
@@ -78,7 +78,7 @@ impl EvidenceBridge {
 
 pub(super) fn handle_request(
     evidence: Option<&mut EvidenceBridge>,
-    background: &BackgroundBash,
+    background: &BackgroundJobs,
     event: &Value,
     sender: Option<&Sender<String>>,
 ) -> bool {
@@ -121,7 +121,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().to_str().unwrap();
             let mut bridge = EvidenceBridge::new(dir.path().to_owned());
-            let mut jobs = BackgroundBash::default();
+            let mut jobs = BackgroundJobs::default();
             jobs.update(&json!({"pending":1, "toolCallId":"call"}));
             let args = json!({"command":"sleep 1; echo OK > late.txt", "background":true});
             bridge.evidence.begin(dir.path(), "call", "bash", &args);
@@ -141,7 +141,7 @@ mod tests {
                 log.push_str(&format!("{receipt}\n{echo}\n"));
             }
             fs::write(dir.path().join("late.txt"), "OK\n").unwrap();
-            assert!(jobs.finish("call"));
+            assert_eq!(jobs.finish("call"), Some("bash"));
             bridge.finish_background("call");
             bridge.insert_result(&mut done);
             log.push_str(&format!("{done}\n"));

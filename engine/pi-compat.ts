@@ -10,10 +10,12 @@ export {
   createReadToolDefinition,
   createWriteToolDefinition,
 } from '../pi/packages/coding-agent/src/index.ts';
-export type { ExtensionAPI, BashOperations, ExtensionContext, SessionStartEvent } from '../pi/packages/coding-agent/src/index.ts';
+export type { ExtensionAPI, BashOperations, ExtensionContext, SessionStartEvent, ToolDefinition, AgentToolResult, CodemodeToolDetails } from '../pi/packages/coding-agent/src/index.ts';
 
 export { obj, str } from '../pi/packages/schema/src/index.ts';
 import { contentText, getPromptCacheTtlMs } from '../pi/packages/ai/src/index.ts';
+export { contentText };
+import type { ScriptJob } from './codemode-background.ts';
 import { writeRawStdout } from '../pi/packages/coding-agent/src/core/output-guard.ts';
 import { ModelRuntime, createPiNModelRuntime } from './pi-provider-compat.ts';
 export { ModelRuntime, getModelThinkingCapabilities } from './pi-provider-compat.ts';
@@ -27,8 +29,8 @@ export { validateMcpServerConfig } from '../pi/packages/coding-agent/src/core/mc
 export { mcpNamespace } from '../pi/packages/mcp/src/index.ts';
 export { CONFIG_DIR_NAME } from '../pi/packages/coding-agent/src/config.ts';
 export { resolveToCwd } from '../pi/packages/coding-agent/src/core/tools/path-utils.ts';
-import type { BashOperations, ExtensionAPI, ExtensionContext, MainOptions, InlineExtension } from '../pi/packages/coding-agent/src/index.ts';
-import { AgentSession, SessionManager, SettingsManager, DefaultPackageManager,
+import type { BashOperations, ExtensionAPI, ExtensionContext, ExtensionToolContext, MainOptions, InlineExtension } from '../pi/packages/coding-agent/src/index.ts';
+import { AgentSession, SessionManager, SettingsManager, DefaultPackageManager, createBashToolDefinition,
   createEditToolDefinition as piEditTool, getAgentDir } from '../pi/packages/coding-agent/src/index.ts';
 import { Agent, type AgentLoopConfig } from '../pi/packages/agent/src/index.ts';
 import { ForegroundBash } from './foreground-bash.ts';
@@ -149,9 +151,19 @@ export interface BashTimeoutPolicy {
   createScopedTool(cwd: string, operations: BashOperations, view?: (text: string) => string): TimeoutTool;
 }
 
+type PluginJobs = import('../node_modules/pi-simple-timeout/lib/background.ts').BackgroundJobs;
+type JobArgs = [...Parameters<PluginJobs['start']>, script?: ScriptJob];
+interface SessionJobRegistry extends PluginJobs {
+  readonly foreground: ForegroundBash;
+  bind(ctx: ExtensionContext): void;
+  isCodemode(id: string): boolean;
+  start(...args: JobArgs): ReturnType<PluginJobs['start']>;
+}
+
 export interface BashTimeoutBridge {
   readonly allowBackground: boolean;
-  suspendForCodeMode?: (ctx: ExtensionContext) => void;
+  jobs?: SessionJobRegistry;
+  setCodeMode?: (active: boolean) => void;
   hasBashHost(): boolean;
   setBashHost(host: (policy?: BashTimeoutPolicy) => void): void;
   getPolicy(): BashTimeoutPolicy | undefined;
@@ -170,7 +182,8 @@ export function createBashTimeoutBridge(role = 'node'): BashTimeoutBridge {
     },
     getPolicy: () => currentPolicy,
     reset() {
-      delete this.suspendForCodeMode;
+      delete this.setCodeMode;
+      delete this.jobs;
       host = undefined;
       currentPolicy = undefined;
     },
@@ -181,17 +194,29 @@ export function createBashTimeoutBridge(role = 'node'): BashTimeoutBridge {
   };
 }
 
-// The pinned plugin exposes the new-session switch both as /bg and as
-// a /timeout menu item. Workers must not change the shared preference.
-function foregroundCommands(pi: ExtensionAPI): ExtensionAPI['registerCommand'] {
+// The plugin offers its Bash background switch in both /bg and the /timeout
+// menu. Keep the latter foreground-only for workers and during Code Mode.
+function timeoutCommands(pi: ExtensionAPI, allowBackground: boolean,
+  config: typeof import('../node_modules/pi-simple-timeout/lib/config.ts')): ExtensionAPI['registerCommand'] {
   return (name, command) => {
-    if (name === 'bg') return;
+    if (name === 'bg') {
+      if (!allowBackground) return;
+      if (process.env.PI_N_COMMAND_PROJECT === undefined) return pi.registerCommand(name, command);
+      // A standalone worker has no access to the selected session or its jobs.
+      return pi.registerCommand(name, { ...command, async handler(args, ctx) {
+        if (args.trim()) return command.handler(args, ctx);
+        const enabled = config.readTimeoutSettings().backgroundEnabled;
+        ctx.ui.notify(`Background jobs for new sessions: ${enabled ? 'on' : 'off'}`, 'info');
+      } });
+    }
     if (name !== 'timeout') return pi.registerCommand(name, command);
     pi.registerCommand(name, {
       ...command,
       description: 'Configure the foreground bash timeout (default: 120s)',
       handler: (args, ctx) => {
-        if (args.trim() || !ctx.hasUI) return command.handler(args, ctx);
+        if (args.trim() || !ctx.hasUI || (allowBackground && !pi.getActiveTools?.().includes('codemode'))) {
+          return command.handler(args, ctx);
+        }
         const select: typeof ctx.ui.select = async (title, choices, opts) => {
           const visible = choices.filter(choice => !choice.startsWith('Background jobs for new sessions:'));
           const picked = await ctx.ui.select(title, visible, opts);
@@ -235,37 +260,58 @@ export function timeoutStartupContext(ctx: ExtensionContext): ExtensionContext {
   return { ...ctx, sessionManager };
 }
 
-export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
+// Pi assigns <parent>/<n> within a model-issued call, then releases that
+// sequence on the tool receipt. Keep one sequence for the entire script at
+// Pi^n's boundaries. The original context still runs every hook and permission
+// check. Async-local scope also distinguishes overlapping calls after a reset.
+const scriptCalls = new AsyncLocalStorage<{ prefix: string; id: string }>();
+
+export function scriptToolCallId(nativeId: string): string {
+  const scope = scriptCalls.getStore();
+  if (!scope || !nativeId.startsWith(scope.prefix)) return nativeId;
+  const descendant = nativeId.indexOf('/', scope.prefix.length);
+  return descendant < 0 ? scope.id : scope.id + nativeId.slice(descendant);
+}
+
+export function backgroundScriptContext(ctx: ExtensionToolContext, parent: string): ExtensionToolContext {
+  let next = 0;
+  const prefix = parent + '/';
+  const executeTool: ExtensionToolContext['executeTool'] = (...args) => {
+    const id = prefix + ++next;
+    return scriptCalls.run({ prefix, id }, async () => {
+      const result = await ctx.executeTool(...args);
+      return { ...result, toolCall: { ...result.toolCall, id } };
+    });
+  };
+  // Pi supplies non-enumerable context properties, including the live tool list.
+  return Object.create(ctx, { executeTool: { value: executeTool } });
+}
+
+// Associate a launch with its original call even when several tools execute
+// concurrently. The plugin only passes the parameters to BackgroundJobs.
+type Call = { toolCallId: string; view?: (text: string) => string };
+const calls = new AsyncLocalStorage<Call>();
+
+// The log and delivery registry has no Bash policy or timer. Code Mode can
+// use it without installing the pi-simple-timeout extension.
+async function loadSessionJobs(): Promise<new (pi: ExtensionAPI) => SessionJobRegistry> {
   const [{ createJiti }, { VIRTUAL_MODULES }] = await extensionLoaderModules();
-  const bashTimeoutPath = fileURLToPath(new URL('../node_modules/pi-simple-timeout/lib/bash-timeout.ts', import.meta.url));
   const backgroundPath = fileURLToPath(new URL('../node_modules/pi-simple-timeout/lib/background.ts', import.meta.url));
-  const configPath = fileURLToPath(new URL('../node_modules/pi-simple-timeout/lib/config.ts', import.meta.url));
-  const commandPath = fileURLToPath(new URL('../node_modules/pi-simple-timeout/lib/timeout-command.ts', import.meta.url));
   const loader = createJiti(import.meta.url, { moduleCache: false, virtualModules: VIRTUAL_MODULES, tsconfigPaths: true });
-  // Synchronous Jiti preserves the importing filename for node:path. Its
-  // async loader attributes every builtin import to Jiti itself, bypassing
-  // the session-specific Bash output path in the source resolver.
-  const originalBashTimeout: TimeoutModule = loader(bashTimeoutPath);
   const { BackgroundJobs }: typeof import('../node_modules/pi-simple-timeout/lib/background.ts') = loader(backgroundPath);
-  const config: typeof import('../node_modules/pi-simple-timeout/lib/config.ts') = loader(configPath);
-  const commands: typeof import('../node_modules/pi-simple-timeout/lib/timeout-command.ts') = loader(commandPath);
-  const { Type } = VIRTUAL_MODULES.typebox as typeof import('typebox');
-  const timeouts = new WeakMap<object, ReturnType<typeof createSessionTimeout>>();
-  // Associate a launch with its original call even when several tools execute
-  // concurrently. The plugin only passes the parameters to BackgroundJobs.
-  type Call = { toolCallId: string; view?: (text: string) => string };
   type Job = Call & {
+    script?: ScriptJob;
     started: number;
     fullOutputPath?: string;
     promoted?: { text: string; truncated: boolean };
     exitCode: number | null;
     status: 'completed' | 'failed' | 'timed_out' | 'cancelled';
   };
-  const calls = new AsyncLocalStorage<Call>();
   // Pi owns launch receipts and agent notifications. Emit just one final
   // display result per background call, before releasing the RPC lease.
   class SessionJobs extends BackgroundJobs {
-    readonly timeout: ReturnType<typeof createSessionTimeout>;
+    private unsubscribe?: () => void;
+    private settled?: PromiseWithResolvers<void>;
     private session?: AgentSession;
     private rpc = false;
     private readonly pending = new Map<string, Job>();
@@ -275,12 +321,29 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
 
     constructor(pi: ExtensionAPI) {
       const deliver: ExtensionAPI['sendMessage'] = (message, options) => {
-        this.finish((message.details as { jobId: string }).jobId, String(message.content));
+        const { jobId } = message.details as { jobId: string };
+        const script = this.pending.get(jobId)?.script;
+        this.finish(jobId, String(message.content));
+        // Pi groups tool usage under Tools/summaries. The launch receipt
+        // predates models.* results, which can aggregate several providers.
+        if (script?.result?.usage) {
+          try {
+            pi.appendUsage({ kind: 'codemode', provider: 'Tools', model: 'summaries', usage: script.result.usage });
+          } catch (error) {
+            console.warn('Could not record background codemode usage', error);
+          }
+        }
+        const images = script?.result?.content.filter(block => block.type === 'image');
+        const delivery = script ? {
+          ...message, customType: 'codemode-background-result',
+          content: images?.length ? [{ type: 'text' as const, text: String(message.content) }, ...images] : message.content,
+          details: { ...message.details as object, script: script.result?.details },
+        } : message;
         const session = this.session;
         if (!session || session.isStreaming) {
           // Streaming results enter Pi's steering queue synchronously.
           try {
-            pi.sendMessage(message, options);
+            pi.sendMessage<unknown>(delivery, options);
           } catch (error) {
             this.publish(true);
             throw error;
@@ -290,14 +353,12 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
         }
         this.deliveries++;
         this.publish();
-        void this.wake(session, message, options).then(
+        void this.wake(session, delivery, options).then(
           () => this.delivered(session, false),
           () => this.delivered(session, true),
         );
       };
       super({ sendMessage: deliver });
-      this.timeout = createSessionTimeout(pi, config);
-      timeouts.set(pi, this.timeout);
       this.foreground = new ForegroundBash((id, toolCallId, started, view) => {
         this.pending.set(id, { toolCallId, started, view, status: 'failed', exitCode: null });
         this.publish(false, toolCallId);
@@ -311,11 +372,28 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
         deliver({ customType: 'bash-background-result', display: false, content, details: { jobId } },
           { triggerTurn: true, deliverAs: 'steer' });
       });
-      pi.on('session_start', (_event, ctx) => {
-        this.rpc = ctx.mode === 'rpc';
-        if (this.rpc) this.session = sessionsByManager.get(ctx.sessionManager);
-        if (this.session) foregroundBySession.set(this.session, this.foreground);
+    }
+
+    bind(ctx: ExtensionContext) {
+      this.rpc = ctx.mode === 'rpc';
+      const session = this.rpc ? sessionsByManager.get(ctx.sessionManager) : undefined;
+      if (session === this.session) return;
+      this.unsubscribe?.();
+      this.session = session;
+      if (session) foregroundBySession.set(session, this.foreground);
+      // Pi stops streaming before agent_settled handlers finish. Wait for the
+      // public event before sending idle results, including simultaneous jobs.
+      this.unsubscribe = session?.subscribe(event => {
+        if (event.type === 'agent_start') this.settled ??= Promise.withResolvers<void>();
+        if (event.type === 'agent_settled') {
+          this.settled?.resolve();
+          this.settled = undefined;
+        }
       });
+    }
+
+    isCodemode(id: string) {
+      return !!this.pending.get(id)?.script;
     }
 
     private finish(id: string, notification?: string) {
@@ -340,12 +418,16 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
         catch { text = '[Background Bash output unavailable]'; }
       }
       const frame = {
-        type: 'pi_n_bash_result', toolCallId: job.toolCallId,
+        type: 'pi_n_bash_result', toolCallId: job.toolCallId, toolName: job.script ? 'codemode' : undefined,
         durationMs: Math.round(performance.now() - job.started),
         isError: job.status !== 'completed',
         result: {
           content: [{ type: 'text', text }],
-          details: { bashStatus: job.status, exitCode: job.exitCode, truncation: { truncated } },
+          details: job.script ? {
+            backgroundStatus: job.status === 'cancelled' ? 'stopped' : job.status,
+            calls: job.script.result?.details?.calls ?? [],
+            truncation: { truncated: truncated || !!job.script.result?.details?.fullOutputPath },
+          } : { bashStatus: job.status, exitCode: job.exitCode, truncation: { truncated } },
         },
       };
       writeRawStdout(`${JSON.stringify(frame)}\n`);
@@ -356,16 +438,7 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
       // acknowledge a deferred message before running its preflight. Wait for
       // the public boundary so failures stay attached to the correct promise.
       if (session.isCompacting) await session.waitForIdle();
-      if (Reflect.get(session, '_isEmittingAgentSettled')) {
-        const settled = Promise.withResolvers<void>();
-        const off = session.subscribe(event => {
-          if (event.type === 'agent_settled') settled.resolve();
-        });
-        // Pi iterates a live listener array. Removing a listener inside the
-        // callback skips the next job completing at this same boundary.
-        await settled.promise;
-        off();
-      }
+      if (!session.isStreaming && this.settled) await this.settled.promise;
       if (this.session === session) await session.sendCustomMessage(...args);
     }
 
@@ -375,9 +448,9 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
       this.publish(failed);
     }
 
-    private publish(failed = false, toolCallId?: string) {
+    private publish(failed = false, toolCallId?: string, toolName?: 'codemode') {
       if (!this.session) return;
-      const state = { type: 'pi_n_bash_jobs', toolCallId, pending: this.pending.size, waking: this.deliveries > 0, failed };
+      const state = { type: 'pi_n_bash_jobs', toolCallId, toolName, pending: this.pending.size, waking: this.deliveries > 0, failed };
       writeRawStdout(`${JSON.stringify(state)}\n`);
     }
 
@@ -385,17 +458,19 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
       const release = this.session && (this.pending.size > 0 || this.deliveries > 0);
       if (this.session) foregroundBySession.delete(this.session);
       this.session = undefined;
+      this.unsubscribe?.();
+      this.settled?.resolve();
       await Promise.all([super.shutdown(), this.foreground.shutdown()]);
       if (release) writeRawStdout('{"type":"pi_n_bash_jobs","pending":0,"waking":false}\n');
     }
 
-    async start(...args: Parameters<typeof BackgroundJobs.prototype.start>) {
+    async start(...args: JobArgs) {
       // If the SDK binding changes, fail before spawning an untracked job.
-      if (this.rpc && !this.session) throw new Error('Background Bash needs a live RPC session.');
+      if (this.rpc && !this.session) throw new Error('Background jobs need a live RPC session.');
+      const [input, signal, run, script] = args;
       const call = calls.getStore();
-      const job: Job = { toolCallId: call?.toolCallId ?? '', view: call?.view,
+      const job: Job = { script, toolCallId: script?.toolCallId ?? call?.toolCallId ?? '', view: call?.view,
         started: performance.now(), status: 'failed', exitCode: null };
-      const [input, signal, run] = args;
       const result = await super.start(input, signal, async (jobSignal, onData) => {
         try {
           const value = await run(jobSignal, onData);
@@ -403,7 +478,7 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
           if (data && typeof data === 'object' && 'exit_code' in data && typeof data.exit_code === 'number') {
             job.exitCode = data.exit_code;
           }
-          if (!value.isError && job.exitCode === 0) job.status = 'completed';
+          if (!value.isError && (script || job.exitCode === 0)) job.status = 'completed';
           return value;
         } catch (error) {
           if (error instanceof Error && /^Command timed out after /.test(error.message)) job.status = 'timed_out';
@@ -415,9 +490,10 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
       if (result.details.jobId) {
         job.fullOutputPath = result.details.fullOutputPath;
         this.pending.set(result.details.jobId, job);
-        if (this.rpc && job.toolCallId) Object.assign(result.details, { bashStatus: 'background' });
-        this.publish(false, job.toolCallId);
-      } else if (this.rpc) {
+        if (script) Object.assign(result.details, { backgroundStatus: 'launched' });
+        else if (this.rpc && job.toolCallId) Object.assign(result.details, { bashStatus: 'background' });
+        this.publish(false, job.toolCallId, script ? 'codemode' : undefined);
+      } else if (this.rpc && !script) {
         // Planner may replace structuredContent during path mapping. Preserve
         // an explicit false even when output contains a literal "Full output:".
         const data = result.structuredContent;
@@ -448,13 +524,75 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
       return stopped;
     }
   }
-  const toolPolicies = new WeakMap<object, BashTimeoutPolicy>();
+  return SessionJobs;
+}
+
+// When the Bash extension is disabled the same job implementation is available
+// to scripts, without reading or writing the user's Bash settings.
+export async function startScriptJobs(pi: ExtensionAPI, bridge: BashTimeoutBridge, ctx: ExtensionContext) {
+  const SessionJobs = await loadSessionJobs();
+  const jobs = new SessionJobs(pi);
+  bridge.jobs = jobs;
+  jobs.bind(ctx);
+  pi.on('session_shutdown', () => jobs.shutdown());
+}
+
+export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
+  const [{ createJiti }, { VIRTUAL_MODULES }] = await extensionLoaderModules();
+  const bashTimeoutPath = fileURLToPath(new URL('../node_modules/pi-simple-timeout/lib/bash-timeout.ts', import.meta.url));
+  const configPath = fileURLToPath(new URL('../node_modules/pi-simple-timeout/lib/config.ts', import.meta.url));
+  const commandPath = fileURLToPath(new URL('../node_modules/pi-simple-timeout/lib/timeout-command.ts', import.meta.url));
+  const loader = createJiti(import.meta.url, { moduleCache: false, virtualModules: VIRTUAL_MODULES, tsconfigPaths: true });
+  // Synchronous Jiti preserves the importing filename for node:path. Its
+  // async loader attributes every builtin import to Jiti itself, bypassing
+  // the session-specific Bash output path in the source resolver.
+  const originalBashTimeout: TimeoutModule = loader(bashTimeoutPath);
+  const SessionJobs = await loadSessionJobs();
+  const config: typeof import('../node_modules/pi-simple-timeout/lib/config.ts') = loader(configPath);
+  const commands: typeof import('../node_modules/pi-simple-timeout/lib/timeout-command.ts') = loader(commandPath);
+  const { Type } = VIRTUAL_MODULES.typebox as typeof import('typebox');
+  const timeouts = new WeakMap<object, ReturnType<typeof createSessionTimeout>>();
+  const toolPolicies = new WeakMap<object, { normal: BashTimeoutPolicy; codeMode: () => BashTimeoutPolicy }>();
+  const sessionTimeoutDescription = 'Timeout in seconds (optional, overrides the session setting).';
+
+  // Code Mode needs the native output schema and limits. Apply only the session
+  // default, leaving the deadline, process cleanup and structured result to Pi.
+  function timedNativeBash(options: Parameters<TimeoutFactory>[0]): TimeoutTool {
+    const { cwd, getDefaultTimeoutSeconds } = options;
+    const native = createBashToolDefinition(cwd, options.baseOptions ?? originalBashTimeout.resolveBashToolOptionsForCwd(cwd));
+    const { properties } = native.parameters;
+    return {
+      ...native,
+      defaultActive: false,
+      parameters: Type.With(native.parameters, { properties: {
+        ...properties, timeout: Type.With(properties.timeout, { description: sessionTimeoutDescription }),
+      } }),
+      async execute(id, params, signal, onUpdate, ctx) {
+        if ('background' in params && params.background === true) throw new Error('Background bash jobs are disabled in Code Mode.');
+        const seconds = getDefaultTimeoutSeconds();
+        if (params.timeout !== undefined || seconds === null) return native.execute(id, params, signal, onUpdate, ctx);
+        try {
+          return await native.execute(id, { ...params, timeout: seconds }, signal, onUpdate, ctx);
+        } catch (error) {
+          if (error instanceof Error) {
+            const message = originalBashTimeout.prefixDefaultTimeoutMessage(error.message);
+            if (message !== error.message) throw new Error(message, { cause: error });
+          }
+          throw error;
+        }
+      },
+    };
+  }
+
   const createTool = (settings: Parameters<TimeoutFactory>[0], view?: Call['view']) => {
     const tool = originalBashTimeout.createDefaultTimeoutBashToolDefinition(settings);
-    const jobs = settings.backgroundJobs;
-    if (settings.backgroundEnabled && jobs instanceof SessionJobs) {
-      const execute = tool.execute.bind(tool);
-      tool.execute = (...args) => {
+    const jobs = bridge.jobs;
+    const execute = tool.execute.bind(tool);
+    tool.execute = (...args) => {
+      // A background script can outlive an Auto mode switch. Its subsequent
+      // Bash calls must still be awaited, including when the user steers.
+      if (scriptCalls.getStore()) return timedNativeBash(settings).execute(...args);
+      if (settings.backgroundEnabled && jobs && jobs === settings.backgroundJobs) {
         const [toolCallId, params, , , ctx] = args;
         if ('background' in params && params.background === true) {
           return calls.run({ toolCallId, view }, () => execute(...args));
@@ -463,8 +601,10 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
         if (session && foregroundBySession.get(session) === jobs.foreground) {
           return jobs.foreground.run(execute, ...args, view);
         }
-        return execute(...args);
-      };
+      }
+      return execute(...args);
+    };
+    if (settings.backgroundEnabled && jobs && jobs === settings.backgroundJobs) {
       // A promoted foreground call keeps native output capture. Its completion
       // supplies a log path only when the foreground output was truncated.
       if (tool.outputSchema) tool.outputSchema = Type.Union([tool.outputSchema, Type.Object({
@@ -477,29 +617,32 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
   const bashTimeout = {
     ...originalBashTimeout,
     createDefaultTimeoutBashToolDefinition: (requested: Parameters<TimeoutFactory>[0]) => {
-      const jobs = requested.backgroundJobs as SessionJobs;
+      const jobs = requested.backgroundJobs!;
       const options = { ...requested, backgroundEnabled: bridge.allowBackground && requested.backgroundEnabled,
-        getDefaultTimeoutSeconds: jobs.timeout.currentSeconds };
+        getDefaultTimeoutSeconds: timeouts.get(jobs)!.currentSeconds };
       const tool = createTool(options);
       // The plugin normally embeds the current seconds in the tool schema.
       // Preserve TypeBox validation and the optional marker, even for /timeout off.
       const { properties } = tool.parameters;
       const description = options.backgroundEnabled
         ? 'Timeout in seconds (optional). Foreground commands use the session setting. Background commands have no default.'
-        : 'Timeout in seconds (optional, overrides the session setting).';
+        : sessionTimeoutDescription;
       tool.parameters = Type.With(tool.parameters, { properties: {
         ...properties, timeout: Type.With(properties.timeout, { description }),
       } });
       if (options.backgroundEnabled) {
         tool.description += ' In Pi^n, unfinished background jobs keep the execution open. Set a timeout for jobs that may not exit on their own.';
       }
+      // Both policies share one timer and job owner across Auto transitions.
       toolPolicies.set(tool, {
-        definition: tool,
-        // Keep the extension's live settings and per-session jobs, but route
-        // both foreground and background execution through workspace operations.
-        createScopedTool: (cwd, operations, view) => createTool({
-          ...options, cwd, baseOptions: { operations },
-        }, view),
+        normal: {
+          definition: tool,
+          createScopedTool: (cwd, operations, view) => createTool({ ...options, cwd, baseOptions: { operations } }, view),
+        },
+        codeMode: () => ({
+          definition: timedNativeBash(options),
+          createScopedTool: (cwd, operations) => timedNativeBash({ ...options, cwd, baseOptions: { operations } }),
+        }),
       });
       return tool;
     },
@@ -518,7 +661,16 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
     virtualModules: {
       ...VIRTUAL_MODULES,
       '../lib/bash-timeout.ts': bashTimeout,
-      '../lib/background.ts': { BackgroundJobs: SessionJobs },
+      '../lib/background.ts': { BackgroundJobs: class extends SessionJobs {
+        constructor(pi: ExtensionAPI) {
+          super(pi);
+          bridge.jobs = this;
+          const timeout = createSessionTimeout(pi, config);
+          timeouts.set(pi, timeout);
+          timeouts.set(this, timeout);
+          pi.on('session_start', (_, ctx) => this.bind(ctx));
+        }
+      } },
       '../lib/timeout-command.ts': { ...commands, registerTimeoutCommand },
     },
     tsconfigPaths: true,
@@ -534,33 +686,24 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
   return (pi: ExtensionAPI) => {
     const wrappedPi = new Proxy(pi, {
       get(target, prop) {
-        if (!bridge.allowBackground) {
-          if (prop === 'registerCommand') return foregroundCommands(target);
-          if (prop === 'appendEntry') return (type: string, data: unknown) =>
-            target.appendEntry(type, type === 'pi-timeout:background' ? false : data);
-        }
-        if (prop === 'registerCommand' && process.env.PI_N_COMMAND_PROJECT !== undefined) {
-          // A standalone worker has no access to the selected session or its jobs.
-          const register: ExtensionAPI['registerCommand'] = (name, command) => {
-            if (name !== 'bg') return target.registerCommand(name, command);
-            target.registerCommand(name, { ...command, async handler(args, ctx) {
-              if (args.trim()) return command.handler(args, ctx);
-              const enabled = config.readTimeoutSettings().backgroundEnabled;
-              ctx.ui.notify(`Background jobs for new sessions: ${enabled ? 'on' : 'off'}`, 'info');
-            } });
-          };
-          return register;
-        }
+        if (prop === 'registerCommand') return timeoutCommands(target, bridge.allowBackground, config);
+        if (prop === 'appendEntry' && !bridge.allowBackground) return (type: string, data: unknown) =>
+          target.appendEntry(type, type === 'pi-timeout:background' ? false : data);
         if (prop === 'registerTool') {
-          return (tool: any) => {
-            if (tool?.name === 'bash' && bridge.hasBashHost()) {
-              const policy = toolPolicies.get(tool);
-              if (policy) {
-                bridge.setPolicy(policy);
-                return;
-              }
-            }
-            return target.registerTool(tool);
+          return (tool: TimeoutTool) => {
+            const policies = toolPolicies.get(tool);
+            if (!policies) return target.registerTool(tool);
+            const apply = (policy: BashTimeoutPolicy) => {
+              if (bridge.hasBashHost()) bridge.setPolicy(policy);
+              else target.registerTool(policy.definition);
+            };
+            let codeMode = false;
+            bridge.setCodeMode = active => {
+              if (codeMode === active) return;
+              apply(active ? policies.codeMode() : policies.normal);
+              codeMode = active;
+            };
+            apply(policies.normal);
           };
         }
         const value = Reflect.get(target, prop, target);
@@ -903,6 +1046,10 @@ export function installQueueIdentity() {
     // RPC subscribes before binding extensions, including after a session switch.
     if (this.sessionManager) sessionsByManager.set(this.sessionManager, this);
     return subscribe.call(this, (event) => {
+      if ('parentToolCallId' in event && event.parentToolCallId && scriptCalls.getStore()) {
+        return listener({ ...event, toolCallId: scriptToolCallId(event.toolCallId),
+          parentToolCallId: scriptToolCallId(event.parentToolCallId) });
+      }
       // An extension can serve localhost from inside the agent itself. OS job
       // and process-group checks alone cannot distinguish that from an idle host.
       if (event.type === 'agent_settled' && process.env.PI_N_AGENT_KIND === 'serial') {
