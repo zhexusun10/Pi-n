@@ -385,10 +385,10 @@ export type PlannerAgentEvent =
       piNTiming?: import('./services/turnTiming').TurnTiming;
       message?: { role: string; content?: unknown; [key: string]: unknown } }
   | { type: "message_update"; assistantMessageEvent?: PlannerAssistantUpdate; piNTiming?: import('./services/turnTiming').TurnTiming }
-  | { type: "tool_execution_start" | "tool_execution_end"; toolCallId?: string; toolName: string;
+  | { type: "tool_execution_start" | "tool_execution_end"; toolCallId?: string; parentToolCallId?: string; toolName: string;
       args?: Record<string, unknown>; argsTruncated?: boolean; durationMs?: number; isError?: boolean;
       result?: { content?: { type: string; text?: string }[]; isError?: boolean;
-        details?: { exitCode?: number | null; truncation?: { truncated?: boolean }; [key: string]: unknown } } }
+        details?: { exitCode?: number | null; bashStatus?: TranscriptItem["bashStatus"]; truncation?: { truncated?: boolean }; [key: string]: unknown } } }
   | { type: "compaction_start" | "compaction_end" | "compaction"; [key: string]: unknown }
   | { type: "entry_appended"; entry?: { type: string; [key: string]: unknown } };
 
@@ -466,6 +466,11 @@ export interface TranscriptItem {
   finalResponseCopy?: { source: string; offset: number };
   toolName?: string;
   toolCallId?: string;
+  parentToolCallId?: string;
+  /** Terminal Code Mode summary. Failed includes cancelled calls. */
+  codeModeCalls?: { total: number; failed: number };
+  /** Visible nested calls in the rendered projection, possibly only part of a page. */
+  codeModeChildren?: TranscriptItem[];
   /** Assistant content block identity before the provider finalizes a call ID. */
   toolContentIndex?: number;
   /** Generating a call is not evidence that the tool has started executing. */
@@ -489,6 +494,7 @@ export interface TranscriptItem {
   summaryOpen?: boolean;
   status?: "running" | "background" | "success" | "error" | "interrupted";
   exitCode?: number | null;
+  bashStatus?: "completed" | "failed" | "cancelled" | "timed_out";
   /** Tool-reported result truncation, never the bounded UI display preview. */
   truncated?: boolean;
   // Monotonic tool duration measured by the runtime (Pi) and relayed by the

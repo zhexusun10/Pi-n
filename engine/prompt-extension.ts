@@ -204,7 +204,14 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
       // The source session may supply its own write tool. Only wrap Pi's
       // built-in, and inherit the session's existing tool selection.
       if (pi.getAllTools().some(tool => tool.name === 'write' && tool.sourceInfo.source === 'builtin')) {
-        pi.registerTool({ ...createTrackedWriteToolDefinition(cwd), defaultActive: false });
+        const write = createTrackedWriteToolDefinition(cwd);
+        const render = write.renderResult;
+        // The native renderer expects no details. The creation flag belongs
+        // to the file activity record, including when writes overlap Bash.
+        pi.registerTool<typeof write.parameters, { piNCreatedFile: boolean } | undefined>({
+          ...write, defaultActive: false,
+          renderResult: render && ((result, ...rest) => render({ ...result, details: undefined }, ...rest)),
+        });
       }
     });
   }
@@ -263,7 +270,7 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
             },
           };
 
-          const scopedBashTool = timeoutPolicy?.createScopedTool(cwd, scopedOps)
+          const scopedBashTool = timeoutPolicy?.createScopedTool(cwd, scopedOps, view)
             ?? createBashToolDefinition(cwd, { operations: scopedOps });
           let result: any;
           let execError: any;

@@ -280,9 +280,11 @@ fn directory(path: &std::path::Path) {
     fs::write(path.join("nested/dependencies/file"), "owned").unwrap();
 }
 
+const BASH_LOG: &str = "pi-bash-0123456789abcdef.log";
+
 #[test]
 fn deletion_removes_sessions_mergers_planning_and_planner_sessions_only_for_its_owner() {
-    let (_temp, source, mut runtime) = setup();
+    let (temp, source, mut runtime) = setup();
     let id = runtime.state.run_id.clone();
     let node = Uuid::new_v4().to_string();
     let merger = Uuid::new_v4().to_string();
@@ -329,9 +331,23 @@ fn deletion_removes_sessions_mergers_planning_and_planner_sessions_only_for_its_
         .join(Uuid::new_v4().to_string());
     for path in owned.iter().chain([&unrelated]) {
         directory(path);
+        fs::write(path.join(BASH_LOG), "session log").unwrap();
     }
+    // Neither a familiar filename nor a path in tool output conveys ownership.
+    let host_log = temp.path().join(BASH_LOG);
+    let project_log = source.join(BASH_LOG);
+    fs::write(&host_log, "host").unwrap();
+    fs::write(&project_log, "project").unwrap();
+    let message = serde_json::json!({"type":"message","message":{
+        "role":"toolResult","toolName":"bash","details":{"fullOutputPath":host_log},
+        "content":[{"type":"text","text":format!("Full output: {}", project_log.display())}]
+    }});
+    fs::write(owned[0].join(format!("pi_n_{node}.jsonl")), message.to_string()).unwrap();
     runtime.delete_run(&id).unwrap();
     assert!(owned.iter().all(|path| !path.exists()));
+    assert_eq!(fs::read_to_string(host_log).unwrap(), "host");
+    assert_eq!(fs::read_to_string(project_log).unwrap(), "project");
+    assert_eq!(fs::read_to_string(unrelated.join(BASH_LOG)).unwrap(), "session log");
     assert!(unrelated.join("nested/dependencies/file").is_file());
     assert_eq!(
         fs::read_to_string(source.join("user.txt")).unwrap(),
@@ -402,12 +418,15 @@ fn shared_node_sessions_survive_until_their_last_run_is_deleted() {
     failed_execution(&mut runtime, &node);
     let session = runtime.root.join("sessions").join(&node);
     directory(&session);
+    let log = session.join(BASH_LOG);
+    fs::write(&log, "shared output").unwrap();
     runtime
         .create(graph(), runtime.state.config.clone().unwrap())
         .unwrap();
     let second = runtime.state.run_id.clone();
     failed_execution(&mut runtime, &node);
     runtime.delete_run(&first).unwrap();
+    assert_eq!(fs::read_to_string(&log).unwrap(), "shared output");
     assert!(session.is_dir());
     runtime.delete_run(&second).unwrap();
     assert!(!session.exists());
@@ -551,6 +570,10 @@ fn missing_source_cleans_recorded_workspaces_and_preserves_retired_layouts() {
                 }
                 unrelated.push(other);
             }
+            let session = runtime.root.join("planner-sessions").join(&id);
+            fs::create_dir_all(&session).unwrap();
+            let log = session.join(BASH_LOG);
+            fs::write(&log, "planner output").unwrap();
             let moved_source = temp.path().join("moved-source");
             if moved {
                 fs::rename(&source, &moved_source).unwrap();
@@ -564,6 +587,7 @@ fn missing_source_cleans_recorded_workspaces_and_preserves_retired_layouts() {
                     runtime.reset_workspace().unwrap();
                 }
             }
+            assert_eq!(log.is_file(), operation == "reset", "{operation}, moved={moved}");
             assert!(
                 owned.iter().all(|path| !path.exists()),
                 "{operation}, moved={moved}"

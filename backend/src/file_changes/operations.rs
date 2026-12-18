@@ -79,6 +79,8 @@ struct PendingEvidence {
     removal_dirs: Vec<String>,
     renames: Vec<(String, String)>,
     incomplete: bool,
+    background: bool,
+    sampling: bool,
 }
 
 #[derive(Default)]
@@ -168,19 +170,12 @@ fn covers_shell_writes(command: &str, scan: &super::BashChanges) -> bool {
 }
 
 impl ToolEvidence {
-    pub(crate) fn begin(&mut self, root: &Path, id: &str, tool: &str, args: &Value) {
+    /// False means a simple read-only command needs no post-execution probe.
+    pub(crate) fn begin(&mut self, root: &Path, id: &str, tool: &str, args: &Value) -> bool {
         if self.pending.contains_key(id) || self.finished.contains_key(id) {
-            return;
+            return true;
         }
         let alone = self.pending.is_empty();
-        for pending in self.pending.values_mut() {
-            // A second tool can delete an expanded path without naming it.
-            pending.removals.clear();
-            pending.removal_dirs.clear();
-        }
-        if self.pending.len() + self.finished.len() >= MAX_PENDING_TOOLS {
-            return;
-        }
         let worktree = root.to_string_lossy();
         let mut removal_command = None;
         let (items, incomplete) = if tool == "bash" {
@@ -190,14 +185,48 @@ impl ToolEvidence {
             }
             let scan = super::parse_bash_command_changes(command, &worktree, &worktree, "", "");
             let incomplete = !covers_shell_writes(command, &scan);
+            if !incomplete && scan.items.is_empty() && !command.contains(['<', '>']) {
+                self.complete.insert(id.to_owned());
+                return false;
+            }
             (scan.items, incomplete)
         } else {
             let items = build_tool_change_items(tool, args, &Default::default(), &worktree, &worktree, "", "");
             let incomplete = items.is_empty();
             (items, incomplete)
         };
-        let mut before = PendingEvidence { incomplete, ..Default::default() };
-        let mut budget = MAX_OPERATION_SNAPSHOT_BYTES;
+        let background = tool == "bash" && args["background"] == true;
+        let mut slots = self.finished.len();
+        for pending in self.pending.values_mut() {
+            // A second tool can delete an expanded path without naming it.
+            pending.removals.clear();
+            pending.removal_dirs.clear();
+            slots += usize::from(pending.sampling);
+        }
+        // The sample budget only bounds file contents. Retain candidate names
+        // for overlap detection even when a long job yields its snapshot slot.
+        let needs_slot = !items.is_empty() || removal_command.is_some();
+        if needs_slot && !background && slots >= MAX_PENDING_TOOLS {
+            if let Some((_, active)) = self.pending.iter_mut()
+                .filter(|(_, p)| p.background && p.sampling)
+                .min_by(|(a, _), (b, _)| a.cmp(b))
+            {
+                for (_, snapshot) in active.paths.values_mut() {
+                    *snapshot = None;
+                }
+                active.incomplete = true;
+                active.sampling = false;
+                slots -= 1;
+            }
+        }
+        let sampling = needs_slot && slots < MAX_PENDING_TOOLS;
+        let mut before = PendingEvidence {
+            incomplete: incomplete || (needs_slot && !sampling),
+            background,
+            sampling,
+            ..Default::default()
+        };
+        let mut budget = sampling.then_some(MAX_OPERATION_SNAPSHOT_BYTES);
         for item in items {
             if item.status == "renamed" {
                 if let Some(old_path) = item
@@ -220,7 +249,7 @@ impl ToolEvidence {
         }
         before.incomplete |= before.paths.len() >= MAX_OPERATION_SNAPSHOT_PATHS
             || before.paths.values().any(|(_, s)| s.is_none());
-        if let Some(command) = removal_command {
+        if let (Some(command), Some(mut budget)) = (removal_command, budget) {
             let discovered = super::bash_removals::discover(root, command, &worktree);
             let mut all_sampled = true;
             for path in discovered.files {
@@ -244,6 +273,7 @@ impl ToolEvidence {
             }
         }
         self.pending.insert(id.to_owned(), before);
+        true
     }
 
     fn capture(
@@ -251,7 +281,7 @@ impl ToolEvidence {
         root: &Path,
         paths: &mut Paths,
         item: FileChangeItem,
-        budget: &mut usize,
+        budget: &mut Option<usize>,
     ) {
         if paths.len() >= MAX_OPERATION_SNAPSHOT_PATHS || paths.contains_key(&item.path) {
             return;
@@ -268,7 +298,7 @@ impl ToolEvidence {
         let snapshot = if overlaps {
             None
         } else {
-            probe(root, &item.path, budget)
+            budget.as_mut().and_then(|remaining| probe(root, &item.path, remaining))
         };
         paths.insert(item.path.clone(), (item, snapshot));
     }

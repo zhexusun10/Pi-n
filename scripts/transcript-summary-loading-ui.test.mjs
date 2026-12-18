@@ -253,6 +253,72 @@ test("collapsed summary rows with raw ranges hydrate only the clicked group with
   } finally { await context.close(); }
 });
 
+test("Code Mode groups nested calls inside a summary and loads only the opened result", { timeout: 30_000 }, async () => {
+  const parent = { toolCallId: "script", toolName: "codemode" };
+  const reads = ["first.md", "second.md"].map((path, index) => ({
+    toolName: "read", toolCallId: `script/${index + 1}`, parentToolCallId: parent.toolCallId,
+    args: { path }, isError: index === 1, range: index ? [1400, 2400] : [200, 1200],
+  }));
+  const summary = [
+    { type: "tool_execution_start", ...parent, args: { code: "return await Promise.all(tasks)" } },
+    ...reads.flatMap(({ range, ...read }) => [
+      { type: "tool_execution_start", ...read },
+      { type: "tool_execution_end", ...read, piNBodyOmitted: true, piNRawRange: range },
+    ]),
+    { type: "tool_execution_end", ...parent, result: { details: { piNCalls: { total: 2, failed: 1 } } } },
+  ].map(event => JSON.stringify(event)).join("\n") + "\n";
+  const requests = [];
+  const context = await ui.browser.newContext({ locale: "en-US", reducedMotion: "reduce" });
+  await context.addInitScript(() => localStorage.setItem("pi_n_collapse_cards_v1", "1"));
+  const page = await context.newPage();
+  await context.route("**/api/*", async route => {
+    const command = new URL(route.request().url()).pathname.slice(5);
+    const { runId, executionId, executionIds, ranges, summaryOnly } = route.request().postDataJSON();
+    if (command === "get_execution_output") {
+      requests.push(ranges ?? (summaryOnly ? "summary" : "full"));
+      const content = ranges ? ranges.map(([start]) => {
+        const { range, ...read } = reads.find(item => item.range[0] === start);
+        return JSON.stringify({ type: "tool_execution_end", ...read, piNRawRange: range,
+          result: { content: [{ type: "text", text: `Contents of ${read.args.path}` }] } }) + "\n";
+      }).join("") : summary;
+      return route.fulfill({ json: { result: { runId, executionId, content, totalBytes: 3000, complete: true,
+        status: "completed", startOffset: ranges?.[0][0] ?? 0, nextOffset: ranges?.at(-1)[1] ?? 3000,
+        summaryOnly: !ranges, projection: ranges ? "hydrated" : "summary" } } });
+    }
+    if (command === "get_file_changes") {
+      const summary = await page.evaluate(() => window.changesAudit.summary);
+      return route.fulfill({ json: { result: { runId, executionIds: executionIds ?? null, executionId: null, summary } } });
+    }
+    return route.fulfill({ json: { result: {} } });
+  });
+  try {
+    await page.goto(`${ui.origin}/__changes?mode=node&settled=1&bytes=3000`, { waitUntil: "domcontentloaded" });
+    await page.locator(".initial-query-scroll.conversation-ready").waitFor();
+    await page.getByTestId("activity-summary-trigger").click();
+    const header = page.locator(".codemode > .tool-call-header");
+    const children = page.locator(".codemode-children .tool-call-header");
+    await expect(page.getByTestId("tool-call-card")).toHaveCount(1);
+    await header.click();
+    await expect(children).toHaveCount(2);
+    assert.deepEqual(requests, ["summary"]);
+    const filter = page.locator(".codemode-filter");
+    await filter.click();
+    await expect(children).toHaveCount(1);
+    await expect(children.first()).toContainText("second.md");
+    await children.first().press("Enter");
+    await expect(page.getByText("Contents of second.md")).toBeVisible();
+    await header.click();
+    await expect(children).toHaveCount(0);
+    await header.click();
+    await expect(filter).toHaveAttribute("aria-pressed", "true");
+    await expect(children).toHaveCount(1);
+    await filter.click();
+    await expect(children.nth(1)).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByText("Contents of second.md")).toBeVisible();
+    assert.deepEqual(requests, ["summary", [reads[1].range]]);
+  } finally { await context.close(); }
+});
+
 test("expanded settled history uses CardShell projection and hydrates large cards on click", { timeout: 30_000 }, async () => {
   const requests = [];
   const cardsShellLog = [
@@ -363,7 +429,14 @@ test("expanded settled history uses CardShell projection and hydrates large card
   } finally { await context.close(); }
 });
 
-test("already-expanded running tool card inside a collapsed summary auto-hydrates its omitted result on completion", { timeout: 30_000 }, async () => {
+test("already-expanded running tool card inside a collapsed summary auto-hydrates its omitted result on completion", { timeout: 30_000 },
+  () => checkRunningToolResult(false));
+
+test("Code Mode reopens a nested result that arrived while the script was folded", { timeout: 30_000 },
+  () => checkRunningToolResult(true));
+
+async function checkRunningToolResult(nested) {
+  const parent = nested ? { parentToolCallId: "script" } : {};
   const step1Summary = [
     JSON.stringify({ type: "tool_execution_start", toolCallId: "hyd-t1", toolName: "bash", args: { command: "echo first" } }),
     JSON.stringify({
@@ -375,11 +448,13 @@ test("already-expanded running tool card inside a collapsed summary auto-hydrate
       piNBodyOmitted: true,
       piNRawRange: [100, 220],
     }),
-    JSON.stringify({ type: "tool_execution_start", toolCallId: "hyd-t2", toolName: "bash", args: { command: "npm run verify" } }),
+    ...(nested ? [JSON.stringify({ type: "tool_execution_start", toolCallId: "script", toolName: "codemode",
+      args: { code: "return await tools.bash({ command: 'npm run verify' })" } })] : []),
+    JSON.stringify({ type: "tool_execution_start", ...parent, toolCallId: "hyd-t2", toolName: "bash", args: { command: "npm run verify" } }),
   ].join("\n") + "\n";
   const step2Suffix = JSON.stringify({
     type: "tool_execution_end",
-    toolCallId: "hyd-t2",
+    ...parent, toolCallId: "hyd-t2",
     toolName: "bash",
     isError: false,
     result: { details: { exitCode: 0 } },
@@ -416,7 +491,7 @@ test("already-expanded running tool card inside a collapsed summary auto-hydrate
           } else if (start === 300) {
             lines.push(JSON.stringify({
               type: "tool_execution_end",
-              toolCallId: "hyd-t2",
+              ...parent, toolCallId: "hyd-t2",
               toolName: "bash",
               isError: false,
               result: { content: [{ type: "text", text: "HYDRATED_T2_LIVE_RESULT_OK" }], details: { exitCode: 0 } },
@@ -466,19 +541,33 @@ test("already-expanded running tool card inside a collapsed summary auto-hydrate
     await expect(toolCards).toHaveCount(2);
 
     // Open the currently running second tool card before its result arrives.
-    const tool2Header = toolCards.nth(1).locator(".tool-call-header");
+    const scriptHeader = page.locator(".codemode > .tool-call-header");
+    if (nested) await scriptHeader.click();
+    const secondTool = nested ? page.locator(".nested-call") : toolCards.nth(1);
+    const tool2Header = secondTool.locator(".tool-call-header");
     await tool2Header.click();
     await page.waitForTimeout(260);
     await expect(tool2Header).toHaveAttribute("aria-expanded", "true");
+
+    if (nested) {
+      await expect(scriptHeader).toContainText("1 running");
+      await scriptHeader.click();
+      await expect(tool2Header).toHaveCount(0);
+    }
 
     // Now tool 2 completes in summary projection with piNBodyOmitted + piNRawRange.
     stage = 2;
     await page.evaluate(() => window.changesAudit.update());
 
+    if (nested) {
+      await expect(scriptHeader).not.toContainText("1 running");
+      assert.ok(!hydratedRanges.flat().some(([start]) => start === 300));
+      await scriptHeader.click();
+    }
     await expect(tool2Header).toHaveAttribute("aria-expanded", "true");
-    await expect(toolCards.nth(1)).toContainText("HYDRATED_T2_LIVE_RESULT_OK");
+    await expect(secondTool).toContainText("HYDRATED_T2_LIVE_RESULT_OK");
     assert.ok(hydratedRanges.some(ranges => ranges.some(([start, end]) => start === 300 && end === 480)),
       `expected targeted range hydration for completed running tool: ${JSON.stringify(hydratedRanges)}`);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
-});
+}

@@ -12,7 +12,7 @@ import {
   type NoticeTrackerState,
 } from "./transcriptNotices";
 import { settleInterruptedItems } from "./transcriptSettle";
-import { upsertToolCall, toolNameUpdate } from "./toolCallUpdates";
+import { codeModeSummary, upsertToolCall, toolNameUpdate } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
 import { toolResultStatus } from "./toolOutput";
 import { appendItemDelta, backfillAssistantText, markAssistantReply, markFirstText } from "./transcriptUpdates";
@@ -71,15 +71,15 @@ function appendErrorItem(items: TranscriptItem[], errorMsg: string): TranscriptI
   ];
 }
 
-export function settlePlannerTurn(prev: PlannerStreamState): PlannerStreamState {
-  const items = settleInterruptedItems(prev.items);
+export function settlePlannerTurn(prev: PlannerStreamState, boundary: "turn" | "execution" = "turn"): PlannerStreamState {
+  const items = settleInterruptedItems(prev.items, boundary);
   if (items === prev.items && !prev.plannerThinkingActive && prev.plannerMessageStart === items.length) return prev;
   return { ...prev, items, tools: items.filter(item => item.type === "tool_call"),
     plannerThinkingActive: false, plannerMessageStart: items.length };
 }
 
 export function stopPlannerStream(prev: PlannerStreamState): PlannerStreamState {
-  return { ...settlePlannerTurn(prev), stage: "stopped", startedAt: undefined, compacting: false };
+  return { ...settlePlannerTurn(prev, "execution"), stage: "stopped", startedAt: undefined, compacting: false };
 }
 
 export function appendPlannerError(
@@ -273,7 +273,7 @@ export function applyPlannerAssistantMessageEnd(
     }
   });
   if (failureStopReason === "error" || failureStopReason === "aborted") {
-    items = settleInterruptedItems(items);
+    items = settleInterruptedItems(items, "turn");
     if (failureStopReason === "error" && failureMessage) items = appendErrorItem(items, failureMessage);
   }
   const noticeTracker: NoticeTrackerState = { ...prev.noticeTracker };
@@ -302,6 +302,7 @@ export function applyPlannerToolExecutionStart(
 ): PlannerStreamState {
   const items = upsertToolCall(closeThinkingItems(prev.items), {
     toolCallId: pEvent.toolCallId,
+    parentToolCallId: pEvent.parentToolCallId,
     toolName: pEvent.toolName,
     args: pEvent.args,
     argsTruncated: !!pEvent.argsTruncated,
@@ -327,12 +328,16 @@ export function applyPlannerToolExecutionEnd(
   const updateTool = (t: TranscriptItem): TranscriptItem => {
     const toolName = toolNameUpdate(t.toolName, pEvent.toolName);
     const status = toolResultStatus(toolName, pEvent.result?.details, resText, isErr);
+    const codeModeCalls = codeModeSummary(toolName, pEvent.result?.details);
     return {
       ...t,
       toolName,
+      ...(pEvent.parentToolCallId ? { parentToolCallId: pEvent.parentToolCallId } : {}),
+      ...(codeModeCalls ? { codeModeCalls } : {}),
       ...settledFileActivity(t, toolName, pEvent, pEvent.result?.details?.piNCreatedFile, isErr),
       result: resText,
       exitCode,
+      bashStatus: pEvent.result?.details?.bashStatus,
       truncated: status !== "background" && truncated,
       durationMs: status === "background" ? undefined : typeof pEvent.durationMs === "number" ? pEvent.durationMs : t.durationMs,
       isError: status === "error",

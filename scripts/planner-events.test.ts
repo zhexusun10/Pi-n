@@ -35,6 +35,21 @@ function request(expectedRunId?: string) {
 
 const snapshot: Snapshot = { ...emptySnapshot, runId: "run", graph: { originalGoal: "goal", nodes: [{ id: "task", task: "server" }], edges: [] } };
 
+test("live Planner keeps background Bash running until its own result", () => {
+  const run = request();
+  const call = { toolName: "bash", toolCallId: "job" };
+  run.agent({ ...call, type: "tool_execution_start", args: { command: "test", background: true } });
+  run.agent({ type: "agent_end" });
+  run.agent({ type: "agent_settled" });
+  run.agent({ type: "message_start", message: { role: "assistant" } });
+  assert.equal(run.stream().tools[0].status, "running");
+  run.agent({ ...call, type: "tool_execution_end", isError: true, durationMs: 1300,
+    result: { content: [{ type: "text", text: "Full output: job.log" }],
+      details: { bashStatus: "failed", exitCode: 7, truncation: { truncated: false } } } });
+  assert.deepEqual(run.stream().tools.map(t => [t.args?.command, t.status, t.exitCode, t.truncated, t.durationMs]),
+    [["test", "error", 7, false, 1300]]);
+});
+
 test("sending a project draft leaves unrelated unbound files and previews intact", () => {
   const drafts = new ComposerDrafts();
   const file = new File(["preview"], "image.png");

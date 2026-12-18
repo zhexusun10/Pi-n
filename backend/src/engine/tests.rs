@@ -354,9 +354,9 @@ from pathlib import Path
 
 def emit(**event): print(json.dumps(event), flush=True)
 
-def observe(phase):
+def observe(phase, call='tool'):
     emit(type='extension_ui_request', method='confirm', title='pi-n:tool-file-evidence:v1',
-         id=phase, message=json.dumps({'phase':phase,'id':'tool','tool':'bash','args':args}))
+         id=phase, message=json.dumps({'phase':phase,'id':call,'tool':'bash','args':args}))
     assert json.loads(sys.stdin.readline()) == {'type':'extension_ui_response','confirmed':True,'id':phase}
 
 prompt = json.loads(sys.stdin.readline())
@@ -366,6 +366,24 @@ observe('begin')
 Path('file.txt').write_text('old\nnew\n', encoding='utf-8')
 observe('finish')
 emit(type='tool_execution_end', toolCallId='tool', toolName='bash')
+args = {'command':'cat input > late.txt', 'background':True}
+emit(type='tool_execution_start', toolCallId='later', toolName='bash', args=args)
+observe('begin', 'later')
+Path('late.txt').write_text('first\n', encoding='utf-8')
+emit(type='pi_n_bash_jobs', pending=1, waking=False, toolCallId='later')
+# A third-party hook can replace the receipt and request an early finish.
+observe('finish', 'later')
+receipt = {'details':{}, 'content':[{'type':'text','text':'receipt-only'}]}
+emit(type='tool_execution_end', toolCallId='later', toolName='bash', result=receipt)
+emit(type='message_end', message=dict(role='toolResult', toolName='bash', toolCallId='later', **receipt))
+emit(type='agent_settled')
+# Force the host to process the receipt before the late write.
+observe('discard', 'barrier')
+Path('late.txt').write_text('first\nsecond\n', encoding='utf-8')
+if prompt['message'] == 'crash': sys.exit(1)
+emit(type='pi_n_bash_result', toolCallId='later', isError=True, durationMs=900,
+     result={'details':{'exitCode':7,'bashStatus':'failed','truncation':{'truncated':False}}})
+emit(type='pi_n_bash_jobs', pending=0, waking=False)
 emit(type='message_end', message={'role':'assistant','content':[{'type':'text','text':'Done'}]})
 emit(type='agent_settled')
 sys.stdin.read()
@@ -376,13 +394,12 @@ sys.stdin.read()
         "piArgs": ["-u", script.to_str().unwrap()],
     }))
     .unwrap();
-    let mut output = String::new();
-    run_pi(
+    let launch = |task: &str, output: &mut String| run_pi(
         PiRequest {
             role: PiRole::NodeAgent,
             config: &config,
             cwd: temp.path(),
-            task: "test",
+            task,
             // Without an execution ID, node RPC uses only the directory basename.
             session_dir: &temp.path().join("tool-file-evidence"),
             extension: None,
@@ -397,13 +414,29 @@ sys.stdin.read()
             ],
         },
         |line| output.push_str(&line),
-    )
-    .unwrap();
+    );
+    let mut output = String::new();
+    launch("test", &mut output).unwrap();
     assert!(!output.contains("extension_ui_request"));
     let root = temp.path().to_str().unwrap();
     let summary =
         crate::file_changes::parse_jsonl_file_changes(&output, "worker", "exec", root, root, false);
-    assert_eq!((summary.total_files, summary.total_additions), (1, 1));
+    assert_eq!((summary.total_files, summary.total_additions), (2, 3));
+    assert!(!output.contains("receipt-only") && !output.contains("pi_n_bash_result"));
+    let ends: Vec<_> = output.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|e| e["type"] == "tool_execution_end" && e["toolCallId"] == "later").collect();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0]["result"]["details"]["exitCode"], 7);
+    assert_eq!(ends[0]["piNFileEvidence"]["late.txt"]["item"]["additions"], 2);
+
+    fs::remove_file(temp.path().join("late.txt")).unwrap();
+    output.clear();
+    assert!(launch("crash", &mut output).is_err());
+    let interrupted = output.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|e| e["type"] == "tool_execution_end" && e["toolCallId"] == "later").unwrap();
+    assert_eq!(interrupted["isError"], true);
+    assert_eq!(interrupted["piNFileCoverageIncomplete"], true);
+    assert_eq!(interrupted["piNFileEvidence"]["late.txt"]["item"]["additions"], 2);
 }
 
 #[cfg(feature = "fixture")]
@@ -1637,6 +1670,23 @@ sys.exit(3)  # Windows fail-fast teardown cannot be represented portably; any no
     assert!(events.contains("\"success\":false"));
 }
 
+#[test]
+fn background_bash_ignores_duplicate_completions_and_late_receipts() {
+    let mut jobs = host::BackgroundBash::default();
+    let launch = serde_json::json!({"pending":1, "toolCallId":"slow"});
+    let receipt = serde_json::json!({"type":"tool_execution_end","toolName":"bash","toolCallId":"slow"});
+    jobs.update(&launch);
+    assert_eq!(jobs.interrupted().collect::<Vec<_>>(), vec!["slow"]);
+    assert!(!jobs.finish("unrelated"));
+    assert!(jobs.finish("slow"));
+    jobs.update(&launch);
+    assert!(!jobs.finish("slow"));
+    assert!(jobs.is_intermediate(&receipt));
+    assert!(jobs.interrupted().next().is_none());
+    assert!(!jobs.is_intermediate(&serde_json::json!({"type":"tool_execution_start","toolCallId":"slow"})));
+    assert!(!jobs.is_intermediate(&receipt));
+}
+
 #[cfg(feature = "fixture")]
 #[test]
 fn background_bash_keeps_rpc_until_stop_or_wake_and_rejects_lost_work() {
@@ -1675,6 +1725,13 @@ if scenario == 'lost':
     emit(type='agent_start')
     sys.exit(0) # clean exit with no new assistant message
 if scenario == 'error': emit(type='pi_n_bash_jobs', pending=0, waking=False, failed=True)
+if scenario in ('partial_delivery', 'retry'):
+    # One wake is still in progress after another job's delivery resolves.
+    emit(type='pi_n_bash_jobs', pending=0, waking=True, failed=scenario == 'partial_delivery')
+    emit(type='agent_start')
+    emit(type='message_end', message={'role':'assistant','stopReason':'error','errorMessage':'transient'})
+    answer('recovered')
+    emit(type='pi_n_bash_jobs', pending=0, waking=False, failed=False)
 sys.stdin.read()
 "#).unwrap();
     let config: Config = serde_json::from_value(serde_json::json!({
@@ -1723,6 +1780,8 @@ sys.stdin.read()
     assert!(launch("crash").unwrap_err().contains("background Bash"));
     assert!(launch("lost").unwrap_err().contains("background Bash"));
     assert!(launch("error").unwrap_err().contains("deliver"));
+    assert!(launch("partial_delivery").unwrap_err().contains("deliver"));
+    assert_eq!(launch("retry").unwrap(), "recovered");
 }
 
 #[cfg(feature = "fixture")]

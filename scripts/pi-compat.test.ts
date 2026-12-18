@@ -1098,6 +1098,41 @@ test('background Bash waits for compaction and the end of settlement before waki
   }
 });
 
+test('background Bash still wakes the session if Planner cannot format its display', { timeout: 10_000 }, async t => {
+  const { createHarness } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  t.after(installQueueIdentity());
+  const prior = process.env.PI_TIMEOUT_SETTINGS;
+  const dir = mkdtempSync(join(tmpdir(), 'pi-n-display-'));
+  process.env.PI_TIMEOUT_SETTINGS = join(dir, 'timeout.json');
+  t.after(() => {
+    if (prior === undefined) delete process.env.PI_TIMEOUT_SETTINGS; else process.env.PI_TIMEOUT_SETTINGS = prior;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const bridge = createBashTimeoutBridge('planner');
+  const harness = await createHarness({ extensionFactories: [
+    { path: bundledSimpleTimeout, factory: await loadBundledSimpleTimeout(bridge) },
+  ] });
+  t.after(() => harness.cleanup());
+  const { session } = harness;
+  await session.bindExtensions({ mode: 'rpc' });
+  const delivered = Promise.withResolvers<string>();
+  session.sendCustomMessage = async message => { delivered.resolve(String(message.content)); };
+  let projections = 0;
+  const tool = bridge.getPolicy()!.createScopedTool(dir, createLocalBashOperations(), () => {
+    projections++;
+    throw new Error('display mapping failed');
+  });
+  const result = await tool.execute('job', { command: 'sleep 1; printf delivered', background: true },
+    undefined, undefined, { cwd: dir, sessionManager: session.sessionManager } as any);
+  try {
+    assert.ok(result.details?.jobId);
+    assert.match(await delivered.promise, /delivered\n<\/background-result>$/);
+    assert.equal(projections, 1);
+  } finally {
+    if (result.details?.fullOutputPath) rmSync(result.details.fullOutputPath, { force: true });
+  }
+});
+
 test('bundled pi-trim replaces Pi^n prompt trimming', async () => {
   const prompt = [
     'You are an expert coding assistant operating inside pi, a coding agent harness. You help users by reading files.',

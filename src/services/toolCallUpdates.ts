@@ -19,8 +19,26 @@ export function findToolCallIndex(items: readonly TranscriptItem[], toolCallId?:
     (!item.toolCallId || !toolCallId || item.toolCallId === toolCallId));
 }
 
+/** Raw events include nested arguments and errors. Keep just the same counts
+ * as the compact transcript so large batches do not duplicate child data. */
+export function codeModeSummary(toolName: string, details?: {
+  calls?: unknown; piNCalls?: { total: number; failed: number };
+}): TranscriptItem["codeModeCalls"] {
+  if (toolName !== "codemode") return;
+  const counts = details?.piNCalls;
+  if (counts && Number.isSafeInteger(counts.total) && Number.isSafeInteger(counts.failed) &&
+      counts.failed >= 0 && counts.failed <= counts.total) return { total: counts.total, failed: counts.failed };
+  if (!Array.isArray(details?.calls)) return;
+  let failed = 0;
+  for (const call of details.calls) {
+    if (call?.status === "error" || call?.status === "cancelled") failed++;
+  }
+  return { total: details.calls.length, failed };
+}
+
 export interface ToolCallUpdate {
   toolCallId?: string;
+  parentToolCallId?: string;
   toolName?: string;
   args?: Record<string, any>;
   argsTruncated?: boolean;
@@ -54,6 +72,7 @@ export function upsertToolCall(items: TranscriptItem[], update: ToolCallUpdate, 
   const item: TranscriptItem = {
     ...(existing ?? { id: id || `tool_${createUuid()}`, type: "tool_call", status: "running", timestamp: Date.now() }),
     toolCallId: id || existing?.toolCallId,
+    ...(update.parentToolCallId ? { parentToolCallId: update.parentToolCallId } : {}),
     toolName: toolNameUpdate(existing?.toolName, update.toolName),
     args: update.args && Object.keys(update.args).length ? update.args : existing?.args || {},
     argsTruncated: existing?.argsTruncated || update.argsTruncated || undefined,

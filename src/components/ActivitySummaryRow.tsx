@@ -160,6 +160,7 @@ const SummaryChildCard = memo(function SummaryChildCard({
   defaultThinkingExpanded = false,
   showNotices = false,
   revealNoticeSeparately = false,
+  getChildExpanded, onChildResize, onChildExpandedChange,
   onExpandedChange,
 }: {
   item: TranscriptItem;
@@ -167,6 +168,9 @@ const SummaryChildCard = memo(function SummaryChildCard({
   defaultThinkingExpanded?: boolean;
   showNotices?: boolean;
   revealNoticeSeparately?: boolean;
+  getChildExpanded?: ActivitySummaryRowProps["getChildExpanded"];
+  onChildResize?: ActivitySummaryRowProps["onChildResize"];
+  onChildExpandedChange?: ActivitySummaryRowProps["onChildExpandedChange"];
   onExpandedChange: (id: string, expanded: boolean, card?: HTMLElement) => void;
 }) {
   const expand = useCallback(
@@ -179,7 +183,8 @@ const SummaryChildCard = memo(function SummaryChildCard({
       : <TranscriptNoticeCard item={item} expanded={expanded} onExpandedChange={expand} animateAppear={false} />;
   }
   if (item.type === "tool_call") {
-    return <ToolCallCard item={item} expanded={expanded} onExpandedChange={expand} animateAppear={false} />;
+    return <ToolCallCard item={item} expanded={expanded} onExpandedChange={expand} animateAppear={false}
+      getChildExpanded={getChildExpanded} onChildResize={onChildResize} onChildExpandedChange={onChildExpandedChange} />;
   }
   if (item.type === "compaction") {
     return <CompactedCard item={item} showCost={showNotices} expanded={expanded} onExpandedChange={expand} animateAppear={false} />;
@@ -364,6 +369,7 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
           defaultThinkingExpanded={defaultThinkingExpanded}
           showNotices={showNotices}
           revealNoticeSeparately={child.type === "notice" && keepBodyExpanded}
+          getChildExpanded={getChildExpanded} onChildResize={onChildResize} onChildExpandedChange={onChildExpandedChange}
           onExpandedChange={handleChildExpanded}
         />
       ))}

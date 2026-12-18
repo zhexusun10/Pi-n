@@ -128,59 +128,13 @@ pub(super) fn release_if_idle(
 pub(super) struct BackgroundBash {
     pub(super) active: bool,
     pub(super) waking: bool,
+    // Keep completed IDs too. A slow tool_result hook can emit the launch
+    // receipt after the command has already reported its final result.
+    reported: std::collections::BTreeMap<String, bool>,
     notice: Option<crate::activity::ActivityGuard>,
-    calls: HashMap<String, String>,
-    early: HashMap<String, Value>,
 }
 
 impl BackgroundBash {
-    // The extension may finish while Pi is still running asynchronous tool_result
-    // hooks. In that case replace the delayed receipt instead of ending the card
-    // before it has been launched. This projection never goes back to Pi.
-    pub(super) fn project(&mut self, event: &mut Value) -> bool {
-        let (id, mut result) = match event["type"].as_str() {
-            Some("pi_n_bash_finished") => {
-                let Some(job) = event["jobId"].as_str() else { return false };
-                let Some(id) = self.calls.remove(job) else {
-                    self.early.insert(job.to_owned(), event.take());
-                    return false;
-                };
-                (id, event.take())
-            }
-            Some("tool_execution_end") if event["toolName"] == "bash"
-                && event["result"]["details"]["piNBackgroundPending"] == true =>
-            {
-                let (Some(job), Some(id)) = (
-                    event["result"]["details"]["jobId"].as_str(),
-                    event["toolCallId"].as_str(),
-                ) else { return true };
-                let Some(result) = self.early.remove(job) else {
-                    self.calls.insert(job.to_owned(), id.to_owned());
-                    return true;
-                };
-                (id.to_owned(), result)
-            }
-            Some("agent_settled") => {
-                // Nested tools may have no top-level card to update.
-                self.early.clear();
-                return true;
-            }
-            _ => return true,
-        };
-        *event = serde_json::json!({
-            "type": "tool_execution_end", "toolName": "bash", "toolCallId": id,
-            "isError": result["status"] == "failed", "durationMs": result["durationMs"],
-            "result": {
-                "content": [{"type": "text", "text": result["text"].take()}],
-                "details": {
-                    "backgroundStatus": result["status"], "exitCode": result["exitCode"],
-                    "truncation": {"truncated": result["truncated"] == true},
-                }
-            }
-        });
-        true
-    }
-
     pub(super) fn holds_rpc(&self, failed: bool) -> bool {
         // Failed turns shut down remaining commands, but never detach in the
         // middle of an already requested wake, even if the prior turn failed.
@@ -189,10 +143,47 @@ impl BackgroundBash {
 
     pub(super) fn update(&mut self, event: &Value) {
         if let Some(count) = event["pending"].as_u64() {
+            if let Some(id) = event["toolCallId"].as_str().filter(|id| !id.is_empty()) {
+                self.reported.entry(id.to_owned()).or_insert(false);
+            }
             self.active = count != 0;
             // Absolute state makes repeated frames idempotent. Only the
             // owning extension can acknowledge its own delivery.
             self.waking = event["waking"] == true;
+        }
+    }
+
+    pub(super) fn owns(&self, id: &str) -> bool {
+        self.reported.contains_key(id)
+    }
+
+    pub(super) fn finish(&mut self, id: &str) -> bool {
+        self.reported.get_mut(id).is_some_and(|done| !std::mem::replace(done, true))
+    }
+
+    pub(super) fn interrupted(&self) -> impl Iterator<Item = &str> {
+        self.reported.iter().filter_map(|(id, done)| (!done).then_some(id.as_str()))
+    }
+
+    pub(super) fn is_intermediate(&mut self, event: &Value) -> bool {
+        if event["type"] == "tool_execution_start" {
+            if let Some(id) = event["toolCallId"].as_str() {
+                self.reported.remove(id);
+            }
+            return false;
+        }
+        let receipt = |value: &Value| {
+            value["toolName"] == "bash" && value["toolCallId"].as_str().is_some_and(|id| self.owns(id))
+        };
+        match event["type"].as_str() {
+            Some("tool_execution_end") => receipt(event),
+            Some("message_start" | "message_end" | "message") => {
+                let msg = &event["message"];
+                (msg["role"] == "toolResult" && receipt(msg))
+                    || (msg["role"] == "custom" && msg["customType"] == "bash-background-result"
+                        && msg["display"] == false)
+            }
+            _ => false,
         }
     }
 

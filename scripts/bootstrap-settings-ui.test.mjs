@@ -423,9 +423,12 @@ test("Harness navigation opens the persisted MCP Code Mode switch", async () => 
     if (body.operation === "mcp_catalog") {
       if (++reads === 2) await refresh.promise;
       assert.equal(body.repository, repository);
-      await route.fulfill({ json: { result: { errorCount: 0, servers: [
-        { name: "docs", enabled: false, sources: ["global", "project"] },
-      ] } } });
+      const override = reads === 2;
+      await route.fulfill({ json: { result: { errorCount: 0, autoEnableCodemode: enabled && !override,
+        policySource: override ? "project" : undefined, needsManualDiscovery: override, servers: [
+          { name: "docs", enabled: false, sources: ["global", "project"], exposure: "direct" },
+          { name: "search", enabled: true, sources: ["dedicated"], exposure: enabled ? "codemode" : "deferred", hasToolOverrides: true },
+        ] } } });
       return true;
     }
     if (body.operation === "set_enabled") {
@@ -445,6 +448,9 @@ test("Harness navigation opens the persisted MCP Code Mode switch", async () => 
     await row.waitFor();
     assert.match(await row.innerText(), /Global Pi → Project/);
     assert.match(await row.innerText(), /Disabled/);
+    assert.match(await row.innerText(), /Direct call/);
+    const search = page.locator(".project-mcp-servers li").filter({ hasText: "search" });
+    assert.match(await search.innerText(), /Code Mode · Per-tool overrides/);
     const reload = page.getByRole("button", { name: "Refresh MCP server list" });
     await reload.click();
     await until(() => reads === 2);
@@ -452,9 +458,13 @@ test("Harness navigation opens the persisted MCP Code Mode switch", async () => 
     assert.equal(await reload.isDisabled(), true);
     refresh.resolve();
     await until(() => reload.isEnabled());
+    await page.getByText(/mcp.json file for Project disables/).waitFor();
+    await page.getByRole("alert").filter({ hasText: "Enable Code Mode manually" }).waitFor();
     assert.equal(await page.getByRole("checkbox", { name: /^Limit Bash output\b/ }).count(), 0);
     await toggle.uncheck();
     await until(() => !enabled && toggle.isEnabled());
+    await search.getByText(/Tool search · Per-tool overrides/).waitFor();
+    assert.equal(await page.getByText(/Enable Code Mode manually/).count(), 0);
     await page.locator(".settings-modal").getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     await openSettings(page);

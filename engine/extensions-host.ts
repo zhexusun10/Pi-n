@@ -6,7 +6,7 @@ import { root, verifyRuntimeBaseline } from '../scripts/pi-baseline.mjs';
 try {
   verifyRuntimeBaseline({ installationRoot: root });
   const directory = configureAgentDir();
-  const { extensionCatalog, globalAgentDir, setExtensionEnabled } = await import('./global-extensions.ts');
+  const { extensionCatalog, globalAgentDir, mcpAutoCodemodePreference, setExtensionEnabled } = await import('./global-extensions.ts');
   const request = JSON.parse(readFileSync(0, 'utf8'));
   if (!request || typeof request !== 'object' || request.version !== 1) throw new Error('Invalid extension request');
   const { webSearchSettings } = await import('./web-search-settings.ts');
@@ -17,7 +17,7 @@ try {
     result = await webSearchSettings(directory, request.change);
   } else if (request.operation === 'mcp_catalog' && typeof request.repository === 'string') {
     const { projectMcpCatalog } = await import('./mcp-config.ts');
-    result = projectMcpCatalog(globalAgentDir(), directory, request.repository);
+    result = projectMcpCatalog(globalAgentDir(), directory, request.repository, mcpAutoCodemodePreference(directory));
   } else if (request.operation === 'set_enabled' && typeof request.id === 'string' && typeof request.enabled === 'boolean') {
     if (request.keenablePublic !== undefined && typeof request.keenablePublic !== 'boolean') {
       throw new Error('Invalid extension operation');

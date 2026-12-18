@@ -13,6 +13,43 @@ pub(super) struct ToolOutputProjection {
     ended_tool_calls: HashSet<String>,
 }
 
+// Serial Bash reports the exit code only on structuredContent. Save its
+// scalar metadata before dropping the duplicate output. Native details win
+// when Pi clipped the text preview but retained a larger structured result.
+fn project_bash_metadata(result: &mut Value) {
+    let structured = &result["structuredContent"];
+    let exit_code = structured["exit_code"].as_i64();
+    let truncated = structured["truncated"].as_bool();
+    if exit_code.is_none() && truncated.is_none() {
+        return;
+    }
+    let details = &mut result["details"];
+    if !details.is_object() && !details.is_null() {
+        return;
+    }
+    if let Some(code) = exit_code.filter(|_| details["exitCode"].is_null()) {
+        details["exitCode"] = code.into();
+    }
+    if let Some(flag) = truncated.filter(|_| details["truncation"].is_null()) {
+        details["truncation"] = json!({"truncated": flag});
+    }
+}
+
+// Each child already has its own execution events. Keep the parent summary
+// without repeating all child arguments in the result and message_end.
+fn project_codemode(result: &mut Value) {
+    let Some(counts) = crate::compact_transcript::codemode_counts(&result["details"]) else {
+        return;
+    };
+    if let Some(details) = result["details"].as_object_mut() {
+        details.remove("calls");
+        details.insert("piNCalls".into(), counts);
+    }
+    if let Some(object) = result.as_object_mut() {
+        object.remove("nestedCalls");
+    }
+}
+
 impl ToolOutputProjection {
     /// False means a redundant progress or duplicate lifecycle event has no
     /// display-log payload.
@@ -67,7 +104,14 @@ impl ToolOutputProjection {
                     self.progress_seen.remove(id);
                     self.ended_tool_calls.insert(id.to_owned());
                 }
+                let bash = event["toolName"] == "bash";
+                let codemode = event["toolName"] == "codemode";
                 if let Some(result) = event.get_mut("result") {
+                    if bash {
+                        project_bash_metadata(result);
+                    } else if codemode {
+                        project_codemode(result);
+                    }
                     limit_result(result);
                 }
             }
@@ -81,6 +125,9 @@ impl ToolOutputProjection {
             }
             "message_end" => {
                 if event["message"]["role"] == "toolResult" {
+                    if event["message"]["toolName"] == "codemode" {
+                        project_codemode(&mut event["message"]);
+                    }
                     let already_recorded = event["message"]["toolCallId"]
                         .as_str()
                         .is_some_and(|id| self.ended_tool_calls.contains(id));
@@ -130,6 +177,9 @@ impl ToolOutputProjection {
         // Limit any remaining standalone tool result copies while retaining
         // errors, assistant replies, exit status and timing for runtime consumers.
         if let Some(message) = event.get_mut("message") {
+            if message["role"] == "toolResult" && message["toolName"] == "bash" {
+                project_bash_metadata(message);
+            }
             limit_message(message, false);
         }
         // `write`/`edit` arguments carry whole file bodies; the browser only
@@ -341,6 +391,38 @@ mod tests {
         let original = final_event.clone();
         assert!(projection.project(&mut final_event));
         assert_eq!(final_event, original);
+    }
+
+    #[test]
+    fn codemode_display_log_keeps_results_without_repeating_nested_arguments() {
+        let mut projection = ToolOutputProjection::default();
+        let calls = json!([{"status":"ok"}, {"status":"error", "args":"x".repeat(PREVIEW_BYTES)}]);
+        let mut end = json!({"type":"tool_execution_end","toolName":"codemode","toolCallId":"batch",
+            "result":{"details":{"calls":calls},"content":[{"type":"text","text":"titles"}]}});
+        let mut message = json!({"type":"message_end","message":{"role":"toolResult","toolName":"codemode",
+            "toolCallId":"batch","nestedCalls":{"calls":calls},"details":{"calls":calls}}});
+        assert!(projection.project(&mut end));
+        assert!(projection.project(&mut message));
+        assert_eq!(end["result"]["content"][0]["text"], "titles");
+        for result in [&end["result"], &message["message"]] {
+            assert!(result.get("nestedCalls").is_none());
+            assert_eq!(result["details"], json!({"piNCalls":{"total":2,"failed":1}}));
+            assert_eq!(crate::compact_transcript::codemode_counts(&result["details"]),
+                Some(json!({"total":2,"failed":1})));
+        }
+    }
+
+    #[test]
+    fn background_bash_keeps_inline_exit_and_native_truncation_without_duplicate_output() {
+        let mut projection = ToolOutputProjection::default();
+        for details in [Value::Null, json!({"truncation":{"truncated":true}})] {
+            let mut end = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"inline",
+                "result":{"details":details, "structuredContent":{"exit_code":7,"output":"failed","truncated":false}}});
+            assert!(projection.project(&mut end));
+            assert_eq!(end["result"]["details"]["exitCode"], 7);
+            assert_eq!(end["result"]["details"]["truncation"]["truncated"], !details.is_null());
+            assert!(end["result"].get("structuredContent").is_none());
+        }
     }
 
     #[test]

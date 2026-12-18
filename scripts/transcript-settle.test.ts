@@ -3,6 +3,8 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { VirtualizedTranscript } from "../src/components/VirtualizedTranscript.tsx";
+import { t } from "../src/i18n/index.ts";
+import { extractHydratedCardPatches } from "../src/services/cardHydration.ts";
 import { settleInterruptedItems } from "../src/services/transcriptSettle.ts";
 import { applyPlannerAssistantMessageEnd, applyPlannerToolExecutionStart, applyPlannerUserMessageStart, initialPlannerStream } from "../src/services/plannerStream.ts";
 import type { TranscriptItem } from "../src/types.ts";
@@ -48,6 +50,37 @@ test("a live transcript keeps the executing spinner for unterminated tool calls"
   const html = render(interruptedTool, false);
   assert.match(html, /tool-status running/);
   assert.doesNotMatch(html, /tool-status interrupted/);
+});
+
+test("background Bash runs across model turns and settles once with its actual outcome", () => {
+  const call = { toolName: "bash", toolCallId: "job" };
+  const waiting = [
+    { type: "tool_execution_start", ...call, args: { command: "test", background: true } },
+    { type: "agent_end" }, { type: "agent_settled" },
+    { type: "message_start", message: { role: "user", content: "continue" } }, start(),
+  ];
+  assert.ok(render(waiting, false).includes(t("后台执行中…")));
+  assert.match(render(waiting, true), /tool-status interrupted/);
+  assert.match(render([...waiting, { type: "pi_n_process_exited" }], false), /tool-status interrupted/);
+  const restarted = render([...waiting, { type: "pi_n_process_started", pid: 42 },
+    { type: "tool_execution_start", toolName: "bash", toolCallId: "new", args: { command: "pwd" } }], false);
+  assert.equal(restarted.match(/tool-status interrupted/g)?.length, 1);
+  assert.equal(restarted.match(/tool-status running/g)?.length, 1);
+
+  for (const [bashStatus, exitCode, label] of [
+    ["completed", 0, t("完成")],
+    ["failed", 7, t("失败 (Exit {0})", 7)],
+    ["cancelled", null, t("已取消")],
+    ["timed_out", null, t("已超时")],
+  ] as const) {
+    const end = { type: "tool_execution_end", ...call, isError: bashStatus !== "completed",
+      result: { content: [{ type: "text", text: "Full output: job.log" }],
+        details: { bashStatus, exitCode, truncation: { truncated: false } } } };
+    const html = render([...waiting, end], true);
+    assert.equal(html.match(/data-testid="tool-call-card"/g)?.length, 1);
+    assert.ok(html.includes(`>${label}<`));
+    assert.equal(extractHydratedCardPatches(line(end), []).get("tool:job")?.truncated, false);
+  }
 });
 
 test("a follow-up in the same live execution settles only the preceding unfinished calls", () => {

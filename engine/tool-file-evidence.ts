@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from './pi-compat.ts';
-type EvidenceUI = { confirm(title: string, message: string, options: { timeout: number }): Promise<boolean> };
+type EvidenceUI = { confirm(title: string, message: string, options: { signal: AbortSignal }): Promise<boolean> };
 
 // The pinned Pi RPC transport exposes an awaitable request/response through
 // extension UI. The backend handles this private title before forwarding UI
@@ -7,11 +7,15 @@ type EvidenceUI = { confirm(title: string, message: string, options: { timeout: 
 const TITLE = 'pi-n:tool-file-evidence:v1';
 const MAX_REQUEST_CHARS = 64 * 1024;
 
-async function observe(ui: EvidenceUI, request: string): Promise<boolean> {
+async function observe(ui: EvidenceUI, request: string): Promise<boolean | undefined> {
+  // Pi resolves both a negative acknowledgement and a timeout to false.
+  // Keep the timeout distinguishable so only failed requests need a discard.
+  const signal = AbortSignal.timeout(1_000);
   try {
-    return await ui.confirm(TITLE, request, { timeout: 1_000 });
+    const confirmed = await ui.confirm(TITLE, request, { signal });
+    return signal.aborted ? undefined : confirmed;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -24,19 +28,25 @@ export function registerToolFileEvidence(pi: ExtensionAPI) {
 
   const pending = new Set<string>();
   pi.on('tool_call', async (event, ctx) => {
-    if (ctx.mode !== 'rpc' || !['bash', 'write', 'edit'].includes(event.toolName)) return;
-    const args = event.toolName === 'bash' ? { command: event.input.command } : { path: event.input.path };
-    const request = JSON.stringify({ phase: 'begin', id: event.toolCallId, tool: event.toolName, args });
+    if (ctx.mode !== 'rpc') return;
+    if (event.toolName !== 'bash' && event.toolName !== 'write' && event.toolName !== 'edit') return;
+    const args = event.toolName === 'bash'
+      ? { command: event.input.command, background: 'background' in event.input && event.input.background === true }
+      : { path: 'path' in event.input ? event.input.path : undefined };
+    const request = JSON.stringify({ phase: 'begin', id: event.toolCallId, tool: event.toolName, args, skipReadOnly: true });
     if (request.length <= MAX_REQUEST_CHARS) {
-      if (await observe(ctx.ui, request)) pending.add(event.toolCallId);
-      else discard(ctx.ui, event.toolCallId);
+      const needsFinish = await observe(ctx.ui, request);
+      if (needsFinish) pending.add(event.toolCallId);
+      else if (needsFinish === undefined) discard(ctx.ui, event.toolCallId);
     }
   });
   pi.on('tool_result', async (event, ctx) => {
     if (ctx.mode !== 'rpc' || !pending.delete(event.toolCallId)) return;
-    // A launch receipt precedes the write. The RPC owner closes the same
-    // observation when it receives the completion or stop notification.
-    if (event.toolName === 'bash' && (event.details as { piNBackgroundPending?: boolean } | undefined)?.piNBackgroundPending) return;
+    // Only a launch receipt defers the second sample to the RPC owner.
+    // Fast background commands return inline and still finish here.
+    const details = event.details as { bashStatus?: string; jobId?: string } | undefined;
+    if (event.toolName === 'bash' && details?.bashStatus === 'background'
+      && typeof details.jobId === 'string' && details.jobId) return;
     const request = JSON.stringify({ phase: 'finish', id: event.toolCallId });
     if (!await observe(ctx.ui, request)) discard(ctx.ui, event.toolCallId);
   });

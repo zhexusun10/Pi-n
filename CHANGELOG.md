@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Settings → Harness** previews each MCP server’s configured exposure for Direct, flags per-tool overrides and shows when a file overrides the Code Mode switch.
+- Workbench groups Code Mode calls under their script. Expand a script to inspect its JavaScript, browse nested calls in batches of ten, filter for failed or cancelled calls and open individual results. The collapsed summary keeps the call count and flags handled failures.
+- Deleting a conversation now removes its new background Bash logs and full output from truncated foreground commands. Shared sessions keep their logs until the last conversation is deleted. Older logs in the system temporary directory are left untouched.
+- File changes reuse Bash command analysis across repeated events. Simple read-only commands in Direct skip the second file check.
 - The sidebar’s Settings button now matches the height of workspace and conversation cards, with slightly more space around it.
 - **Software Update** in Settings now groups version details and install controls with Markdown release notes.
 - Refreshing updates, storage usage and MCP servers keeps the previous results visible. Settings, Git menus and file previews keep button labels in place during short operations.
@@ -24,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - You can still open Settings if the Markdown renderer fails to load. Release notes fall back to plain text.
 - Clicking the same file link again refreshes its open preview.
 - Refreshing ACP status shows the latest read error even after a failed settings change.
+- Setting `autoEnableCodemode` to `false` in `mcp.json` now selects tool search for servers without an explicit exposure, just like turning off Code Mode in Harness. Explicit server and tool rules are preserved.
+- A successful model retry no longer hides a failed background Bash result delivery.
 - Project file suggestions respect Git ignore rules even when Git returns an empty list.
 - Restored the full-width terminal dock, monospace text and hidden input in desktop builds after the dark mode update.
 

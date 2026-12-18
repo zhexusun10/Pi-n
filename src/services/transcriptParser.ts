@@ -13,9 +13,9 @@ import {
   type NoticeTrackerState,
 } from "./transcriptNotices";
 import { toolOutputPreview, toolResultStatus, toolResultTruncated, truncateToolArgs } from "./toolOutput";
-import { findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
+import { codeModeSummary, findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
-import { settleInterruptedItems } from "./transcriptSettle";
+import { isExecutingBackgroundBash, settleInterruptedItems } from "./transcriptSettle";
 import { backfillAssistantText, markAssistantReply, markFirstText } from "./transcriptUpdates";
 
 function imageContent(content: unknown): ImageAttachment[] | undefined {
@@ -109,12 +109,16 @@ export function parseTranscriptChunkLines(
   // An interrupt-and-send can start another turn in the *same* process
   // without a tool_execution_end. Only settle rows parsed up to this boundary,
   // never a later live card in a retained tail.
-  const settleTurn = () => {
+  const settleTurn = (boundary: "turn" | "execution" = "turn") => {
     resetThinkingTags();
-    currentItems = settleInterruptedItems(currentItems);
+    currentItems = settleInterruptedItems(currentItems, boundary);
     if (tailItems) {
       for (const item of currentItems) if (item.status === "interrupted" && item.toolCallId) pendingTools.delete(item.toolCallId);
-    } else pendingTools.clear();
+    } else {
+      for (const [id, item] of pendingTools) {
+        if (boundary === "execution" || !isExecutingBackgroundBash(item)) pendingTools.delete(id);
+      }
+    }
     state.assistantStartIndex = currentItems.length;
   };
 
@@ -168,11 +172,12 @@ export function parseTranscriptChunkLines(
     flaggedTruncated = false,
     contentIndex?: number,
     phase?: ToolCallPhase,
-    argsMeta?: { rawArgsRange?: [number, number]; argsOmitted?: boolean },
+    argsMeta?: { parentToolCallId?: string; rawArgsRange?: [number, number]; argsOmitted?: boolean },
   ) => {
     const boundedArgs = truncateToolArgs(args);
     args = boundedArgs.args;
     const argsTruncated = flaggedTruncated || boundedArgs.truncated;
+    const parent = argsMeta?.parentToolCallId ? { parentToolCallId: argsMeta.parentToolCallId } : {};
     const nextArgsOmitted = argsMeta?.argsOmitted;
     const nextRawArgsRange = argsMeta?.argsOmitted ? argsMeta.rawArgsRange : undefined;
     if (toolCallId && tailItems) {
@@ -185,7 +190,7 @@ export function parseTranscriptChunkLines(
         const rawArgsRange = nextRawArgsRange ?? existingInTail.rawArgsRange;
         const bodyOmitted = Boolean(argsOmitted || existingInTail.resultOmitted);
         const updated = {
-          ...existingInTail,
+          ...existingInTail, ...parent,
           toolName: toolNameUpdate(existingInTail.toolName, toolName),
           args: hasArgs ? args : existingInTail.args,
           argsTruncated: existingInTail.argsTruncated || argsTruncated || undefined,
@@ -215,7 +220,7 @@ export function parseTranscriptChunkLines(
     const rawArgsRange = nextRawArgsRange ?? existing?.rawArgsRange;
     const bodyOmitted = Boolean(argsOmitted || existing?.resultOmitted);
     const item = existing
-      ? { ...existing, toolName: toolNameUpdate(existing.toolName, toolName),
+      ? { ...existing, ...parent, toolName: toolNameUpdate(existing.toolName, toolName),
           toolCallId: toolCallId || existing.toolCallId, toolContentIndex: contentIndex ?? existing.toolContentIndex,
           toolPhase: nextPhase, args: hasArgs ? args : existing.args,
           argsTruncated: existing.argsTruncated || argsTruncated || undefined,
@@ -226,7 +231,7 @@ export function parseTranscriptChunkLines(
           ...(argsOmitted ? { argsOmitted: true } : { argsOmitted: undefined }),
           ...(bodyOmitted ? { bodyOmitted: true } : { bodyOmitted: undefined }) }
       : {
-          id: toolCallId || rowId("tool"),
+          id: toolCallId || rowId("tool"), ...parent,
           type: "tool_call" as const, toolName, toolCallId: toolCallId || undefined, toolContentIndex: contentIndex,
           toolPhase: phase, args, status, timestamp: Date.now(), argsTruncated: argsTruncated || undefined,
           ...(state.source ? { source: state.source } : {}),
@@ -249,6 +254,7 @@ export function parseTranscriptChunkLines(
     isError: boolean,
     durationMs?: number,
     resultMeta?: {
+      parentToolCallId?: string;
       rawResultRange?: [number, number];
       resultOmitted?: boolean;
       truncated?: boolean;
@@ -286,6 +292,7 @@ export function parseTranscriptChunkLines(
     // Prepending older pages can encounter a launch receipt after the final
     // result is already in the retained tail. Never rewind that card.
     if (inTail && status === "background" && matched.result !== undefined) return;
+    const codeModeCalls = codeModeSummary(resolvedToolName, result?.details);
     const resultOmitted = Boolean(resultMeta?.resultOmitted && !resultText);
     const previousRange = matched.status === "background" ? undefined : matched.rawResultRange;
     const rawResultRange = resultOmitted ? (previousRange ?? resultMeta?.rawResultRange) : undefined;
@@ -293,9 +300,12 @@ export function parseTranscriptChunkLines(
     const updated = {
       ...matched,
       toolName: resolvedToolName,
+      ...(resultMeta?.parentToolCallId ? { parentToolCallId: resultMeta.parentToolCallId } : {}),
+      ...(codeModeCalls ? { codeModeCalls } : {}),
       result: resultText,
       ...settledFileActivity(matched, resolvedToolName, resultMeta?.fileEvidence, result?.details?.piNCreatedFile, failed),
       exitCode,
+      bashStatus: result?.details?.bashStatus,
       // Only the tool's own truncation (or its visible truncation notice)
       // belongs here. A bounded UI/log preview and the projection's
       // `details.truncated` marker must not imply the tool result itself was
@@ -353,6 +363,7 @@ export function parseTranscriptChunkLines(
       const result = { content: message.content, details: message.details, isError: message.isError };
       const rawResultRange = parseRawRange(message.piNRawRange) ?? envelopeRawRange;
       settleToolCall(message.toolCallId, message.toolName || "tool", result, !!message.isError, message.durationMs, {
+        parentToolCallId: message.parentToolCallId,
         rawResultRange,
         resultOmitted: Boolean(message.piNBodyOmitted),
         truncated: Boolean(message.piNTruncated),
@@ -545,7 +556,9 @@ export function parseTranscriptChunkLines(
       // still identifies its card even when the start is many megabytes earlier.
       // Do not accumulate cumulative partialResult snapshots as transcript rows.
       if (event.type === "tool_execution_update") {
-        addToolCall(event.toolCallId, event.toolName || "tool", event.args || {}, "running", !!event.argsTruncated, undefined, "executing");
+        addToolCall(event.toolCallId, event.toolName || "tool", event.args || {}, "running", !!event.argsTruncated, undefined, "executing", {
+          parentToolCallId: event.parentToolCallId,
+        });
         continue;
       }
 
@@ -554,6 +567,7 @@ export function parseTranscriptChunkLines(
         currentItems = closeThinkingItems(currentItems);
         resetThinkingTags();
         addToolCall(event.toolCallId, event.toolName || "tool", event.args || {}, "running", !!event.argsTruncated, undefined, "executing", {
+          parentToolCallId: event.parentToolCallId,
           rawArgsRange: parseRawRange(event.piNRawRange),
           argsOmitted: Boolean(event.piNBodyOmitted),
         });
@@ -562,6 +576,7 @@ export function parseTranscriptChunkLines(
 
       if (event.type === "tool_execution_end") {
         settleToolCall(event.toolCallId, event.toolName || "tool", event.result, !!event.isError, event.durationMs, {
+          parentToolCallId: event.parentToolCallId,
           fileEvidence: event,
           rawResultRange: parseRawRange(event.piNRawRange),
           resultOmitted: Boolean(event.piNBodyOmitted),
@@ -673,8 +688,14 @@ export function parseTranscriptChunkLines(
         continue;
       }
 
-      if (event.type === "agent_end" || event.type === "agent_settled" || event.type === "pi_n_process_exited") {
-        if (event.type === "pi_n_process_exited") state.compacting = false;
+      // A restarted process cannot finish the previous process's background
+      // jobs, even if a crash kept its exit marker out of the log.
+      if (event.type === "pi_n_process_started" || event.type === "pi_n_process_exited") {
+        state.compacting = false;
+        settleTurn("execution");
+        continue;
+      }
+      if (event.type === "agent_end" || event.type === "agent_settled") {
         settleTurn();
         continue;
       }
