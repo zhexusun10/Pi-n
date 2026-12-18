@@ -243,6 +243,15 @@ export function installPiRuntimeResolver({ installationRoot = root } = {}) {
   activeResolverState = state;
   if (!shouldRegister) return;
   registerHooks({
+    // Node 22 treats require("node:path") as a builtin even after a redirect
+    // unless a load hook returns the adapter's module format. Jiti uses require
+    // for the bundled Bash log writers.
+    load(url, context, nextLoad) {
+      if (context.format === "builtin" && url === activeResolverState?.bashOutputPath) {
+        return nextLoad(url, { ...context, format: "module" });
+      }
+      return nextLoad(url, context);
+    },
     resolve(specifier, context, nextResolve) {
       const current = activeResolverState;
       if (!current) return nextResolve(specifier, context);

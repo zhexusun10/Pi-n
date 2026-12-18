@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed a Node.js 22 loading error that disabled Bash timeouts and background jobs.
 - ACP Direct checks that `/timeout` is available before running it. ACP rejects unsupported `/bg` and `/timeout` requests locally without sending them to a model.
 - Idle Planner commands use the same project trust settings as the active Planner.
 - **Code Mode only** includes connected MCP tools in the first script prompt and hides their direct declarations.

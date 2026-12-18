@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -103,6 +104,9 @@ test('a prepared Pi runtime routes only Bash logs after the session is bound', a
   const { writeOutputFile } = await import('../pi/packages/coding-agent/src/utils/output-files.ts');
   const { bindBashOutputDirectory } = await import('../engine/bash-output-path.mjs');
   const originalTemp = tmpdir();
+  // The bundled plugin uses synchronous require through Jiti, while Pi uses ESM.
+  const pluginPath = file => createRequire(join(realRoot, 'node_modules/pi-simple-timeout/lib', file))('node:path');
+  const log = 'pi-bash-0123456789abcdef.log';
   const outputDirectory = async prefix => {
     const path = await writeOutputFile(prefix, '.log', 'output');
     t.after(() => rmSync(path, { force: true }));
@@ -111,8 +115,14 @@ test('a prepared Pi runtime routes only Bash logs after the session is bound', a
   t.after(() => bindBashOutputDirectory({ noSession: true }));
   bindBashOutputDirectory({ mode: 'rpc', sessionDir: dir, noSession: true });
   assert.equal(await outputDirectory('pi-bash'), originalTemp);
+  assert.equal(pluginPath('background.ts').join(originalTemp, log), join(originalTemp, log));
   bindBashOutputDirectory({ mode: 'rpc', sessionDir: dir });
   assert.equal(await outputDirectory('pi-bash'), dir);
+  for (const file of ['background.ts', 'bash-output.ts']) {
+    assert.equal(pluginPath(file).join(originalTemp, log), join(dir, log));
+    assert.equal(pluginPath(file).join(originalTemp, 'other.log'), join(originalTemp, 'other.log'));
+  }
+  assert.equal(createRequire(import.meta.url)('node:path').join(originalTemp, log), join(originalTemp, log));
   assert.equal(await outputDirectory('pi-output'), originalTemp);
   assert.equal(tmpdir(), originalTemp);
 });
