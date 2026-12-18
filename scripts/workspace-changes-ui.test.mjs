@@ -16,11 +16,13 @@ for (const mode of ["serial", "node"]) {
         complete: true, status: "completed", content }));
     try {
       const requests = [];
+      let revised = false;
       await page.route("**/api/get_workspace_file_preview", async route => {
         const body = route.request().postDataJSON();
         requests.push(body);
         const path = body.path.replace(/^\/project\//, "");
         const lines = Array.from({ length: 850 }, (_, i) => `let n = ${i + 1};`);
+        if (revised) lines[537] = "let revised = true;";
         await route.fulfill({ json: { result: { path, content: lines.join("\r\n") } } }).catch(() => {});
       });
       const links = page.locator(".markdown-file-link");
@@ -35,6 +37,9 @@ for (const mode of ["serial", "node"]) {
       await expect(active.locator(".diff-tok-keyword")).toHaveText("let");
       await expect(preview.locator(".diff-line")).toHaveCount(300);
       assert.partialDeepStrictEqual(requests.at(-1), { runId: "changes-run", path: "/project/src/main.rs", executionId: "execution" });
+      revised = true;
+      await links.first().click();
+      await expect(active.locator(".diff-line-code")).toHaveText("let revised = true;");
       await links.nth(1).press("Enter");
       await expect(active).toHaveAttribute("data-line", "7");
       assert.equal(requests.at(-1).path, "docs/guide.md");

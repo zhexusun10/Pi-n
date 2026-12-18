@@ -136,7 +136,7 @@ export function AcpIntegrationSettings({ disabled }: { disabled: boolean }) {
       <Plug size={16} /><h4 id="integrations-settings-title">{t('集成')}</h4>
       <span className="settings-scope-badge">{t('全局')}</span>
       <SettingsRefreshButton label={t('刷新 ACP 状态')} busy={refreshing} disabled={disabled}
-        onRefresh={() => { setRefreshing(true); setRefresh(n => n + 1); }} />
+        onRefresh={() => { setError(''); setRefreshing(true); setRefresh(n => n + 1); }} />
     </div>
     <div className="settings-group-surface" aria-busy={saving}>
       <label className="settings-toggle-row">
@@ -196,6 +196,7 @@ export function AcpIntegrationSettings({ disabled }: { disabled: boolean }) {
       </details>
     </>}
     <p className="section-desc acp-note">{t('修改立即生效。关闭接入后，正在运行的任务可正常结束。')}</p>
-    {(error || readError) && <p role="alert" className="settings-language-error">{localizeError(error || readError)}</p>}
+    {error && <p role="alert" className="settings-language-error">{localizeError(error)}</p>}
+    {readError && <p role="alert" className="settings-language-error">{localizeError(readError)}</p>}
   </section>;
 }

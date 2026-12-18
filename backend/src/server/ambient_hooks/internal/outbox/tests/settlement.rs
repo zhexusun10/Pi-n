@@ -315,3 +315,77 @@ fn ambient_outbox_invalid_utf8_is_quarantined_per_row_not_per_query() {
     store.clear().unwrap();
     assert_eq!(count(), 0);
 }
+
+#[test]
+fn ambient_outbox_startup_retry_excludes_the_next_planner_turn() {
+    for legacy in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (store, db, _inbox) = setup(&root);
+        let run = Uuid::new_v4().to_string();
+        let encoded = json!({
+            "repository": "project",
+            "definition": {
+                "name": "inspect",
+                "wakeEvent": EVENT,
+                "source": {"type": "internal"},
+                "triggerScript": "scripts/log.cjs"
+            }
+        })
+        .to_string();
+        changes::subscription(&root, "inspect", Some(("project", &encoded, true)));
+        let dir = root.join("planner-sessions").join(&run);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("pi_{run}.jsonl"));
+        fs::write(&file, "first\n").unwrap();
+        let source = Connection::open(root.join("events.sqlite")).unwrap();
+
+        let mut state = Snapshot {
+            run_id: run,
+            ..Default::default()
+        };
+        store.append(&mut state, created(vec![])).unwrap();
+
+        if legacy {
+            source
+                .execute(
+                    "UPDATE event_outbox SET payload=json_remove(payload,'$.recovery_log')
+                     WHERE topic=?1",
+                    [TURN],
+                )
+                .unwrap();
+        }
+        source
+            .execute("UPDATE events SET timestamp=-1", [])
+            .unwrap();
+        let mut recovery = recover(&store, &root).unwrap();
+        assert_eq!(recovery.pending.len(), 1);
+        source.execute("UPDATE events SET timestamp=1", []).unwrap();
+        store
+            .append(
+                &mut state,
+                EventKind::PlannerWorkspaceSelected {
+                    planning: crate::model::PlanningSummary {
+                        status: Some("running".into()),
+                        ..Default::default()
+                    },
+                },
+            )
+            .unwrap();
+        fs::write(&file, "first\nnext\n").unwrap();
+        recovery.retry_at = Instant::now();
+        recovery.retry_due(&store, &root);
+        forward(&store, &db, 32).unwrap();
+        let path: String = db
+            .query_row(
+                "SELECT path FROM internal_pending WHERE hook='inspect'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            Origin::from_queue(&path).unwrap().source_log,
+            (!legacy).then(|| (crate::native::host_path(&file), 6))
+        );
+    }
+}

@@ -1284,6 +1284,42 @@ for (const [platform, uaPlatform] of [["MacIntel", "macOS"], ["Win32", "Windows"
   });
 }
 
+test("SettingsModal loads Markdown only for release notes and keeps updates usable if it fails", async () => {
+  const { context, page, pageErrors } = await setupContext({ tauriMode: true, autostartConfig: {} });
+  try {
+    const renderer = /\/src\/components\/MarkdownRenderer\.tsx(?:\?.*)?$/;
+    let requests = 0;
+    await page.route(renderer, route => {
+      requests++;
+      return route.fulfill({ status: 503, body: "offline" });
+    });
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const section = page.locator(".update-settings");
+    await section.getByText(/up to date/).waitFor();
+    assert.equal(requests, 0);
+
+    const body = "### Changes\n\n- **Faster** <em>builds</em>";
+    await page.evaluate(body => {
+      window.__TEST_TAURI__.checkUpdate = () => ({ rid: 1, currentVersion: "2.0.0", version: "2.1.0", body });
+    }, body);
+    const check = section.getByRole("button", { name: "Check for updates" });
+    const blocked = page.waitForResponse(renderer);
+    await check.click();
+    assert.equal((await blocked).status(), 503);
+    const notes = section.locator(".update-settings-notes .markdown-content");
+    assert.equal(await notes.textContent(), body);
+    assert.equal(await notes.locator("em").count(), 0);
+    assert.ok(await section.getByRole("button", { name: "Install & Restart" }).isEnabled());
+    await page.evaluate(() => { delete window.__TEST_TAURI__.checkUpdate; });
+    await check.click();
+    await section.getByText(/up to date/).waitFor();
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    await context.close();
+  }
+});
+
 test("SettingsModal update checks preserve layout and scrolled Markdown release notes", async () => {
   const { context, page, pageErrors } = await setupContext({ tauriMode: true, autostartConfig: {} });
   try {

@@ -71,6 +71,10 @@ impl Receipt {
         };
         Some(since.saturating_add(RETENTION_MS))
     }
+
+    fn is_live_at(&self, now: u64) -> bool {
+        self.expires_at().is_none_or(|at| at > now)
+    }
 }
 
 #[derive(Default)]
@@ -195,7 +199,20 @@ impl Receipts {
             self.retire_expiring_by(now, now);
             self.last_sweep_ms = now;
         }
+        let retired = || {
+            error(
+                ErrorCode::OperationOutcomeUnknown,
+                "Operation receipt was retired; inspect current state before retrying",
+                request_id,
+            )
+        };
         if let Some(receipt) = self.entries.get_mut(token) {
+            // A fast client clock can keep the token valid past completion
+            // expiry. Fence it even if the next periodic sweep isn't due.
+            if !receipt.is_live_at(now) {
+                self.retire_expiring_by(now, now);
+                return Err(retired());
+            }
             let (status, body) = if receipt.fingerprint != &fingerprint[..] {
                 error(
                     ErrorCode::IdempotencyConflict,
@@ -226,13 +243,6 @@ impl Receipts {
             };
             return Err((status, body));
         }
-        let retired = || {
-            error(
-                ErrorCode::OperationOutcomeUnknown,
-                "Operation receipt was retired; inspect current state before retrying",
-                request_id,
-            )
-        };
         if self.retired_through.is_some_and(|cutoff| created <= cutoff) {
             return Err(retired());
         }
@@ -281,7 +291,7 @@ impl Receipts {
         // Rank results by expiration, but fence forgotten tokens by issuance.
         // Future tokens must wait for the clock to catch up before retirement.
         self.entries.retain(|_, receipt| {
-            if receipt.created > now || receipt.expires_at().is_none_or(|at| at > cutoff) {
+            if receipt.created > now || receipt.is_live_at(cutoff) {
                 return true;
             }
             self.retired_through = Some(self.retired_through.unwrap_or(0).max(receipt.created));
@@ -322,7 +332,7 @@ fn operation_status_at(receipts: &Receipts, token: &str, now: u64) -> Value {
     let (state, response) = match receipts
         .entries
         .get(token)
-        .filter(|receipt| receipt.expires_at().is_none_or(|at| at > now))
+        .filter(|receipt| receipt.is_live_at(now))
         .map(|receipt| &receipt.state)
     {
         Some(ReceiptState::NotDispatched) => (OperationState::NotDispatched, None),
@@ -395,6 +405,34 @@ mod tests {
                 "retryable":retryable,"requestId":"correlation"})
             );
         }
+    }
+
+    #[test]
+    fn expired_completion_cannot_replay_between_sweeps_with_a_fast_client_clock() {
+        let mut receipts = Receipts::default();
+        let created = 30_000; // Client clock is 30 seconds ahead of the server.
+        let body = json!({"result": "ok"});
+        receipts.reserve("id", &[1], created, 0, "first").unwrap();
+        receipts.finish("id", 200, &body, body.to_string().len(), 0);
+
+        let before = RETENTION_MS - 1;
+        // This replay also triggers a sweep just before expiration.
+        assert_eq!(
+            receipts.reserve("id", &[1], created, before, "replay"),
+            Err((200, body))
+        );
+        assert_eq!(
+            operation_status_at(&receipts, "id", RETENTION_MS)["state"],
+            "unknown"
+        );
+        // The first retry sees an expired receipt, the second a retired token.
+        for now in [RETENTION_MS, RETENTION_MS + 1] {
+            let (_, error) = receipts
+                .reserve("id", &[1], created, now, "retry")
+                .unwrap_err();
+            assert_eq!(error["errorInfo"]["code"], "OPERATION_OUTCOME_UNKNOWN");
+        }
+        assert_eq!(receipts.result_bytes, 0);
     }
 
     #[test]

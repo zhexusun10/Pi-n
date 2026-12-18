@@ -253,6 +253,44 @@ test("Storage measures usage on demand and refreshes without changing settings",
   } finally { first.resolve(); second.resolve(); await context.close(); }
 });
 
+test("ACP manual refresh reports read failure after a failed write", async () => {
+  let failRead = false;
+  const { context, page, errors } = await app(async (route, command, body) => {
+    if (command !== 'provider_auth') return false;
+    if (body.operation === 'configure_acp') {
+      await route.fulfill({ status: 400, json: { error: 'ACP settings write failed' } });
+      return true;
+    }
+    if (body.operation !== 'acp_settings') return false;
+    if (failRead) {
+      await route.fulfill({ status: 400, json: { error: 'ACP status read failed' } });
+    } else {
+      await route.fulfill({ json: { result: {
+        settings: { enabled: false, trustProject: false, idleMinutes: 5, maxWorkers: 3 },
+        stats: { connections: 0, workers: 0, busy: 0, rss: 0 },
+      } } });
+    }
+    return true;
+  });
+  try {
+    await openSettings(page);
+    await page.getByRole('navigation').getByRole('button', { name: 'Integrations', exact: true }).click();
+    const card = page.getByRole('region', { name: 'Integrations' });
+    const toggle = card.getByRole('checkbox', { name: 'Enable ACP access' });
+    const refresh = card.getByRole('button', { name: 'Refresh ACP status' });
+    await toggle.click();
+    await card.getByText(/ACP settings write failed/).waitFor();
+    failRead = true;
+    await refresh.click();
+    await card.getByText(/ACP status read failed/).waitFor();
+    assert.equal(await card.getByText(/ACP settings write failed/).count(), 0);
+    failRead = false;
+    await refresh.click();
+    await card.getByRole('alert').waitFor({ state: 'hidden' });
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("Integrations enables optional ACP without installing T3, copies the command and persists resource limits", async () => {
   const settings = { enabled: false, trustProject: false, idleMinutes: 5, maxWorkers: 3 };
   const config = { providerInstances: { 'pi-n': { driver: 'acpRegistry', displayName: 'Piⁿ', accentColor: '#2B66E5', config: {

@@ -16,6 +16,10 @@ pub(in crate::server) struct Turns(pub PathBuf);
 struct Candidate {
     subscriptions: Vec<(String, String)>,
     needs_log: bool,
+    // A later input can append to the same session without replacing the
+    // provisional turn. Only crash recovery needs this early boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery_log: Option<(String, u64)>,
     planner_stop: bool,
 }
 
@@ -67,6 +71,8 @@ impl Producer for Turns {
                 let candidate = Candidate {
                     subscriptions,
                     needs_log,
+                    recovery_log: capture_log(&self.0, state, needs_log)
+                        .and_then(|(file, end)| Some((file.to_str()?.to_owned(), end))),
                     // The planner-only stop flag is normally cleared at teardown.
                     planner_stop: matches!(
                         kinds[index],
@@ -99,6 +105,15 @@ pub(super) struct Seal {
     pub source_log: Option<(PathBuf, u64)>,
 }
 
+fn capture_log(root: &Path, state: &Snapshot, needs_log: bool) -> Option<(PathBuf, u64)> {
+    if !needs_log {
+        return None;
+    }
+    let file = log_path(root, state)?;
+    let bytes = fs::metadata(&file).ok()?.len();
+    Some((file, bytes))
+}
+
 impl Seal {
     pub(super) fn capture(
         root: &Path,
@@ -107,18 +122,43 @@ impl Seal {
         status: &str,
         needs_log: bool,
     ) -> Self {
-        let source_log = needs_log
-            .then(|| log_path(root, state))
-            .flatten()
-            .and_then(|file| {
-                let bytes = fs::metadata(&file).ok()?.len();
-                Some((file, bytes))
-            });
         Self {
             repository: repo.into(),
             status: status.into(),
-            source_log,
+            source_log: capture_log(root, state, needs_log),
         }
+    }
+
+    fn limit_recovered_log(
+        &mut self,
+        store: &Store,
+        state: &Snapshot,
+        seq: i64,
+        candidate: Option<Candidate>,
+    ) -> Result<(), String> {
+        let Some((file, len)) = &self.source_log else {
+            return Ok(());
+        };
+        // A Planner revision or a Direct follow-up can reuse the main log.
+        // Read the head after stat to also catch input concurrent with replay.
+        let head = store.run_event_revision(&state.run_id)?.map(|(id, _)| id);
+        let mut later = state.events.iter().rev().take_while(|e| e.sequence > seq);
+        if head != state.events.last().map(|e| e.sequence)
+            || later.any(|e| {
+                matches!(
+                    e.kind,
+                    EventKind::PlannerWorkspaceSelected { .. } | EventKind::Started { .. }
+                )
+            })
+        {
+            // Only use the freshly validated path. Older candidates without
+            // a matching boundary still deliver the notification without a log.
+            self.source_log = candidate.and_then(|c| {
+                let (path, end) = c.recovery_log?;
+                (file == Path::new(&path) && end <= *len).then(|| (file.clone(), end))
+            });
+        }
+        Ok(())
     }
 }
 
@@ -131,33 +171,49 @@ pub(super) fn seal(
     let Some((seq, payload)) = store.provisional(&state.run_id, TURN)? else {
         return Ok(());
     };
-    seal_candidate(store, root, state, planner_stop, seq, &payload)
+    seal_candidate(
+        store,
+        root,
+        state,
+        Settlement::Live { planner_stop },
+        seq,
+        &payload,
+    )
+}
+
+enum Settlement {
+    Live { planner_stop: bool },
+    Recovery,
 }
 
 fn seal_candidate(
     store: &Store,
     root: &Path,
     state: &Snapshot,
-    planner_stop: bool,
+    settlement: Settlement,
     seq: i64,
     payload: &[u8],
 ) -> Result<(), String> {
     // Keep a damaged terminal candidate for per-item quarantine. Never
     // authorize log access based on an unreadable subscription payload.
-    let candidate = serde_json::from_slice::<Candidate>(payload);
+    let candidate = serde_json::from_slice::<Candidate>(payload).ok();
+    let planner_stop = matches!(settlement, Settlement::Live { planner_stop: true });
     let outcome = terminal(
         state,
-        planner_stop || candidate.as_ref().is_ok_and(|c| c.planner_stop),
+        planner_stop || candidate.as_ref().is_some_and(|c| c.planner_stop),
     );
     let encoded = match (outcome, &state.config) {
         (Some((id, status)), Some(config)) if seq == id && !Runtime::active_state(state) => {
-            let seal = Seal::capture(
+            let mut seal = Seal::capture(
                 root,
                 &config.repository,
                 state,
                 status,
-                candidate.is_ok_and(|c| c.needs_log),
+                candidate.as_ref().is_some_and(|c| c.needs_log),
             );
+            if matches!(settlement, Settlement::Recovery) {
+                seal.limit_recovered_log(store, state, seq, candidate)?;
+            }
             Some(serde_json::to_string(&seal).map_err(|e| e.to_string())?)
         }
         _ => None,
@@ -216,7 +272,7 @@ fn recover_turn(store: &Store, root: &Path, run: &str, expected: i64) -> Result<
         return Ok(());
     };
     // Resolve by the same sequence even if the Run advances during replay.
-    seal_candidate(store, root, &state, false, seq, &payload)
+    seal_candidate(store, root, &state, Settlement::Recovery, seq, &payload)
 }
 
 pub(super) fn forward(

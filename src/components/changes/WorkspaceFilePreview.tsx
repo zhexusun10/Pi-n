@@ -16,9 +16,10 @@ export function WorkspaceFilePreview({ id, file, onSelectChanges, onClose }: {
   onClose: () => void;
 }) {
   const [result, setResult] = useState<Preview | null>(null);
+  const [retry, setRetry] = useState(0);
   const [reading, setReading] = useState(true);
   useEffect(() => {
-    if (!reading) return;
+    setReading(true);
     const abort = new AbortController();
     runtimeService.getWorkspaceFilePreview(file.runId, file.path, file.executionId, abort.signal)
       .then(({ path, content }) => {
@@ -32,7 +33,7 @@ export function WorkspaceFilePreview({ id, file, onSelectChanges, onClose }: {
       })
       .finally(() => { if (!abort.signal.aborted) setReading(false); });
     return () => abort.abort();
-  }, [file, reading]);
+  }, [file, retry]);
 
   const path = result && "path" in result ? result.path : file.path;
   const location = file.line ? `${path}:${file.line}` : path;
@@ -61,7 +62,7 @@ export function WorkspaceFilePreview({ id, file, onSelectChanges, onClose }: {
         <div className="changes-pane-state" role="alert">
           <span>{result.error || t("无法预览文件")}</span>
           {result.retryable && <button type="button" className="changed-file-diff-retry" disabled={reading}
-            aria-busy={reading} onClick={() => setReading(true)}>{t("重试")}</button>}
+            aria-busy={reading} onClick={() => setRetry(count => count + 1)}>{t("重试")}</button>}
         </div>
       ) : !result.lines?.length ? (
         <div className="changes-pane-state">{result.lines ? t("文件为空") : t("二进制文件")}</div>

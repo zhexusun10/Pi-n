@@ -19,8 +19,16 @@ import {
   type UpdaterProgress,
 } from "../services/updater";
 import { useAppUpdater } from "../hooks/useAppUpdater";
-import { MarkdownRenderer } from "./MarkdownRenderer";
+import { lazySurface } from "./ui/lazySurface";
 import { SettingsRefreshButton } from "./ui/SettingsRefreshButton";
+
+function plainReleaseNotes({ content }: { content: string }) {
+  return <div className="markdown-content" style={{ whiteSpace: "pre-wrap" }}>{content}</div>;
+}
+
+// Keep Settings and install controls usable while Markdown loads or is unavailable.
+const ReleaseNotes = lazySurface("MarkdownRenderer", () => import("./MarkdownRenderer"),
+  plainReleaseNotes, plainReleaseNotes);
 
 function formatVersion(version: string | null | undefined): string {
   if (!version) return "";
@@ -265,7 +273,7 @@ export const UpdateSettings: React.FC<UpdateSettingsProps> = ({
             <div className="update-settings-notes">
               <h5>{t("更新日志")}</h5>
               {update.body ? (
-                <MarkdownRenderer content={update.body} />
+                <ReleaseNotes content={update.body} />
               ) : (
                 <p>{t("此版本未附带更新说明，可在 GitHub Releases 中查看完整变更记录。")}</p>
               )}

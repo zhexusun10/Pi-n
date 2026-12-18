@@ -15,8 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The 15-minute window for recovering a cached planning result after a disconnect now starts when planning finishes.
-- Hooks retry missed turn notifications when conversation history is temporarily unreadable during startup.
+- The 15-minute window for recovering a cached planning result after a disconnect now starts when planning finishes. Retrying an expired request cannot return the old result even if the client clock runs ahead.
+- Hooks retry missed turn notifications when conversation history is temporarily unreadable during startup. Recovered notifications exclude log entries from later turns.
+- You can still open Settings if the Markdown renderer fails to load. Release notes fall back to plain text.
+- Clicking the same file link again refreshes its open preview.
+- Refreshing ACP status shows the latest read error even after a failed settings change.
 - Project file suggestions respect Git ignore rules even when Git returns an empty list.
 - Restored the full-width terminal dock, monospace text and hidden input in desktop builds after the dark mode update.
 
