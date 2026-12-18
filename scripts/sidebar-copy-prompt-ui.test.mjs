@@ -78,6 +78,37 @@ async function openApp(handler, language = "en", reducedMotion = "reduce", testB
   return { context, page, calls, errors };
 }
 
+test("dark sidebar clears the conversation highlight on the first frame back home", async () => {
+  const { context, page, errors } = await openApp(async () => false, "en", "no-preference");
+  try {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.locator("html.dark:not(.theme-transition)").waitFor();
+    const card = page.locator('.run-item[data-run-id="a"]');
+    const home = page.getByRole("button", { name: "New conversation", exact: true });
+    for (let i = 0; i < 3; i++) {
+      await card.click();
+      await page.locator(".app-shell:not(.landing-active) .run-item.chosen").waitFor();
+      // Cover both a settled highlight and a quick reversal during its fade-in.
+      if (i === 0) await card.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+      await home.hover();
+      const frames = await home.evaluate(async button => {
+        const read = el => [el.getAttribute("aria-current"), getComputedStyle(el).backgroundColor,
+          getComputedStyle(el.querySelector(".run-title-text")).color];
+        const idle = read(document.querySelector('.run-item[data-run-id="b"]'));
+        button.click();
+        const samples = [];
+        for (let frame = 0; frame < 4; frame++) {
+          await new Promise(requestAnimationFrame);
+          samples.push(read(document.querySelector('.landing-active .run-item[data-run-id="a"]')));
+        }
+        return { idle, samples };
+      });
+      for (const sample of frames.samples) assert.deepEqual(sample, frames.idle);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("holding a conversation never selects it: mouse and pen drag, touch swipes preserve order", async () => {
   const { context, page, calls } = await openApp(async () => false);
   try {

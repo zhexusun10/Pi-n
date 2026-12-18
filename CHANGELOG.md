@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Returning home now clears the sidebar conversation highlight immediately, preventing a brief flash during repeated switches in dark mode.
 - Streaming Markdown now fades in using the text’s own color, removing the brief black shadow in dark mode.
 - Fixed the **Working…** indicator jumping as steering messages are acknowledged and move into the conversation.
 - Background Code Mode calls no longer split a streaming Markdown reply, turn literal tags in code blocks into thinking cards or hide the final reply’s copy and branch actions.

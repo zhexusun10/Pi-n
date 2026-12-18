@@ -522,6 +522,16 @@
   position: relative;
 }
 
+/* Remove the color properties so even a fade already in progress stops
+   on Home's first frame. A zero duration only affects new transitions. */
+:where(.landing-active) .run-item:not(:hover, .chosen, [aria-pressed]) {
+  transition-property: border-color, box-shadow;
+}
+
+:where(.landing-active) .run-item:not(:hover, .chosen, [aria-pressed]) .run-title-text {
+  transition-property: opacity;
+}
+
 @keyframes sidebarItemFadeIn {
   from {
     opacity: 0;
