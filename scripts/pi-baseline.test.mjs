@@ -96,6 +96,27 @@ test('Pi runtime keeps upstream Read and Bash limits without extensions', async 
   assert.equal(readFileSync(fullOutputPath, 'utf8'), bashOutput);
 });
 
+test('a prepared Pi runtime routes only Bash logs after the session is bound', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-n-bound-logs-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  installPiRuntimeResolver();
+  const { writeOutputFile } = await import('../pi/packages/coding-agent/src/utils/output-files.ts');
+  const { bindBashOutputDirectory } = await import('../engine/bash-output-path.mjs');
+  const originalTemp = tmpdir();
+  const outputDirectory = async prefix => {
+    const path = await writeOutputFile(prefix, '.log', 'output');
+    t.after(() => rmSync(path, { force: true }));
+    return dirname(path);
+  };
+  t.after(() => bindBashOutputDirectory({ noSession: true }));
+  bindBashOutputDirectory({ mode: 'rpc', sessionDir: dir, noSession: true });
+  assert.equal(await outputDirectory('pi-bash'), originalTemp);
+  bindBashOutputDirectory({ mode: 'rpc', sessionDir: dir });
+  assert.equal(await outputDirectory('pi-bash'), dir);
+  assert.equal(await outputDirectory('pi-output'), originalTemp);
+  assert.equal(tmpdir(), originalTemp);
+});
+
 test('Pi verification accepts the pinned clean checkout and ignored artifacts', t => {
   const f = fixture(t);
   f.write('pi/dist/output.js', 'built');

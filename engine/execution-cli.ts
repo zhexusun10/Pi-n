@@ -1,4 +1,5 @@
 // Install Pi^n's process-local policy before upstream constructs a session.
+import { bindBashOutputDirectory } from './bash-output-path.mjs';
 import { configureExecutionRetries } from './retry-policy.ts';
 import { parsePiArgs, runPiCli, preparePiCli, prepareHostImports, exportPiSessionBranch } from './pi-compat.ts';
 import { flushRuntimeCompileCache } from '../scripts/pi-baseline.mjs';
@@ -65,7 +66,10 @@ if (args[0] === '--pi-n-run-result') {
 const parsed = parsePiArgs(args);
 const standalone = parsed.version || parsed.help ||
   ['install', 'remove', 'update', 'list', 'config', 'mcp', 'auth'].includes(args[0]);
-if (!standalone) applyLaunchBinding();
+if (!standalone) {
+  applyLaunchBinding();
+  if (process.env.PI_N_MODE) bindBashOutputDirectory(parsed);
+}
 const resources = standalone ? { args } : await executionResources(args, resolveAgentDir(), process.env.PI_N_MODE || 'node', preparedExtensions);
 preparedExtensions = undefined;
 await runPiCli(resources.args, { extensionFactories: 'extensionFactories' in resources ? resources.extensionFactories : [] });

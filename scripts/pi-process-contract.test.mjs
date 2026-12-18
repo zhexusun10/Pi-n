@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, readdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve as resolvePath } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { root, lock } from './pi-baseline.mjs';
@@ -411,8 +411,11 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
     const first = requests.length === 1;
     const delta = first ? { role: 'assistant', tool_calls: [
       "printf 'inline-done Full output:'", `until test -f finish; do sleep 0.05; done; printf 'job-done <&> Full output:'; exit 7`, 'exec sleep 30',
+      // Exercise both truncation paths. The extension saves the first
+      // foreground log, and Pi's native output accumulator saves the second.
+      "printf '%030000d' 1", "printf '%060000d' 2",
     ].map((command, index) => ({ index, id: `job-${index}`, type: 'function',
-      function: { name: 'bash', arguments: JSON.stringify({ command, background: true, timeout: 15 }) } })) }
+      function: { name: 'bash', arguments: JSON.stringify({ command, background: index < 3, timeout: 15 }) } })) }
       : { role: 'assistant', content: requests.length === 2 ? 'waiting' : 'resumed' };
     const chunk = (delta, finish_reason) => JSON.stringify({ id: 'background', object: 'chat.completion.chunk', created: 1,
       model: 'local', choices: [{ index: 0, delta, finish_reason }] });
@@ -428,7 +431,9 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
     for (const role of ['node', 'planner']) {
       requests.length = 0;
       rmSync(join(directory, 'finish'), { force: true });
-      const child = spawn(process.execPath, [join(root, 'engine/entrypoint.mjs'), '--mode', 'rpc', '--no-session',
+      const sessionDir = join(directory, role + '-session');
+      mkdirSync(sessionDir);
+      const child = spawn(process.execPath, [join(root, 'engine/entrypoint.mjs'), '--mode', 'rpc', '--session-dir', sessionDir,
         '--no-context-files', '--no-skills', '--no-prompt-templates', '--model', 'background-audit/local'], {
         cwd: directory, timeout: 19000, env: { ...process.env, PI_CODING_AGENT_DIR: agent, TMPDIR: directory, TEMP: directory, TMP: directory,
           PI_N_GLOBAL_PI_AGENT_DIR: directory, PI_N_ISOLATED_PI_MODELS: '1', PI_N_MODE: role,
@@ -456,7 +461,7 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
         if (event.type === 'response' && event.id === 'stop') writeFileSync(join(directory, 'finish'), '');
         if (event.type === 'extension_error' || event.success === false) stderr += line;
       });
-      prompt('start', 'Run all three commands');
+      prompt('start', 'Run the background and foreground commands');
       const code = await new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
       const jobs = events.filter(event => event.type === 'pi_n_bash_jobs');
       assert.equal(code, 0, `${role}: ${stderr} ${JSON.stringify(jobs)}`);
@@ -467,8 +472,8 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
         'only the actual delivery promise releases the wake');
       const evidence = events.filter(event => event.title === 'pi-n:tool-file-evidence:v1')
         .map(event => JSON.parse(event.message));
-      assert.deepEqual(evidence.filter(e => e.phase === 'finish').map(e => e.id), role === 'node' ? ['job-0'] : [],
-        'only the inline command finishes its sample at tool_result');
+      assert.deepEqual(evidence.filter(e => e.phase === 'finish').map(e => e.id).sort(), role === 'node' ? ['job-0', 'job-3', 'job-4'] : [],
+        'the inline and foreground commands finish their samples at tool_result');
       assert.deepEqual(jobs.flatMap(event => event.toolCallId ?? []).sort(), ['job-1', 'job-2']);
       const inline = events.find(event => event.type === 'tool_execution_end' && event.toolCallId === 'job-0');
       assert.equal(inline.result.details.bashStatus, 'completed');
@@ -492,12 +497,18 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
       assert.ok(receipts.every(event => event.result.details.bashStatus === 'background'));
       // The child has exited. Both the inline and deferred commands keep
       // their full logs, including the quiet job stopped via /bg.
-      const logs = { 'job-0': 'inline-done Full output:', 'job-1': 'job-done <&> Full output:', 'job-2': '' };
-      for (const event of [inline, ...receipts]) {
+      const logs = {
+        'job-0': 'inline-done Full output:', 'job-1': 'job-done <&> Full output:', 'job-2': '',
+        'job-3': '1'.padStart(30000, '0'), 'job-4': '2'.padStart(60000, '0'),
+      };
+      for (const [id, output] of Object.entries(logs)) {
+        const event = events.find(e => e.type === 'tool_execution_end' && e.toolCallId === id);
         // Planner maps paths inside the workspace to relative paths.
         const path = resolvePath(directory, event.result.details.fullOutputPath);
-        assert.equal(readFileSync(path, 'utf8'), logs[event.toolCallId]);
+        assert.equal(dirname(path), sessionDir, `${role} ${id} should be deleted with the session`);
+        assert.equal(readFileSync(path, 'utf8'), output);
       }
+      assert.deepEqual(readdirSync(directory).filter(name => name.startsWith('pi-bash-')), []);
       assert.equal(settled, 2);
       assert.equal(requests.length, 3);
       assert.ok(requests[1].some(message => message.role === 'tool' && JSON.stringify(message.content).includes('inline-done')),

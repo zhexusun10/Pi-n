@@ -232,6 +232,12 @@ export function installPiRuntimeResolver({ installationRoot = root } = {}) {
     piRoot,
     aliases,
     aliasCache: new Map(),
+    bashLogWriters: new Set([
+      "pi/packages/coding-agent/src/utils/output-files.ts",
+      "node_modules/pi-simple-timeout/lib/background.ts",
+      "node_modules/pi-simple-timeout/lib/bash-output.ts",
+    ].map(path => pathToFileURL(join(installationRoot, path)).href)),
+    bashOutputPath: pathToFileURL(join(installationRoot, "engine/bash-output-path.mjs")).href,
   };
   const shouldRegister = !activeResolverState;
   activeResolverState = state;
@@ -240,6 +246,9 @@ export function installPiRuntimeResolver({ installationRoot = root } = {}) {
     resolve(specifier, context, nextResolve) {
       const current = activeResolverState;
       if (!current) return nextResolve(specifier, context);
+      if (specifier === "node:path" && current.bashLogWriters.has(context.parentURL)) {
+        return { url: current.bashOutputPath, shortCircuit: true };
+      }
       if (specifier.startsWith("@earendil-works/")) {
         const cached = current.aliasCache.get(specifier);
         if (cached !== undefined) return { url: cached, shortCircuit: true };

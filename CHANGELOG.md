@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Deleting a conversation now removes its new background Bash logs and full output from truncated foreground commands. Shared sessions keep their logs until the last conversation is deleted. Older logs in the system temporary directory are left untouched.
 - File changes reuse Bash command analysis across repeated events. Simple read-only commands in Direct skip the second file check.
 - The sidebar’s Settings button now matches the height of workspace and conversation cards, with slightly more space around it.
 - **Software Update** in Settings now groups version details and install controls with Markdown release notes.

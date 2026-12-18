@@ -202,10 +202,11 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
   const bashTimeoutPath = fileURLToPath(new URL('../node_modules/pi-simple-timeout/lib/bash-timeout.ts', import.meta.url));
   const backgroundPath = fileURLToPath(new URL('../node_modules/pi-simple-timeout/lib/background.ts', import.meta.url));
   const loader = createJiti(import.meta.url, { moduleCache: false, virtualModules: VIRTUAL_MODULES, tsconfigPaths: true });
-  const [originalBashTimeout, { BackgroundJobs }] = await Promise.all([
-    loader.import<TimeoutModule>(bashTimeoutPath),
-    loader.import<typeof import('../node_modules/pi-simple-timeout/lib/background.ts')>(backgroundPath),
-  ]);
+  // Synchronous Jiti preserves the importing filename for node:path. Its
+  // async loader attributes every builtin import to Jiti itself, bypassing
+  // the session-specific Bash output path in the source resolver.
+  const originalBashTimeout: TimeoutModule = loader(bashTimeoutPath);
+  const { BackgroundJobs }: typeof import('../node_modules/pi-simple-timeout/lib/background.ts') = loader(backgroundPath);
   // Associate a launch with its original call even when several tools execute
   // concurrently. The plugin only passes the parameters to BackgroundJobs.
   type Call = { toolCallId: string; view?: (text: string) => string };
