@@ -3,14 +3,22 @@ import { truncateToolArgs } from "./toolOutput";
 
 /** Pi saves only a bounded call record in a session, without successful tool
  * results. Never infer file changes or manufacture output from that record. */
-export function recordedNestedTools(parent: string, record: unknown): TranscriptItem[] | undefined {
+export function recordedNestedTools(message: {
+  toolCallId: string; toolName?: string; nestedCalls?: unknown; details?: { backgroundStatus?: string };
+}): TranscriptItem[] | undefined {
+  const { toolCallId: parent, nestedCalls: record } = message;
   if (!parent || !record || typeof record !== "object" || !("calls" in record) || !Array.isArray(record.calls)) return;
+  const launch = message.toolName === "codemode" && message.details?.backgroundStatus === "launched";
   const calls = new Map<string, TranscriptItem>();
   for (const call of record.calls.slice(0, 256)) {
     if (typeof call?.id !== "string" || !call.id || call.id === parent || typeof call.name !== "string") continue;
+    // Pi snapshots a background script at launch. Unfinished calls are not
+    // interruptions, but a fork may end here with real errors already known.
+    if (launch && call.status === "unfinished") continue;
     const args = truncateToolArgs(call.arguments);
+    const directParent = call.id.startsWith(parent + "/") ? call.id.slice(0, call.id.lastIndexOf("/")) : parent;
     calls.set(call.id, {
-      type: "tool_call", id: call.id, toolCallId: call.id, parentToolCallId: parent,
+      type: "tool_call", id: call.id, toolCallId: call.id, parentToolCallId: directParent,
       toolName: call.name, args: args.args,
       argsTruncated: !!(args.truncated || call.argsTruncated || call.argumentsBytes),
       status: call.status === "ok" ? "success" : call.status === "error" ? "error" : "interrupted",
@@ -24,6 +32,13 @@ export function recordedNestedTools(parent: string, record: unknown): Transcript
 function withCallIssues(script: TranscriptItem, children: TranscriptItem[]) {
   const summary = script.codeModeCalls;
   if (!summary?.issues?.length) return children;
+  // A fork's complete terminal report includes the direct failures already
+  // seen at launch. Replace only snapshot rows, never live execution results.
+  if (script.backgroundScript && script.codeModeChildren && summary.issues.length === summary.failed) {
+    const snapshot = new Set(script.codeModeChildren);
+    children = children.filter(child => !snapshot.has(child) || child.parentToolCallId !== script.toolCallId ||
+      child.status !== "error");
+  }
   // A cancelled call can still emit a terminal event after the script ended.
   // Never add placeholders once the full set of direct calls is present.
   let missing = summary.total - children.filter(child => child.parentToolCallId === script.toolCallId).length;
@@ -43,81 +58,103 @@ function withCallIssues(script: TranscriptItem, children: TranscriptItem[]) {
   return merged;
 }
 
-/** Nest visible child cards without changing the flat parser state. A page can
- * start midway through a script, so its result may follow the first child. */
+/** Resolve complete parent chains before rendering or settling a turn. A
+ * result-only page may contain a grandchild before both its ancestors. */
+export function codeModeOwners(rows: TranscriptItem[], boundaries?: ReadonlySet<number>) {
+  const nested = new Map<number, number>();
+  const resolve = (start: number, end: number, acrossTurns: boolean) => {
+    if (end - start < 2) return;
+    const calls = new Map<string, number>();
+    for (let index = start; index < end; index++) {
+      const row = rows[index];
+      // A repeated ID, even on another type of tool, is not a safe parent.
+      if (row.type === "tool_call" && row.toolCallId) {
+        calls.set(row.toolCallId, calls.has(row.toolCallId) ? -1 : index);
+      }
+    }
+    const owners = new Map<string, number>();
+    const descendants = new Map<string, number[]>();
+    for (let index = start; index < end; index++) {
+      const row = rows[index];
+      if (row.type !== "tool_call" || (row.toolCallId && calls.get(row.toolCallId) !== index)) continue;
+      if (row.parentToolCallId && row.toolName !== "codemode") {
+        const children = descendants.get(row.parentToolCallId) ?? [];
+        children.push(index);
+        descendants.set(row.parentToolCallId, children);
+      } else if (row.toolName === "codemode" && row.toolCallId && !row.parentToolCallId &&
+                 (!acrossTurns || row.backgroundScript)) {
+        owners.set(row.toolCallId, index);
+        for (const recorded of row.codeModeChildren ?? []) {
+          if (!calls.has(recorded.id)) owners.set(recorded.id, index);
+        }
+      }
+    }
+    // Map iteration visits newly inserted descendants in turn. Cycles and
+    // orphaned chains are never reached from a known root.
+    for (const [id, owner] of owners) {
+      for (const index of descendants.get(id) ?? []) {
+        const row = rows[index];
+        if (rows[owner].source !== row.source || rows[owner].executionId !== row.executionId) continue;
+        nested.set(index, owner);
+        if (row.toolCallId) owners.set(row.toolCallId, owner);
+      }
+    }
+  };
+
+  // Keep IDs local to each user turn. Only explicitly backgrounded scripts
+  // can reach across a steer, and never across a revision or divider.
+  let turn = 0, revision = 0, hasBackground = false;
+  for (let index = 0; index <= rows.length; index++) {
+    const row = rows[index];
+    const boundary = !row || boundaries?.has(index) || row.type === "divider";
+    if (boundary || row.role === "user") {
+      resolve(turn, index, false);
+      if (boundary) {
+        if (hasBackground && revision < turn) resolve(revision, index, true);
+        revision = index;
+        hasBackground = false;
+      }
+      turn = index;
+    }
+    if (row?.backgroundScript) hasBackground = true;
+  }
+  return nested;
+}
+
+export function isActiveCodeModeScript(item: TranscriptItem) {
+  return item.backgroundScript === true && item.status === "background";
+}
+
+/** Nest visible child cards without changing the flat parser state. */
 export function groupCodeModeCalls(rows: TranscriptItem[], starts = new Map<string, number>()) {
   if (!rows.some(row => row.type === "tool_call" && (row.parentToolCallId || row.codeModeCalls?.issues?.length))) return { rows, starts };
 
   const boundaries = new Set(starts.values());
+  const nested = codeModeOwners(rows, boundaries);
   const children = new Map<number, Map<string, TranscriptItem>>();
-  const nested = new Set<number>();
-  const calls = new Map<string, number>();
-  for (let start = 0; start < rows.length;) {
-    let end = start;
-    calls.clear();
-    while (end < rows.length) {
-      const row = rows[end];
-      if (end > start && (boundaries.has(end) || row.role === "user" || row.type === "divider")) break;
-      // A repeated ID, even on another type of tool, is not a safe parent.
-      if (row.type === "tool_call" && row.toolCallId) {
-        calls.set(row.toolCallId, calls.has(row.toolCallId) ? -1 : end);
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index];
+    const parentIndex = nested.get(index);
+    if (parentIndex === undefined) {
+      if (row.codeModeCalls?.issues?.length && !children.has(index)) {
+        children.set(index, new Map(row.codeModeChildren?.map(child => [child.id, child])));
       }
-      end++;
+      continue;
     }
-    // Resolve the entire parent chain before grouping. In a result-only tail
-    // a grandchild can precede its parent. Walk outwards only from known roots
-    // so cycles and orphaned chains stay visible as ordinary cards.
-    const owners = new Map<string, number>();
-    const descendants = new Map<string, string[]>();
-    for (let index = start; index < end; index++) {
-      const parent = rows[index];
-      if (!parent.toolCallId || calls.get(parent.toolCallId) !== index) continue;
-      if (parent.parentToolCallId && parent.toolName !== "codemode") {
-        const ids = descendants.get(parent.parentToolCallId) ?? [];
-        ids.push(parent.toolCallId);
-        descendants.set(parent.parentToolCallId, ids);
-        continue;
-      }
-      if (parent.toolName !== "codemode" || parent.parentToolCallId) continue;
-      owners.set(parent.toolCallId, index);
-      if (parent.codeModeCalls?.issues?.length) {
-        children.set(index, new Map(parent.codeModeChildren?.map(child => [child.id, child])));
-      }
-      for (const recorded of parent.codeModeChildren ?? []) {
-        if (!calls.has(recorded.id)) owners.set(recorded.id, index);
-      }
-    }
-    // Map iteration visits newly inserted descendants in turn.
-    for (const [id, owner] of owners) {
-      for (const child of descendants.get(id) ?? []) {
-        const row = rows[calls.get(child)!];
-        if (rows[owner].source === row.source && rows[owner].executionId === row.executionId) owners.set(child, owner);
-      }
-    }
-    for (let index = start; index < end; index++) {
-      const row = rows[index];
-      if (row.type !== "tool_call" || !row.parentToolCallId || row.toolName === "codemode") continue;
-      const parentIndex = owners.get(row.parentToolCallId);
-      if (parentIndex === undefined) continue;
-      const parent = rows[parentIndex];
-      if (parent.source !== row.source || parent.executionId !== row.executionId) continue;
-      if (row.toolCallId && calls.get(row.toolCallId) !== index) continue;
-      const group = children.get(parentIndex) ?? new Map(parent.codeModeChildren?.map(child => [child.id, child]));
-      // Prefer actual results and ranges. A validation failure may carry
-      // its measured duration only in the session record.
-      const key = row.toolCallId ?? row.id;
-      const receipt = group.get(key);
-      group.set(key, receipt ? {
-        ...row,
-        durationMs: row.durationMs ?? receipt.durationMs,
-        ...(row.result === undefined ? { status: receipt.status, result: receipt.result } : {}),
-        ...(receipt.args && !Object.keys(row.args ?? {}).length
-          ? { args: receipt.args, argsTruncated: receipt.argsTruncated } : {}),
-      } : row);
-      children.set(parentIndex, group);
-      nested.add(index);
-    }
-    start = end;
+    const parent = rows[parentIndex];
+    const group = children.get(parentIndex) ?? new Map(parent.codeModeChildren?.map(child => [child.id, child]));
+    // Prefer actual results and ranges. A validation failure may carry
+    // its measured duration only in the session record.
+    const key = row.toolCallId ?? row.id;
+    const receipt = group.get(key);
+    group.set(key, receipt ? {
+      ...row,
+      durationMs: row.durationMs ?? receipt.durationMs,
+      ...(row.result === undefined ? { status: receipt.status, result: receipt.result } : {}),
+      ...(receipt.args && !Object.keys(row.args ?? {}).length
+        ? { args: receipt.args, argsTruncated: receipt.argsTruncated } : {}),
+    } : row);
+    children.set(parentIndex, group);
   }
 
   if (!children.size) return { rows, starts };

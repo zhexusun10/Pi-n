@@ -49,7 +49,7 @@ export function backgroundBashStatusText(activity: RuntimeActivity[], target: 'p
   const waiting = activity.some(item => target === 'planner'
     ? item.kind === 'planner_bash_wait'
     : target && item.kind === 'bash_wait' && item.nodes.includes(target.id));
-  return waiting ? t('正在等待后台 Bash 任务，可用 /bg 查看') : undefined;
+  return waiting ? t('正在等待后台任务，可用 /bg 查看') : undefined;
 }
 
 export function nodeCompletionStatusText(activity: RuntimeActivity[], node?: string): string | undefined {

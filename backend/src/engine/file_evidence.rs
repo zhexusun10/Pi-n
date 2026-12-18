@@ -1,4 +1,4 @@
-use super::host::BackgroundBash;
+use super::host::BackgroundJobs;
 use crate::file_changes::operations::{ToolEvidence, FIELD, INCOMPLETE};
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::mpsc::Sender};
@@ -52,7 +52,7 @@ impl EvidenceBridge {
         self.evidence.finish(&self.root, id);
     }
 
-    fn sample(&mut self, message: &str, background: &BackgroundBash) -> Option<bool> {
+    fn sample(&mut self, message: &str, background: &BackgroundJobs) -> Option<bool> {
         if message.len() > MAX_REQUEST_BYTES {
             return None;
         }
@@ -82,7 +82,7 @@ impl EvidenceBridge {
 
 pub(super) fn handle_request(
     evidence: Option<&mut EvidenceBridge>,
-    background: &BackgroundBash,
+    background: &BackgroundJobs,
     event: &Value,
     sender: Option<&Sender<String>>,
 ) -> bool {
@@ -125,7 +125,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().to_str().unwrap();
             let mut bridge = EvidenceBridge::new(dir.path().to_owned());
-            let mut jobs = BackgroundBash::default();
+            let mut jobs = BackgroundJobs::default();
             jobs.update(&json!({"pending":1, "toolCallId":"call"}));
             let args = json!({"command":"sleep 1; echo OK > late.txt", "background":true});
             bridge.evidence.begin(dir.path(), "call", "bash", &args);
@@ -145,7 +145,7 @@ mod tests {
                 log.push_str(&format!("{receipt}\n{echo}\n"));
             }
             fs::write(dir.path().join("late.txt"), "OK\n").unwrap();
-            assert!(jobs.finish("call"));
+            assert_eq!(jobs.finish("call"), Some("bash"));
             bridge.finish_background("call");
             bridge.insert_result(&mut done);
             log.push_str(&format!("{done}\n"));
@@ -207,6 +207,63 @@ mod tests {
         assert_eq!(end[FIELD]["notes.txt"]["item"]["additions"], 1);
         assert!(end[FIELD].get("shared.txt").is_none());
         assert_eq!(end[INCOMPLETE], true);
+    }
+
+    #[test]
+    fn background_codemode_receipts_do_not_hide_interrupted_script_coverage() {
+        let log = concat!(
+            r#"{"type":"tool_execution_end","toolName":"codemode","toolCallId":"script","result":{"details":{"backgroundStatus":"launched"}}}"#, "\n",
+            r#"{"type":"message_end","message":{"role":"toolResult","toolName":"codemode","toolCallId":"script","details":{"backgroundStatus":"launched"}}}"#, "\n",
+            r#"{"type":"tool_execution_end","toolName":"write","toolCallId":"script/1","parentToolCallId":"script","args":{"path":"notes","content":"ok"}}"#, "\n",
+            r#"{"type":"tool_execution_end","toolName":"codemode","toolCallId":"script","isError":true,"piNFileCoverageIncomplete":true}"#,
+        );
+        let summary = parse_jsonl_file_changes(log, "task", "exec", "/repo", "/repo", false);
+        assert_eq!(summary.total_files, 1);
+        assert!(summary.incomplete);
+    }
+
+    #[test]
+    fn background_codemode_children_yield_slots_but_settle_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for tool in ["bash", "write", "edit"] {
+            let mut bridge = EvidenceBridge::new(root.to_owned());
+            let mut jobs = BackgroundJobs::default();
+            for i in 1..=8 {
+                let path = format!("{tool}-{i}");
+                let args = if tool == "bash" {
+                    json!({"command":format!("echo child > {path}"),"background":true})
+                } else {
+                    json!({"path":path,"background":true})
+                };
+                let begin = json!({"phase":"begin","id":format!("script/{i}"),"tool":tool,"args":args});
+                assert_eq!(bridge.sample(&begin.to_string(), &jobs), Some(true));
+            }
+            jobs.update(&json!({"pending":1,"toolName":"codemode","toolCallId":"script"}));
+            let path = format!("{tool}-foreground");
+            bridge.evidence.begin(root, "fg", "write", &json!({"path":path}));
+            fs::write(root.join(&path), "foreground\n").unwrap();
+            bridge.evidence.finish(root, "fg");
+            let mut end = json!({"type":"tool_execution_end","toolName":"write","toolCallId":"fg"});
+            bridge.insert_result(&mut end);
+            assert_eq!(end[FIELD][&path]["item"]["additions"], 1);
+
+            // Only the outer script has a deferred result. Even a child
+            // whose sample slot was reused still sends its own finish.
+            for i in [1, 2] {
+                let id = format!("script/{i}");
+                let path = format!("{tool}-{i}");
+                fs::write(root.join(&path), "child\n").unwrap();
+                let finish = json!({"phase":"finish","id":id});
+                assert_eq!(bridge.sample(&finish.to_string(), &jobs), Some(true));
+                let mut end = json!({"type":"tool_execution_end","toolName":tool,
+                    "toolCallId":id,"parentToolCallId":"script"});
+                assert!(!jobs.is_intermediate(&end));
+                bridge.insert_result(&mut end);
+                assert_eq!(end[INCOMPLETE] == true, i == 1);
+                assert_eq!(end[FIELD].get(&path).is_some(), i == 2);
+            }
+        }
     }
 
     #[test]

@@ -131,7 +131,7 @@ test('ACP v2 reports execution errors after insertion and can continue v1 histor
     ['hello from v1', 'hello from v2']);
 });
 
-for (const version of [1, 2]) test(`ACP v${version} keeps /timeout local when Auto activates Code Mode`, { timeout: 30000 }, async t => {
+for (const version of [1, 2]) test(`ACP v${version} keeps /timeout and /bg local across Code Mode and plugin settings`, { timeout: 45000 }, async t => {
   const f = await fixture();
   const api = await connect(f, version);
   t.after(async () => { try { await api.close(); } finally { f.close(); } });
@@ -148,38 +148,57 @@ for (const version of [1, 2]) test(`ACP v${version} keeps /timeout local when Au
     }
   `);
   const mcpServers = { docs: { command: process.execPath, args: [stub] } };
-  const settings = join(f.agent, 'mcp.json');
-  writeFileSync(settings, JSON.stringify({ mcpServers }));
+  writeFileSync(join(f.agent, 'mcp.json'), JSON.stringify({ mcpServers }));
+  mkdirSync(join(f.agent, 'prompts'));
+  for (const name of ['bg', 'timeout']) writeFileSync(join(f.agent, 'prompts', `${name}.md`), 'Unexpected prompt');
   const project = { cwd: f.project, mcpServers: [] };
-  const opened = await api.call('session/new', project);
-  const initial = opened.availableCommands ?? api.updates.find(update => update.availableCommands).availableCommands;
-  assert.ok(!initial.some(command => command.name === 'timeout'));
-  const request = ask(api, opened.sessionId, '/timeout 60s');
-  if (version === 1) {
-    await assert.rejects(request, { code: -32602, message: /pi-simple-timeout/ });
-  } else {
-    assert.ok((await request).messageId);
-    await t.waitFor(() => assert.equal(api.updates.at(-1)?.state, 'idle'), { timeout: 12000 });
-    assert.equal(api.updates.at(-1).stopReason, 'error');
-    assert.match(api.updates.at(-1).error.message, /pi-simple-timeout/);
-  }
+  const open = async (codeMode, enabled) => {
+    writeFileSync(join(f.agent, 'extensions.json'), JSON.stringify({ codeMode, overrides: { 'npm:pi-simple-timeout': enabled } }));
+    api.updates.length = 0;
+    const opened = await api.call('session/new', project);
+    const initial = opened.availableCommands ?? api.updates.find(update => update.availableCommands).availableCommands;
+    assert.equal(initial.some(command => command.name === 'timeout'), enabled);
+    assert.ok(!initial.some(command => command.name === 'bg'));
+    return opened.sessionId;
+  };
+  const send = async (sessionId, message, error) => {
+    api.updates.length = 0;
+    const request = ask(api, sessionId, message);
+    if (version === 1) {
+      if (error) await assert.rejects(request, { code: -32602, message: error });
+      else assert.equal((await request).stopReason, 'end_turn');
+    } else {
+      assert.ok((await request).messageId);
+      await t.waitFor(() => assert.equal(api.updates.at(-1)?.state, 'idle'), { timeout: 12000 });
+      assert.equal(api.updates.at(-1).stopReason, error ? 'error' : 'end_turn');
+      if (error) assert.match(api.updates.at(-1).error.message, error);
+    }
+  };
+  const sessionId = await open('only', false);
+  await send(sessionId, '/timeout 60s', /pi-simple-timeout/);
+  assert.ok(!api.updates.some(update => update.availableCommands?.some(command => command.name === 'timeout')));
+  await send(sessionId, '/bg stop 12345678', /\/bg is unavailable/);
   assert.equal(f.requests.length, 0);
-  api.updates.length = 0;
-  await ask(api, opened.sessionId, 'normal message');
-  if (version === 2) await t.waitFor(() => assert.equal(api.updates.at(-1)?.state, 'idle'), { timeout: 12000 });
+  await send(sessionId, 'normal message');
   assert.equal(reply(api), 'Piⁿ:hello');
   assert.equal(f.requests.length, 1);
-  assert.doesNotMatch(JSON.stringify(f.requests[0].messages), /\/timeout 60s/);
-  await api.call('session/close', { sessionId: opened.sessionId });
+  assert.doesNotMatch(JSON.stringify(f.requests[0].messages), /\/timeout 60s|\/bg stop|Unexpected prompt/);
+  await api.call('session/set_config_option', { sessionId, configId: 'mode', value: 'compile', ...(version === 2 ? { type: 'id' } : {}) });
+  await send(sessionId, '/timeout', /Direct mode/);
+  await send(sessionId, '/bg', /\/bg is unavailable/);
+  assert.equal(api.approvals.length, 0);
+  assert.equal(f.requests.length, 1);
+  await api.call('session/close', { sessionId });
   f.requests.length = 0;
-  writeFileSync(settings, JSON.stringify({ mcpServers, autoEnableCodemode: false }));
-  api.updates.length = 0;
-  const { sessionId } = await api.call('session/new', project);
-  await ask(api, sessionId, '/timeout\t60s');
-  if (version === 2) await t.waitFor(() => assert.equal(api.updates.at(-1)?.state, 'idle'), { timeout: 12000 });
-  assert.ok(api.updates.some(update => update.availableCommands?.some(command => command.name === 'timeout')));
-  assert.match(reply(api), /Bash default timeout set to 60s/);
-  assert.equal(f.requests.length, 0);
+  for (const codeMode of ['only', 'auto']) {
+    const active = await open(codeMode, true);
+    await send(active, '/timeout\t60s');
+    assert.ok(api.updates.some(update => update.availableCommands?.some(command => command.name === 'timeout')));
+    assert.match(reply(api), /Bash default timeout set to 60s/);
+    await send(active, '/bg', /\/bg is unavailable/);
+    assert.equal(f.requests.length, 0);
+    await api.call('session/close', { sessionId: active });
+  }
 });
 
 test('ACP v1 switches models, streams, gates tools, reloads and cancels Direct turns', { timeout: 45000 }, async t => {

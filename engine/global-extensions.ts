@@ -5,9 +5,10 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { isCaseInsensitive, pathKey, toHostInput } from './path-identity.mjs';
 import { fileURLToPath } from 'node:url';
+import { enableScriptJobs, scriptJobCommand, withBackgroundCodemode } from './codemode-background.ts';
 import { bundledGoalRail } from './goal.ts';
 import {
-  parsePiArgs, DefaultPackageManager, SettingsManager, createBashTimeoutBridge, createBashToolDefinition,
+  parsePiArgs, DefaultPackageManager, SettingsManager, createBashTimeoutBridge,
   createCodemodeExtension, createMcpExtension, composerCommandsExtension, loadBundledSimpleTimeout, loadBundledWebSearch,
   timeoutStartupContext,
   type BashTimeoutBridge, type ExtensionAPI, type ExtensionContext, type InlineExtension, type SessionStartEvent,
@@ -292,35 +293,17 @@ async function prepareBundled(name: string, load: typeof loadBundledWebSearch): 
 }
 
 // Pi resolves resumed tools and MCP discovery at session_start. Run after MCP
-// so an active Code Mode never installs timeout's Bash override or commands.
+// so the first script sees native Bash with the session timer already bound.
 // A prepared import is just a hint and has no session state until mounted.
 function timeoutExtension(bridge: BashTimeoutBridge, prepared?: (pi: ExtensionAPI) => void | Promise<void>): InlineExtension {
   return { name: simpleTimeoutName, factory(pi) {
+    const scripts = scriptJobCommand(bridge);
     const starts = new Set<(event: SessionStartEvent, ctx: ExtensionContext) => unknown>();
-    let sessionStart: SessionStartEvent | undefined;
     let installed = false;
-    let suspended = false;
     // The same bridge survives /reload; do not reuse the old plugin's job owner.
     pi.on('session_shutdown', () => bridge.reset());
     const active = () => pi.getActiveTools().includes('codemode');
-    const suspend = (ctx: ExtensionContext) => {
-      if (!installed || suspended || !active()) return;
-      // An extension or /mcp can activate Code Mode after startup. Keep the
-      // old job owner alive for completion and cleanup, but restore native Bash.
-      suspended = true;
-      if (bridge.hasBashHost()) bridge.setPolicy(undefined);
-      else {
-        const settings = pi.getSettings();
-        pi.registerTool({
-          ...createBashToolDefinition(ctx.cwd, {
-            commandPrefix: settings.shellCommandPrefix, shellPath: settings.shellPath,
-          }),
-          defaultActive: false,
-        });
-      }
-    };
-    bridge.suspendForCodeMode = suspend;
-    const startTimeout = async (event: SessionStartEvent, ctx: ExtensionContext) => {
+    pi.on('session_start', async (event, ctx) => {
       if (!installed) {
         // Pi snapshots the current event's handlers before dispatch. Collect
         // the plugin's start handlers and deliver this same event exactly once.
@@ -334,13 +317,19 @@ function timeoutExtension(bridge: BashTimeoutBridge, prepared?: (pi: ExtensionAP
             },
           }),
           registerCommand(name, command) {
-            pi.registerCommand(name, { ...command, async handler(args, ctx) {
-              if ((suspended || active()) && !(name === 'bg' && /^(?:stop\s|$)/.test(args.trim()))) {
-                ctx.ui.notify('pi-simple-timeout is disabled while Code Mode is active.', 'warning');
-                return;
-              }
-              return command.handler(args, ctx);
-            } });
+            if (name !== 'bg') return pi.registerCommand(name, command);
+            pi.registerCommand(name, {
+              ...command,
+              description: 'List or stop background jobs. Outside Code Mode, /bg on|off sets the Bash default.',
+              getArgumentCompletions: prefix => active()
+                ? ('stop'.startsWith(prefix.trim()) ? [{ value: 'stop', label: 'stop' }] : null)
+                : command.getArgumentCompletions?.(prefix) ?? null,
+              handler(args, ctx) {
+                const id = /^stop\s+(\S+)$/.exec(args.trim().toLowerCase())?.[1];
+                if (active() || (id && bridge.jobs?.isCodemode(id))) return scripts.handler(args, ctx);
+                return command.handler(args, ctx);
+              },
+            });
           },
         };
         const factory = prepared ?? await loadBundledSimpleTimeout(bridge);
@@ -349,18 +338,9 @@ function timeoutExtension(bridge: BashTimeoutBridge, prepared?: (pi: ExtensionAP
       }
       const startup = bridge.allowBackground ? timeoutStartupContext(ctx) : ctx;
       for (const start of starts) await start(event, startup);
-      suspended = false;
-    };
-    pi.on('session_start', (event, ctx) => {
-      sessionStart = event;
-      return active() ? suspend(ctx) : startTimeout(event, ctx);
+      bridge.setCodeMode?.(active());
     });
-    pi.on('before_agent_start', (_event, ctx) => {
-      if (active()) return suspend(ctx);
-      // A session can leave Code Mode without a reload. Reuse the existing
-      // job owner, or mount the plugin now if Code Mode was active at startup.
-      if (sessionStart && (suspended || !installed)) return startTimeout(sessionStart, ctx);
-    });
+    pi.on('before_agent_start', () => bridge.setCodeMode?.(active()));
   } };
 }
 
@@ -370,14 +350,13 @@ export async function prepareHostExtensions(directory: string, role: string) {
   let preferences: ExtensionState;
   try { preferences = readExtensionState(directory); } catch { return undefined; }
   const state = preferences.overrides;
-  const mode = resolveCodeMode(preferences);
   const enabled = (id: string) => getOverride(state, id) ?? bundledDefault(id);
   // Planner owns Bash even before tool registration. A node acquires it
   // through its workspace policy; Serial leaves Bash to the timeout adapter.
   const bridge = createBashTimeoutBridge(role);
   const [search, timeout] = await Promise.all([
     enabled(webSearchId) ? prepareBundled(webSearchExtension.name, loadBundledWebSearch).catch(() => undefined) : undefined,
-    enabled(simpleTimeoutId) && mode !== 'on' && mode !== 'only'
+    enabled(simpleTimeoutId)
       ? prepareBundled(simpleTimeoutName, () => loadBundledSimpleTimeout(bridge))
         .then(prepared => timeoutExtension(bridge, prepared.factory)).catch(() => undefined) : undefined,
   ]);
@@ -389,7 +368,8 @@ export type PreparedExtensions = Awaited<ReturnType<typeof prepareHostExtensions
 // Pi lists Code Mode namespaces before MCP so MCP can skip duplicate listings.
 // MCP then waits for direct servers, which may add tools or activate Code Mode.
 // Keep Pi's own section and its hidden-declaration set in sync for this prompt.
-function discoveryExtensions(mode: CodeMode, directory: string, bridge?: BashTimeoutBridge) {
+function discoveryExtensions(mode: CodeMode, directory: string, bridge: BashTimeoutBridge, shared: boolean) {
+  let startJobs: ((ctx: ExtensionContext) => Promise<void>) | undefined;
   const refresh = new WeakMap<object, () => void>();
   let registration = 0;
   const codemode = (pi: ExtensionAPI) => {
@@ -403,19 +383,21 @@ function discoveryExtensions(mode: CodeMode, directory: string, bridge?: BashTim
       pi.on('before_agent_start', activate);
     }
     const install = createCodemodeExtension(mode === 'auto' ? {} : { mode });
+    if (!shared && bridge.allowBackground) startJobs = ctx => enableScriptJobs(pi, bridge, ctx);
     return install({
-      ...pi,
+      // Keep the script job lifecycle out of the section refresh below.
+      ...withBackgroundCodemode(pi, bridge, shared),
       on: new Proxy(pi.on, {
         apply(register, _, [name, handler]) {
           if (name !== 'before_agent_start') return Reflect.apply(register, pi, [name, handler]);
           return pi.on('before_agent_start', (event, ctx) => {
-            bridge?.suspendForCodeMode?.(ctx);
             const listed = registration;
             const active = pi.getActiveTools().includes('codemode');
+            bridge.setCodeMode?.(active);
             refresh.set(event.systemPromptOptions, () => {
               if (active && listed === registration) return;
               if (!pi.getActiveTools().includes('codemode')) return;
-              bridge?.suspendForCodeMode?.(ctx);
+              bridge.setCodeMode?.(true);
               return handler(event, ctx);
             });
             return handler(event, ctx);
@@ -445,7 +427,14 @@ function discoveryExtensions(mode: CodeMode, directory: string, bridge?: BashTim
         ...server, config: applyMcpExposure(server.config, mode, autoEnableCodemode),
       })),
     });
-    pi.on('before_agent_start', event => refresh.get(event.systemPromptOptions)?.());
+    // MCP may activate Code Mode during startup or while waiting for direct
+    // tools. Make /bg available to the command catalog and the first script.
+    pi.on('session_start', (_, ctx) => startJobs?.(ctx));
+    pi.on('mcp_servers_change', (_, ctx) => startJobs?.(ctx));
+    pi.on('before_agent_start', async (event, ctx) => {
+      await startJobs?.(ctx);
+      return refresh.get(event.systemPromptOptions)?.();
+    });
   };
   return { codemode, mcp };
 }
@@ -465,12 +454,11 @@ export async function executionResources(args: string[], directory: string, role
   const discoverExtensions = !args.includes('--no-extensions') && !args.includes('-ne');
   const discoverSkills = !args.includes('--no-skills') && !args.includes('-ns');
   const simpleTimeoutAllowed = role === 'planner' || role === 'node' || role === 'merger';
-  const simpleTimeoutEnabled = simpleTimeoutAllowed && !forceCodeMode && discoverExtensions && (getOverride(state, simpleTimeoutId) ?? bundledDefault(simpleTimeoutId));
+  const simpleTimeoutEnabled = simpleTimeoutAllowed && discoverExtensions && (getOverride(state, simpleTimeoutId) ?? bundledDefault(simpleTimeoutId));
   // A home Planner installs the workspace bash tool only at Run admission.
   // Keep its timeout settings on the bridge even before that host exists.
-  const bashTimeoutBridge = simpleTimeoutEnabled
-    ? prepared?.bridge ?? createBashTimeoutBridge(boundRole)
-    : undefined;
+  const bridge = prepared?.bridge ?? createBashTimeoutBridge(boundRole);
+  const bashTimeoutBridge = simpleTimeoutEnabled ? bridge : undefined;
   const extensionFactories: InlineExtension[] = [{
     name: workspacePolicyName,
     factory: bashTimeoutBridge ? createWorkspacePolicy(bashTimeoutBridge) : workspacePolicy,
@@ -581,7 +569,7 @@ export async function executionResources(args: string[], directory: string, role
     if (discoverExtensions && (getOverride(state, fastId) ?? bundledDefault(fastId))) {
       extensions.push(bundledFast);
     }
-    const discovery = discoveryExtensions(codeMode, directory, bashTimeoutBridge);
+    const discovery = discoveryExtensions(codeMode, directory, bridge, simpleTimeoutEnabled);
     const index = extensions.indexOf('builtin:codemode');
     if (codeMode === 'auto' && index >= 0) {
       // Preserve Pi's built-in opt-out and replacement semantics.

@@ -300,7 +300,9 @@ export function applyHydratedCardPatches(
       ...(patch?.result !== undefined ? { result: patch.result } : {}),
       ...(patch?.exitCode !== undefined ? { exitCode: patch.exitCode } : {}),
       ...(patch?.truncated !== undefined ? { truncated: item.truncated || patch.truncated } : {}),
-      ...(patch?.isError !== undefined ? { isError: patch.isError } : {}),
+      // A stopped background script reports isError to Pi, but the terminal
+      // status already distinguishes an interruption from a failed call.
+      ...(item.status !== "interrupted" && patch?.isError !== undefined ? { isError: patch.isError } : {}),
       ...(item.status !== "background" && patch?.durationMs !== undefined ? { durationMs: patch.durationMs } : {}),
       argsOmitted: argsOmitted || undefined,
       resultOmitted: resultOmitted || undefined,

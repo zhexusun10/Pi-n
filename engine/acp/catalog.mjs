@@ -20,17 +20,15 @@ export function key(model) {
 // Advertise safe, known commands before the first prompt. Dynamic commands are
 // refreshed from get_commands when the project's extensions actually run.
 function commands(skills, templates) {
-  const { overrides, codeMode } = readExtensionPreferences(resolveAgentDir());
+  const { overrides } = readExtensionPreferences(resolveAgentDir());
   const names = ['compact', 'reload', 'pi-trim'];
   if (overrides['npm:pi-goal-rail'] !== false) names.push('goal');
-  // In Auto, only the bound worker knows whether MCP activated Code Mode.
-  const mode = codeMode ?? (overrides['pi-n:mcp-auto-codemode'] === false ? 'off' : 'auto');
-  if (mode === 'off' && overrides['npm:pi-simple-timeout'] !== false) names.push('timeout');
+  if (overrides['npm:pi-simple-timeout'] !== false) names.push('timeout');
   if (overrides['npm:pi-continuity'] !== false) names.push('pi-continuity');
   if (overrides['npm:pi-better-web-search'] !== false) names.push('pi-better-web-search', 'web-search-provider', 'web-search-api');
   if (overrides[fastId]) names.push('fast', 'ultra');
   if (overrides['builtin:mcp'] !== false) names.push('mcp');
-  return [...names.map(name => ({ name })), ...templates,
+  return [...names.map(name => ({ name })), ...templates.map(({ name, description }) => ({ name, description, source: 'prompt' })),
     ...skills.map(skill => ({ source: 'skill', name: `skill:${skill.name}`, description: skill.description }))];
 }
 

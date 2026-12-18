@@ -262,11 +262,13 @@ async function withProviderAudit(provider, respond, check) {
       response.end('Audit server failed');
     }
   });
-  const run = (role, args, user, agentKind) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [join(root, 'engine/entrypoint.mjs'), '--mode', 'rpc', '--no-session',
+  const run = (role, args, user, agentKind, onEvent) => new Promise((resolve, reject) => {
+    const session = args.includes('--session-dir') ? [] : ['--no-session'];
+    const child = spawn(process.execPath, [join(root, 'engine/entrypoint.mjs'), '--mode', 'rpc', ...session,
       '--no-context-files', '--no-prompt-templates', '--no-themes', '--model', `${provider}/local`, '--thinking', 'off', ...args], {
       cwd: directory, stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, PI_CODING_AGENT_DIR: agent, PI_N_GLOBAL_PI_AGENT_DIR: global,
+        TMPDIR: directory, TEMP: directory, TMP: directory, PI_TIMEOUT_SETTINGS: join(agent, 'pi-timeout.json'),
         PI_N_ISOLATED_PI_MODELS: '1', PI_N_MODE: role, PI_N_AGENT_KIND: agentKind, PI_N_EXECUTION_KIND: 'source', PI_OFFLINE: '1' },
     });
     let stderr = '';
@@ -274,12 +276,13 @@ async function withProviderAudit(provider, respond, check) {
     child.stderr.on('data', value => { stderr += value.toString(); });
     child.stdin.on('error', () => {}); // An early exit is reported with its stderr below.
     const lines = createInterface({ input: child.stdout });
+    const send = command => child.stdin.write(JSON.stringify(command) + '\n');
     lines.on('line', line => {
-      try {
-        const event = JSON.parse(line);
-        events.push(event);
-        if (event.type === 'agent_settled') settleRpc(child, role);
-      } catch {}
+      let event;
+      try { event = JSON.parse(line); } catch { return; }
+      events.push(event);
+      if (onEvent?.(event, send)) return;
+      if (event.type === 'agent_settled') settleRpc(child, role);
     });
     const timeout = setTimeout(() => {
       if (process.platform === 'win32' && child.pid) {
@@ -294,7 +297,7 @@ async function withProviderAudit(provider, respond, check) {
       if (code !== 0) reject(new Error(`${role} exited ${code}: ${stderr}`));
       else resolve(events);
     });
-    child.stdin.write(`${JSON.stringify({ id: role, type: 'prompt', message: user })}\n`);
+    send({ id: role, type: 'prompt', message: user });
   });
   try {
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
@@ -460,6 +463,129 @@ test('Direct MCP Code Mode filters child results and falls back to tool search w
   });
 });
 
+function readSessionEntries(sessionDir) {
+  const session = readdirSync(sessionDir).find(name => name.endsWith('.jsonl'));
+  return readFileSync(join(sessionDir, session), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+}
+
+function checkStoppedJobs(entries, results) {
+  const stops = entries.filter(entry => entry.type === 'custom' && entry.customType === 'pi-n:background-stop');
+  assert.equal(stops.length, results.length);
+  for (const result of results) {
+    const receipt = entries.find(entry => entry.type === 'message' && entry.message.role === 'toolResult'
+      && entry.message.toolCallId === result.toolCallId);
+    const stop = stops.find(entry => entry.data.jobId === receipt.message.details.jobId);
+    assert.ok(entries.indexOf(stop) > entries.indexOf(receipt));
+    assert.deepEqual(stop.data.piNJobResult, result);
+  }
+}
+
+test('background codemode keeps native Bash, supports /bg stop and wakes idle Direct and Planner once', { timeout: 45000 }, async () => {
+  const call = (id, code, index = 0) => ({ index, id, type: 'function',
+    function: { name: 'codemode', arguments: JSON.stringify({ code }) } });
+  const background = '// @options: {"background":true,"timeout_ms":15000}\n';
+  const respond = requests => {
+    if (requests.length === 1) return { tool_calls: [
+      call('cancel', background + 'await tools.bash({command:"exec sleep 30", timeout:15})'),
+      call('script', background + `const result = await tools.bash({command:"until test -f finish; do sleep 0.05; done; printf nested-ok", timeout:15});
+        const timed = await tools.bash({command:"sleep 0.4; printf normal"}).then(r => r.output, e => e.message);
+        const next = await tools.bash({command:"sleep 0.4; printf again; printf %030720d 1; exit 7", timeout:5});
+        store("nested", result.output);
+        return ["script-" + result.output + "-" + next.output.slice(0,5), next.output.length, next.exit_code, next.truncated, timed].join(":");`, 1),
+    ] };
+    if (requests.length === 3) return { tool_calls: [call('verify', 'return "stored-" + load("nested")')] };
+    return { content: requests.length === 2 ? 'waiting' : 'done' };
+  };
+  await withProviderAudit('background-script', respond, async ({ directory, agent, run, requests, serverErrors }) => {
+    for (const [role, codeMode] of [['node', 'auto'], ['planner', 'only']]) {
+      requests.length = 0;
+      const timeoutEnabled = role === 'node';
+      const overrides = timeoutEnabled ? {} : { 'npm:pi-simple-timeout': false };
+      writeFileSync(join(agent, 'extensions.json'), JSON.stringify({ overrides, codeMode }));
+      const finish = join(directory, 'finish');
+      rmSync(finish, { force: true });
+      let stopId, settled = 0;
+      const sessionDir = join(directory, role + '-session');
+      mkdirSync(sessionDir);
+      const args = ['--session-dir', sessionDir];
+      if (role === 'node') args.push('--tools', '+codemode');
+      const events = await run(role, args,
+        'Run both scripts', role === 'node' ? 'serial' : undefined, (event, send) => {
+          if (event.type === 'extension_ui_request' && event.title === 'pi-n:tool-file-evidence:v1') {
+            send({ type: 'extension_ui_response', id: event.id, confirmed: true });
+          }
+          if (event.type === 'tool_execution_end' && event.toolCallId === 'cancel') stopId = event.result.details?.jobId;
+          if (event.type === 'agent_settled' && ++settled === 1 && stopId) {
+            send({ type: 'get_commands', id: 'commands' });
+            return true; // Keep the original RPC owner through the idle interval.
+          }
+          if (event.type !== 'response') return;
+          // Change the timer after launch, before letting the next nested call run.
+          if (event.id === 'commands' && timeoutEnabled) send({ type: 'prompt', id: 'timer', message: '/timeout 0.1s' });
+          else if (event.id === 'commands' || event.id === 'timer') send({ type: 'prompt', id: 'list', message: '/bg' });
+          if (event.id === 'list') send({ type: 'prompt', id: 'stop', message: `/bg stop ${stopId}` });
+          if (event.id === 'stop') writeFileSync(finish, '');
+        });
+      assert.deepEqual(serverErrors, []);
+      const tools = requests[0].tools.map(tool => tool.function);
+      const script = tools.find(tool => tool.name === 'codemode');
+      assert.match(script.description, /"background":true/);
+      assert.deepEqual(Object.keys(script.parameters.properties), ['code']);
+      const bash = tools.find(tool => tool.name === 'bash');
+      if (codeMode === 'only') assert.equal(bash, undefined);
+      else assert.equal(bash.parameters.properties.background, undefined);
+      const commands = events.find(e => e.type === 'response' && e.id === 'commands').data.commands.map(c => c.name);
+      assert.ok(commands.includes('bg'));
+      assert.equal(commands.includes('timeout'), timeoutEnabled);
+      if (timeoutEnabled) assert.ok(events.some(e => e.type === 'response' && e.id === 'timer' && e.success));
+      const receipts = events.filter(e => e.type === 'tool_execution_end' && e.result.details?.backgroundStatus === 'launched');
+      assert.deepEqual(receipts.map(e => e.toolCallId).sort(), ['cancel', 'script']);
+      for (const receipt of receipts) {
+        assert.equal(dirname(resolvePath(directory, receipt.result.details.fullOutputPath)), sessionDir);
+      }
+      assert.ok(events.some(e => e.method === 'notify' && receipts.every(r => e.message.includes(r.result.details.jobId))));
+      // Pi releases its nested call counters on the receipt. A later call in
+      // the same background script must still have its own card and evidence.
+      const children = events.filter(e => e.type === 'tool_execution_end' && e.parentToolCallId === 'script');
+      const callIds = ['script/1', 'script/2', 'script/3'];
+      assert.deepEqual(children.map(e => e.toolCallId), callIds);
+      assert.equal(children[1].isError, timeoutEnabled);
+      if (role === 'node') {
+        const samples = events.filter(e => e.title === 'pi-n:tool-file-evidence:v1').map(e => JSON.parse(e.message));
+        assert.deepEqual(samples.filter(e => e.phase === 'begin' && e.id.startsWith('script/')).map(e => e.id), callIds);
+      }
+      const jobs = events.filter(e => e.type === 'pi_n_bash_jobs');
+      assert.deepEqual(jobs.map(e => [e.pending, e.waking]), [[1, false], [2, false], [1, false], [0, true], [0, false]]);
+      assert.deepEqual(jobs.filter(e => e.toolCallId).map(e => e.toolName), ['codemode', 'codemode']);
+      const results = events.filter(e => e.type === 'pi_n_bash_result');
+      assert.deepEqual(results.map(e => [e.toolName, e.toolCallId, e.result.details.backgroundStatus]),
+        [['codemode', 'cancel', 'stopped'], ['codemode', 'script', 'completed']]);
+      const cancelled = events.find(e => e.type === 'tool_execution_end' && e.parentToolCallId === 'cancel');
+      assert.ok(cancelled?.isError && events.indexOf(cancelled) < events.indexOf(results[0]));
+      assert.deepEqual(results[1].result.details.calls.map(c => c.id), callIds);
+      const output = JSON.stringify(results[1].result.content);
+      assert.match(output, /script-nested-ok-again:30725:7:false:/, 'explicit timeout preserves native structured output');
+      assert.match(output, timeoutEnabled ? /timed out after 0\.1/ : /false:normal/);
+      const completions = events.filter(e => e.type === 'message_end' && e.message.customType === 'codemode-background-result');
+      assert.deepEqual(completions.map(e => e.message.details.jobId), [receipts.find(e => e.toolCallId === 'script').result.details.jobId]);
+      const saved = readSessionEntries(sessionDir);
+      checkStoppedJobs(saved, [results[0]]);
+      const notification = saved.find(entry => entry.type === 'custom_message' && entry.customType === 'codemode-background-result');
+      const { piNJobResult, script: details } = notification.details;
+      assert.equal(piNJobResult.result.details.calls, undefined, 'the session stores the call list only once');
+      assert.deepEqual(details.calls, results[1].result.details.calls);
+      assert.deepEqual({ ...piNJobResult.result.details, calls: details.calls }, results[1].result.details);
+      assert.deepEqual(piNJobResult.result.content, results[1].result.content);
+      assert.equal(piNJobResult.toolCallId, results[1].toolCallId);
+      assert.doesNotMatch(JSON.stringify(requests[2].messages), /piNJobResult|pi-n:background-stop/);
+      assert.equal(settled, 2);
+      assert.equal(requests.length, 4);
+      assert.match(JSON.stringify(requests[2].messages), /script-nested-ok/);
+      assert.match(JSON.stringify(requests[3].messages), /stored-nested-ok/);
+    }
+  });
+});
+
 for (const [scenario, name] of [
   ['explicit', 'background Bash keeps /bg in the original RPC session and wakes idle Pi exactly once'],
   ['steer', 'a user steer backgrounds running Bash in the original RPC session and wakes idle Pi exactly once'],
@@ -558,6 +684,8 @@ for (const [scenario, name] of [
       const jobs = events.filter(event => event.type === 'pi_n_bash_jobs');
       assert.equal(code, 0, `${role}: ${stderr} ${JSON.stringify(jobs)}`);
       const results = events.filter(event => event.type === 'pi_n_bash_result');
+      const saved = readSessionEntries(sessionDir);
+      checkStoppedJobs(saved, results.filter(event => event.result.details.bashStatus === 'cancelled'));
       if (scenario === 'reload') {
         assert.ok(events.some(event => event.type === 'response' && event.id === 'reload' && event.success), stderr);
         assert.deepEqual(results.map(event => event.toolCallId).sort(), ['job-1', 'job-4']);
@@ -616,16 +744,14 @@ for (const [scenario, name] of [
       const completions = events.filter(event => event.type === 'message_end' && event.message.customType === 'bash-background-result');
       const delayed = receipts.find(event => event.toolCallId === 'job-4');
       assert.deepEqual(completions.map(event => event.message.details.jobId), [delayed.result.details.jobId]);
-      const session = readdirSync(sessionDir).find(name => name.endsWith('.jsonl'));
-      const saved = readFileSync(join(sessionDir, session), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
       const notification = saved.find(entry => entry.type === 'custom_message' && entry.customType === 'bash-background-result');
       const launch = saved.find(entry => entry.type === 'message' && entry.message.role === 'toolResult' &&
         entry.message.toolName === 'bash' && entry.message.toolCallId === finished.toolCallId);
       assert.equal(launch.message.details.jobId, notification.details.jobId);
       assert.ok(saved.indexOf(launch) < saved.indexOf(notification));
       assert.equal(notification.details.jobId, delayed.result.details.jobId);
-      assert.deepEqual(notification.details.piNBashResult, finished);
-      assert.doesNotMatch(JSON.stringify(requests[2].messages), /piNBashResult/);
+      assert.deepEqual(notification.details.piNJobResult, finished);
+      assert.doesNotMatch(JSON.stringify(requests[2].messages), /piNJobResult/);
       if (escapedOutput) {
         const { content, details } = completions[0].message;
         const raw = 'ready' + '&'.repeat(6000) + 'job-done <&> Full output:';

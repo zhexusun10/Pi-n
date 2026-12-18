@@ -90,7 +90,10 @@ export function HarnessSettings({ disabled, repository }: { disabled: boolean; r
       <div className="settings-toggle-row settings-select-row">
         <span><strong>Code Mode</strong>
           <small>{descriptions[mode]}</small>
-          {mode !== "off" && <small>{t("启用 Code Mode 的会话会停用 pi-simple-timeout，使用 Pi 原生 Bash。")}</small>}
+          {mode !== "off" && <>
+            <small>{t("启用 pi-simple-timeout 后，用 /timeout 调整 Bash 会话默认超时（初始 120 秒）。单条命令的 timeout 优先。关闭插件则无默认超时。")}</small>
+            <small>{t("Code Mode 下 Bash 不单独转后台，追加指令也不例外。Direct 和 Planner 无需插件即可用 /bg 查看后台脚本、用 /bg stop 停止。/bg on 和 /bg off 不可用。")}</small>
+          </>}
         </span>
         <SettingsSelect<CodeMode> label="Code Mode" value={mode} disabled={disabled || saving || !value}
           options={[

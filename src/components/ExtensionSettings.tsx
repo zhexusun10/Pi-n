@@ -17,7 +17,7 @@ export function ExtensionItem({ extension, disabled, onToggle, statusNote, error
     'npm:pi-trim': t('精简冗余系统提示词，节省 Token 消耗，让模型更专注于你的任务。'),
     'npm:pi-continuity': t('自动从流式中断、网络波动或额度限制中无缝恢复，让长任务稳定跑完。'),
     'npm:pi-goal-rail': t('用 /goal 执行任务并自动复查完成情况确保完成。'),
-    'npm:pi-simple-timeout': t('前台 Bash 默认 120 秒超时，支持后台任务。输出仅保留末尾 20 KiB 或 2,000 行，截断时提供完整日志路径。'),
+    'npm:pi-simple-timeout': t('用 /timeout 设置 Bash 默认超时（初始 120 秒）。单条命令的 timeout 优先。未启用 Code Mode 时支持后台任务，输出保留末尾 20 KiB 或 2,000 行，截断时附完整日志路径。'),
     'npm:pi-better-web-search': t('搜索网页并抓取链接内容。'),
     [FAST_ID]: t('用 /fast 或 /ultra 加速响应，仅适用于支持相应档位的 OpenAI 模型。'),
   };
@@ -87,7 +87,7 @@ export function ExtensionSettings({ disabled = false }: { disabled?: boolean }) 
     if (!saving && extension.id === WEB_SEARCH_ID && enabled && catalog?.searchSettings) {
       statusNote = t('首选服务商 · {0}', preferredProviderLabel(catalog.searchSettings));
     } else if (extension.id === 'npm:pi-simple-timeout' && enabled) {
-      statusNote = t('启用 Code Mode 的会话会停用 pi-simple-timeout，使用 Pi 原生 Bash。');
+      statusNote = t('Code Mode 下 Bash 不单独转后台，追加指令也不例外。Direct 和 Planner 无需插件即可用 /bg 查看后台脚本、用 /bg stop 停止。/bg on 和 /bg off 不可用。');
     } else if (extension.id === FAST_ID) {
       if (enabled) statusNote = t('挂载范围 · {0}', extension.fastScope === 'global' ? t('全局') : t('会话级'));
       else if (!saving && extension.fastScope === 'global') statusNote = t('添加后默认开启 Fast');

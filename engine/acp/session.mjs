@@ -84,7 +84,10 @@ export class Session {
 
   commands(commands) {
     this.skills.clear();
-    return commands.map(({ name, description, source }) => {
+    // ACP does not own background jobs. Reserved commands must never resolve
+    // to a prompt template when the corresponding extension is missing.
+    const available = commands.filter(({ name, source }) => name !== 'bg' && !(name === 'timeout' && source === 'prompt'));
+    return available.map(({ name, description, source }) => {
       if (source === 'skill' && name.startsWith('skill:')) {
         this.skills.add(name.slice(6));
         name = `$${name.slice(6)}`;
@@ -178,7 +181,7 @@ export class Session {
       const { commands } = await this.rpc.request('get_commands');
       await this.publishCommands(commands);
       if (timeoutCommand && !commands.some(command => command.name === 'timeout' && command.source === 'extension')) {
-        throw invalid('/timeout requires pi-simple-timeout with Code Mode inactive.');
+        throw invalid('/timeout requires pi-simple-timeout. Enable it in Piⁿ Settings → Extensions.');
       }
     }
     const state = await this.rpc.request('get_state');
@@ -245,8 +248,12 @@ export class Session {
     const cancel = () => this.cancel();
     signal?.addEventListener('abort', cancel, { once: true });
     try {
-      if (this.mode === 'compile') return await this.compile(input, turn);
+      if (/^\/bg(?:\s|$)/.test(input.message)) throw invalid('/bg is unavailable in ACP. Manage background jobs in Piⁿ Workbench.');
       const timeoutCommand = /^\/timeout(?:\s|$)/.test(input.message);
+      if (this.mode === 'compile') {
+        if (timeoutCommand) throw invalid('/timeout is only available in ACP Direct mode.');
+        return await this.compile(input, turn);
+      }
       const rpc = await this.acquire(turn, timeoutCommand);
       turn.cancellation.signal.throwIfAborted();
       // Pi separates extension commands from arguments at the first ASCII space.

@@ -121,20 +121,25 @@ pub(super) fn release_if_idle(
     true
 }
 
+struct BackgroundJob {
+    tool: &'static str,
+    done: bool,
+}
+
 /// Pi can be idle while a background command still owns the next turn. Keep
 /// the same RPC registration and output reader through that idle interval and
 /// through preflight of the triggered turn, not just through process exit.
 #[derive(Default)]
-pub(super) struct BackgroundBash {
+pub(super) struct BackgroundJobs {
     pub(super) active: bool,
     pub(super) waking: bool,
     // Keep completed IDs too. A slow tool_result hook can emit the launch
     // receipt after the command has already reported its final result.
-    reported: std::collections::BTreeMap<String, bool>,
+    reported: std::collections::BTreeMap<String, BackgroundJob>,
     notice: Option<crate::activity::ActivityGuard>,
 }
 
-impl BackgroundBash {
+impl BackgroundJobs {
     pub(super) fn holds_rpc(&self, failed: bool) -> bool {
         // Failed turns shut down remaining commands, but never detach in the
         // middle of an already requested wake, even if the prior turn failed.
@@ -142,27 +147,31 @@ impl BackgroundBash {
     }
 
     // Project each registration once, even if Pi repeats the absolute job count.
-    pub(super) fn update<'a>(&mut self, event: &'a Value) -> Option<&'a str> {
+    pub(super) fn update<'a>(&mut self, event: &'a Value) -> Option<(&'a str, &'static str)> {
         self.active = event["pending"].as_u64()? != 0;
         self.waking = event["waking"] == true;
         let id = event["toolCallId"].as_str()?;
         if !self.active || id.is_empty() || self.owns(id) {
             return None;
         }
-        self.reported.insert(id.to_owned(), false);
-        Some(id)
+        // Older Bash frames omit the tool name. The launch owns the identity
+        // even when a late receipt or shutdown races completion.
+        let tool = if event["toolName"] == "codemode" { "codemode" } else { "bash" };
+        self.reported.insert(id.to_owned(), BackgroundJob { tool, done: false });
+        Some((id, tool))
     }
 
     pub(super) fn owns(&self, id: &str) -> bool {
         self.reported.contains_key(id)
     }
 
-    pub(super) fn finish(&mut self, id: &str) -> bool {
-        self.reported.get_mut(id).is_some_and(|done| !std::mem::replace(done, true))
+    pub(super) fn finish(&mut self, id: &str) -> Option<&'static str> {
+        let job = self.reported.get_mut(id)?;
+        (!std::mem::replace(&mut job.done, true)).then_some(job.tool)
     }
 
-    pub(super) fn interrupted(&self) -> impl Iterator<Item = &str> {
-        self.reported.iter().filter_map(|(id, done)| (!done).then_some(id.as_str()))
+    pub(super) fn interrupted(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.reported.iter().filter_map(|(id, job)| (!job.done).then_some((id.as_str(), job.tool)))
     }
 
     pub(super) fn is_intermediate(&mut self, event: &Value) -> bool {
@@ -173,14 +182,21 @@ impl BackgroundBash {
             return false;
         }
         let receipt = |value: &Value| {
-            value["toolName"] == "bash" && value["toolCallId"].as_str().is_some_and(|id| self.owns(id))
+            self.reported.get(value["toolCallId"].as_str()?)
+                .filter(|job| value["toolName"] == job.tool)
         };
         match event["type"].as_str() {
-            Some("tool_execution_end") => receipt(event),
+            // A script's launch keeps its nested calls alive across turns.
+            // Never replace a terminal card with a late launch receipt.
+            Some("tool_execution_end") => receipt(event).is_some_and(|job| {
+                job.done || job.tool != "codemode" || event["result"]["details"]["backgroundStatus"] != "launched"
+            }),
+            Some("entry_appended") => event["entry"]["customType"] == "pi-n:background-stop",
             Some("message_start" | "message_end" | "message") => {
                 let msg = &event["message"];
-                (msg["role"] == "toolResult" && receipt(msg))
-                    || (msg["role"] == "custom" && msg["customType"] == "bash-background-result"
+                (msg["role"] == "toolResult" && receipt(msg).is_some())
+                    || (msg["role"] == "custom"
+                        && matches!(msg["customType"].as_str(), Some("bash-background-result" | "codemode-background-result"))
                         && msg["display"] == false)
             }
             _ => false,

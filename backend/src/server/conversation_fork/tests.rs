@@ -152,7 +152,7 @@ fn fork_background_bash_replays_only_delivered_results_on_the_selected_path() {
         }))
     };
     let frame = json!({
-        "jobId":"new", "piNBashResult":{
+        "jobId":"new", "piNJobResult":{
             "type":"pi_n_bash_result","toolCallId":"second","durationMs":732,"isError":true,
             "result":{"content":[{"type":"text","text":"full <output>"}],
                 "details":{"bashStatus":"failed","exitCode":7,"truncation":{"truncated":false}}},
@@ -224,6 +224,79 @@ fn fork_background_bash_replays_only_delivered_results_on_the_selected_path() {
         ends[1]["result"]["content"][0]["text"],
         "completed (exit code 0)\n\n<ok>&lt;\n\nFull output: old.log"
     );
+}
+
+#[test]
+fn fork_background_scripts_keep_stops_and_caught_errors_without_private_payloads() {
+    let (_temp, runtime, path) = source();
+    let receipt = |id: &str, parent: &str| {
+        line(json!({
+            "type":"message", "id":id, "parentId":parent,
+            "message":{"role":"toolResult","toolName":"codemode","toolCallId":id,
+                "details":{"backgroundStatus":"launched","jobId":id}}
+        }))
+    };
+    let frame = |call: &str, status: &str| {
+        json!({
+            "type":"pi_n_bash_result", "toolName":"codemode", "toolCallId":call, "durationMs":780,
+            "result":{"content":[{"type":"text","text":status}],
+                "details":{"backgroundStatus":status, "truncation":{"truncated":false}}}
+        })
+    };
+    let records = fs::read_to_string(&path).unwrap()
+        + &receipt("one", "a2")
+        + &line(
+            json!({"type":"custom_message", "customType":"bash-background-result",
+            "id":"wrong-tool","parentId":"one","display":false,"details":{
+                "jobId":"one", "piNJobResult":frame("one","failed")}}),
+        )
+        + &line(
+            json!({"type":"custom_message","customType":"codemode-background-result",
+            "id":"wrong-call","parentId":"wrong-tool","display":false,"details":{
+                "jobId":"one","piNJobResult":frame("two","failed")}}),
+        )
+        + &line(json!({"type":"custom","customType":"pi-n:background-stop",
+            "id":"stop","parentId":"wrong-call","data":{
+                "jobId":"two", "piNJobResult":frame("two","stopped")}}))
+        + &receipt("two", "stop")
+        + &reply("a3", "two", 30, "Still waiting")
+        + &line(
+            json!({"type":"custom_message","customType":"codemode-background-result",
+            "id":"finished", "parentId":"a3", "display":false,
+            "content":[{"type":"image","data":"private-image"}],
+            "details":{"jobId":"one","piNJobResult":frame("one","completed"),"script":{"calls":[
+                {"name":"read","id":"one/1","status":"error","args":"private-args","error":"missing"},
+                {"name":"docs","id":"one/?","status":"cancelled","error":"offline"}
+            ]}}}),
+        )
+        + &reply("a4", "finished", 40, "Done");
+    fs::write(path, records).unwrap();
+    let fork = import(&runtime, None).unwrap();
+    let child = runtime.open_run(&fork.run_id).unwrap();
+    let page = runtime
+        .store
+        .execution_log_page(&fork.run_id, &child.state.executions[0].id, 0, 10000)
+        .unwrap();
+    assert!(!page.content.contains("private-") && !page.content.contains("piNJobResult"));
+    let compact = crate::compact_transcript::compact_transcript_chunk(&page.content, 0, false);
+    for output in [&page.content, &compact] {
+        let ends: Vec<Value> = output
+            .lines()
+            .map(|s| serde_json::from_str::<Value>(s).unwrap())
+            .filter(|event| event["type"] == "tool_execution_end")
+            .collect();
+        assert_eq!(ends.len(), 2);
+        assert_eq!(ends[0]["toolCallId"], "two");
+        assert_eq!(ends[0]["result"]["details"]["backgroundStatus"], "stopped");
+        assert_eq!(ends[1]["toolCallId"], "one");
+        assert_eq!(ends[1]["toolName"], "codemode");
+        assert_eq!(ends[1]["isError"], false);
+        let details = &ends[1]["result"]["details"];
+        assert_eq!(details["backgroundStatus"], "completed");
+        assert_eq!(details["piNCalls"]["failed"], 2);
+        assert_eq!(details["piNCalls"]["issues"][0]["error"], "missing");
+        assert_eq!(details["piNCalls"]["issues"][1]["error"], "offline");
+    }
 }
 
 #[test]

@@ -398,6 +398,15 @@ fn detect_interrupted_output(text: &str) -> bool {
 /// also have no execution events. Preserve bounded diagnostics for those rows,
 /// never their arguments, in both new logs and older session projections.
 pub(crate) fn codemode_summary(details: &Value) -> Option<Value> {
+    codemode_call_summary(details, true)
+}
+
+// A saved background delivery has no accompanying child execution events.
+pub(crate) fn background_script_summary(details: &Value) -> Option<Value> {
+    codemode_call_summary(details, false)
+}
+
+fn codemode_call_summary(details: &Value, has_child_events: bool) -> Option<Value> {
     let (total, failed, records) = if let Some(calls) = details["calls"].as_array() {
         let failed = calls
             .iter()
@@ -427,7 +436,7 @@ pub(crate) fn codemode_summary(details: &Value) -> Option<Value> {
         };
         // Pi assigns a real child ID only after executeTool returns. Multiple
         // connection failures can therefore share the same "<parent>/?" ID.
-        if call["id"].as_str().is_some_and(|id| !id.ends_with("/?") && !name.starts_with("models.")) {
+        if has_child_events && call["id"].as_str().is_some_and(|id| !id.ends_with("/?") && !name.starts_with("models.")) {
             continue;
         }
         let ordinal = call["index"].as_u64().unwrap_or(index as u64);
@@ -478,12 +487,20 @@ fn compact_result_details(
         {
             details.insert("bashStatus".into(), status.into());
         }
+    }
+    if let Some(name @ ("bash" | "codemode")) = tool.and_then(Value::as_str) {
         let status = source.and_then(|d| d["backgroundStatus"].as_str());
+        let bash_receipt = name == "bash"
+            && status.is_none()
+            && match source.and_then(|d| d["bashStatus"].as_str()) {
+                Some("background") => true,
+                Some(_) => false,
+                None => source.and_then(|d| d["jobId"].as_str()).is_some_and(|id| !id.is_empty())
+                    || (text.starts_with("Started background bash job ") && text.contains("\nFull output: ")),
+            };
         if let Some(status @ ("completed" | "failed" | "stopped")) = status {
             details.insert("backgroundStatus".into(), Value::String(status.into()));
-        } else if source.and_then(|d| d["jobId"].as_str()).is_some_and(|id| !id.is_empty())
-            || (text.starts_with("Started background bash job ") && text.contains("\nFull output: "))
-        {
+        } else if bash_receipt || status == Some("launched") {
             receipt = true;
             details.insert("backgroundStatus".into(), Value::String("launched".into()));
         }
@@ -2216,7 +2233,7 @@ mod tests {
         let receipt = json!([{"type":"text","text":"Started background bash job abc.\nFull output: /log"}]);
         let events = [
             json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"a",
-                "result":{"details":{"jobId":"abc"}, "content":receipt}}),
+                "result":{"details":{"jobId":"abc","bashStatus":"background"}, "content":receipt}}),
             json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"a",
                 "isError":true, "durationMs":1010, "result":{"details":{"backgroundStatus":"failed",
                     "exitCode":7, "truncation":{"truncated":false}}, "content":[{"type":"text","text":"Full output: /log"}]}}),
@@ -2224,12 +2241,26 @@ mod tests {
                 "content":receipt}}),
             json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"inline",
                 "result":{"content":[{"type":"text","text":"[Output truncated; showing tail]\nend\nFull output: /log"}]}}),
+            json!({"type":"tool_execution_end", "toolName":"codemode", "toolCallId":"script",
+                "result":{"details":{"backgroundStatus":"launched","jobId":"script"}}}),
+            json!({"type":"tool_execution_end", "toolName":"codemode", "toolCallId":"script",
+                "result":{"details":{"backgroundStatus":"stopped","calls":[
+                    {"id":"script/?","name":"docs__search","status":"cancelled","error":"cancelled"}
+                ]}}}),
+            json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"echo",
+                "result":{"details":{"bashStatus":"completed","exitCode":0}, "content":receipt}}),
         ];
         let raw = events.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n";
         for projection in [TranscriptProjection::Summary, TranscriptProjection::CardShell] {
             let compacted = compact_transcript_chunk_with_options(&raw, 0, false, projection, true);
             let rows: Vec<Value> = compacted.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-            assert_eq!(rows.len(), 4);
+            assert_eq!(rows.len(), 7);
+            assert_eq!(rows[4]["result"]["details"]["backgroundStatus"], "launched");
+            assert_eq!(rows[5]["result"]["details"]["backgroundStatus"], "stopped");
+            assert_eq!(rows[5]["result"]["details"]["piNCalls"]["failed"], 1);
+            assert_eq!(rows[5]["result"]["details"]["piNCalls"]["issues"][0]["error"], "cancelled");
+            assert_eq!(rows[6]["result"]["details"]["bashStatus"], "completed");
+            assert!(rows[6]["result"]["details"]["backgroundStatus"].is_null());
             assert_eq!(rows[0]["result"]["details"]["backgroundStatus"], "launched");
             assert_eq!(rows[1]["result"]["details"]["backgroundStatus"], "failed");
             assert_eq!(rows[1]["result"]["details"]["exitCode"], 7);

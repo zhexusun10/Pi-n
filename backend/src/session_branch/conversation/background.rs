@@ -1,63 +1,116 @@
-//! A fork walks exactly one selected prefix. Match Pi's hidden Bash deliveries
-//! to earlier receipts on that path, without copying custom messages to the UI.
+//! A fork walks exactly one selected prefix. Match hidden deliveries and
+//! stops to earlier receipts without copying private entries to the UI.
 use super::*;
 
 #[derive(Default)]
-pub(super) struct BackgroundCalls(HashMap<String, String>);
+pub(super) struct BackgroundCalls<'a> {
+    launched: HashMap<String, (String, &'static str)>,
+    early_stops: HashMap<String, &'a str>,
+}
 
-impl BackgroundCalls {
-    pub(super) fn receipt(&mut self, msg: &Value) {
-        if msg["toolName"] != "bash" || msg["isError"] == true {
-            return;
+impl<'a> BackgroundCalls<'a> {
+    pub(super) fn receipt(&mut self, msg: &Value) -> Option<Value> {
+        let tool = match msg["toolName"].as_str() {
+            Some("bash") => "bash",
+            Some("codemode") if msg["details"]["backgroundStatus"] == "launched" => "codemode",
+            _ => return None,
+        };
+        let job = msg["details"]["jobId"].as_str()?;
+        let call = msg["toolCallId"].as_str()?;
+        if msg["isError"] == true || job.is_empty() || call.is_empty() {
+            return None;
         }
-        if let (Some(job), Some(call)) =
-            (msg["details"]["jobId"].as_str(), msg["toolCallId"].as_str())
-        {
-            if !job.is_empty() && !call.is_empty() {
-                self.0.insert(job.into(), call.into());
-            }
-        }
+        self.launched.insert(job.into(), (call.into(), tool));
+        let stop = self.early_stops.remove(job)?;
+        self.completion(stop)
     }
 
-    pub(super) fn completion(&mut self, raw: &str) -> Option<Value> {
-        if self.0.is_empty() || !raw.contains("bash-background-result") {
+    pub(super) fn completion(&mut self, raw: &'a str) -> Option<Value> {
+        if !(raw.contains("-background-result") || raw.contains("pi-n:background-stop")) {
             return None;
         }
         let entry: Value = serde_json::from_str(raw).ok()?;
-        if entry["customType"] != "bash-background-result" || entry["display"] != false {
+        let stopped = entry["type"] == "custom" && entry["customType"] == "pi-n:background-stop";
+        let data = if stopped {
+            &entry["data"]
+        } else {
+            &entry["details"]
+        };
+        let job = data["jobId"].as_str()?;
+        let Some((call, tool)) = self.launched.get(job) else {
+            // A stop appends synchronously, even while the launch receipt
+            // is still in a tool_result hook. Show it after that receipt.
+            if stopped {
+                self.early_stops.insert(job.into(), raw);
+            }
+            return None;
+        };
+        if !stopped
+            && (entry["type"] != "custom_message"
+                || entry["display"] != false
+                || entry["customType"] != format!("{tool}-background-result"))
+        {
             return None;
         }
-        let job = entry["details"]["jobId"].as_str()?;
-        let call = self.0.get(job)?;
-        let frame = &entry["details"]["piNBashResult"];
-        let mut end = if frame.is_null() {
+        let frame = &data["piNJobResult"];
+        let mut end = if frame.is_null() && !stopped && *tool == "bash" {
             legacy_result(&entry, job)?
         } else {
-            if frame["type"] != "pi_n_bash_result" || frame["toolCallId"] != *call {
+            if frame["type"] != "pi_n_bash_result"
+                || frame["toolCallId"] != *call
+                || frame["toolName"].as_str().unwrap_or("bash") != *tool
+            {
                 return None;
             }
-            let result = &frame["result"];
-            let details = &result["details"];
-            let status = details["bashStatus"].as_str()?;
-            if !matches!(status, "completed" | "failed" | "timed_out" | "cancelled") {
-                return None;
-            }
-            // Rebuild the same small display payload. No arbitrary extension
-            // metadata, command arguments or file evidence crosses a fork.
-            json!({
-                "durationMs":frame["durationMs"].as_u64(), "isError":status != "completed",
-                "result":{
-                    "content":[{"type":"text","text":result["content"][0]["text"].as_str()?}],
-                    "details":{"bashStatus":status, "exitCode":details["exitCode"].as_i64(),
-                        "truncation":{"truncated":details["truncation"]["truncated"].as_bool()?}},
-                }
-            })
+            display_result(frame, tool, stopped)?
         };
         end["type"] = "tool_execution_end".into();
-        end["toolName"] = "bash".into();
-        end["toolCallId"] = self.0.remove(job)?.into();
+        end["toolName"] = (*tool).into();
+        end["toolCallId"] = self.launched.remove(job)?.0.into();
+        if end["toolName"] == "codemode" {
+            let script = if stopped {
+                &frame["result"]["details"]
+            } else {
+                &data["script"]
+            };
+            if let Some(summary) = crate::compact_transcript::background_script_summary(script) {
+                end["result"]["details"]["piNCalls"] = summary;
+            }
+        }
         Some(end)
     }
+}
+
+// Only the fields used by a result card cross a fork. Never copy arbitrary
+// extension metadata, command arguments or file evidence from a notification.
+fn display_result(frame: &Value, tool: &str, stopped: bool) -> Option<Value> {
+    let result = &frame["result"];
+    let details = &result["details"];
+    let (status, mut projected) = if tool == "codemode" {
+        let status = details["backgroundStatus"].as_str()?;
+        if !matches!(status, "completed" | "failed" | "stopped") {
+            return None;
+        }
+        (status, json!({"backgroundStatus":status}))
+    } else {
+        let status = details["bashStatus"].as_str()?;
+        if !matches!(status, "completed" | "failed" | "timed_out" | "cancelled") {
+            return None;
+        }
+        (
+            status,
+            json!({"bashStatus":status, "exitCode":details["exitCode"].as_i64()}),
+        )
+    };
+    if stopped != matches!(status, "stopped" | "cancelled") {
+        return None;
+    }
+    projected["truncation"] = json!({"truncated":details["truncation"]["truncated"].as_bool()?});
+    Some(json!({
+        "durationMs":frame["durationMs"].as_u64(), "isError":status != "completed",
+        "result":{"content":[{"type":"text","text":result["content"][0]["text"].as_str()?}],
+            "details":projected}
+    }))
 }
 
 // Older entries have only the bounded plugin envelope. Read the exit code

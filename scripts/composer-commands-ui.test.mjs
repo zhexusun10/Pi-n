@@ -468,7 +468,7 @@ test("web search login completes from a slash query or partial extension argumen
   } finally { await page.close(); }
 });
 
-test('missing timeout commands explain the Code Mode restriction and never become prompts', async () => {
+test('missing timeout commands explain availability and never become prompts', async () => {
   const page = await browser.newPage({ locale: 'en-US' });
   try {
     const executions = [];
@@ -504,7 +504,8 @@ test('missing timeout commands explain the Code Mode restriction and never becom
       await composer.press('Enter');
       await expect(alert).toContainText(command);
       await expect(alert).toContainText('pi-simple-timeout');
-      await expect(alert).toContainText('Code Mode');
+      if (command === '/bg') await expect(alert).toContainText('Code Mode scripts');
+      else await expect(alert).not.toContainText('Code Mode');
     }
     fail = true;
     await composer.fill('/timeout 45s');

@@ -25,6 +25,7 @@ const ELLIPSIS = "\n...";
 interface ResultDetails {
   truncation?: { truncated?: boolean };
   backgroundStatus?: unknown;
+  bashStatus?: unknown;
   jobId?: unknown;
 }
 
@@ -40,13 +41,15 @@ export function toolResultTruncated(details: ResultDetails | undefined, text: st
 export function toolResultStatus(
   toolName: string, details: ResultDetails | undefined, text: string, failed: boolean,
 ): NonNullable<TranscriptItem["status"]> {
-  if (toolName === "bash") {
+  if (toolName === "bash" || toolName === "codemode") {
     if (details?.backgroundStatus === "stopped") return "interrupted";
     if (details?.backgroundStatus === "failed") return "error";
-    const receipt = details?.backgroundStatus === "launched" ||
-      (typeof details?.jobId === "string" && details.jobId.length > 0) ||
-      (!details?.backgroundStatus && text.startsWith("Started background bash job ") && text.includes("\nFull output: "));
-    if (!failed && receipt) return "background";
+    if (!failed && details?.backgroundStatus === "launched") return "background";
+    if (!failed && toolName === "bash" && !details?.backgroundStatus) {
+      if (details?.bashStatus === "background") return "background";
+      if (!details?.bashStatus && ((typeof details?.jobId === "string" && details.jobId.length > 0) ||
+          (text.startsWith("Started background bash job ") && text.includes("\nFull output: ")))) return "background";
+    }
   }
   return failed ? "error" : "success";
 }

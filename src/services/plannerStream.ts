@@ -328,11 +328,13 @@ export function applyPlannerToolExecutionEnd(
   const updateTool = (t: TranscriptItem): TranscriptItem => {
     const toolName = toolNameUpdate(t.toolName, pEvent.toolName);
     const status = toolResultStatus(toolName, pEvent.result?.details, resText, isErr);
+    if (status === "background" && t.result !== undefined) return t;
     const codeModeCalls = codeModeSummary(toolName, pEvent.result?.details);
     return {
       ...t,
       toolName,
       ...(pEvent.parentToolCallId ? { parentToolCallId: pEvent.parentToolCallId } : {}),
+      ...(toolName === "codemode" && pEvent.result?.details?.backgroundStatus ? { backgroundScript: true } : {}),
       ...(codeModeCalls ? { codeModeCalls } : {}),
       ...settledFileActivity(t, toolName, pEvent, pEvent.result?.details?.piNCreatedFile, isErr),
       result: resText,

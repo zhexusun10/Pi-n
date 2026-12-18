@@ -19,12 +19,17 @@ pub(crate) const INCOMPLETE: &str = "piNFileCoverageIncomplete";
 // Both the execution event and the duplicate toolResult carry the launch
 // receipt. Keep the original command pending for its eventual terminal event.
 pub(super) fn is_background_receipt(event: &Value) -> bool {
-    match event["type"].as_str() {
-        Some("tool_execution_end") => event["result"]["details"]["piNBackgroundPending"] == true,
-        Some("message_end" | "message") => event["message"]["role"] == "toolResult"
-            && event["message"]["details"]["piNBackgroundPending"] == true,
-        _ => false,
-    }
+    let (tool, details) = match event["type"].as_str() {
+        Some("tool_execution_end") => (&event["toolName"], &event["result"]["details"]),
+        Some("message_end" | "message") if event["message"]["role"] == "toolResult" => {
+            (&event["message"]["toolName"], &event["message"]["details"])
+        }
+        _ => return false,
+    };
+    // Code Mode exposes the launch in the transcript. Settling the script
+    // ID here would mask incomplete evidence if its RPC owner is later lost.
+    details["piNBackgroundPending"] == true
+        || (tool == "codemode" && details["backgroundStatus"] == "launched")
 }
 
 pub(super) const SOURCE: &str = "operation";
@@ -224,7 +229,9 @@ impl ToolEvidence {
             let incomplete = items.is_empty();
             (items, incomplete)
         };
-        let background = tool == "bash" && args["background"] == true;
+        // Code Mode children inherit their script's priority, including
+        // native write/edit calls that do not accept a background argument.
+        let background = args["background"] == true;
         let mut slots = self.finished.len();
         for pending in self.pending.values_mut() {
             // A second tool can delete an expanded path without naming it.

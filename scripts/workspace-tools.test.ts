@@ -10,7 +10,7 @@ import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsMana
 import workspacePolicy from '../engine/prompt-extension.ts';
 import { registerWorkspaceTools, workspacePathMapper } from '../engine/workspace-tools.ts';
 import { registerToolFileEvidence } from '../engine/tool-file-evidence.ts';
-import type { ExtensionAPI } from '../engine/pi-compat.ts';
+import { backgroundScriptContext, type ExtensionAPI } from '../engine/pi-compat.ts';
 import { createWorkspacePaths } from '../engine/workspace-paths.mjs';
 import { isCaseInsensitive } from '../engine/path-identity.mjs';
 
@@ -50,6 +50,39 @@ test('Direct tool evidence waits for boundary acknowledgements', async () => {
   assert.deepEqual(requests.map(request => request.phase), ['begin', 'finish']);
   acknowledge(true);
   await after;
+});
+
+test('Direct tool evidence maps background script children and finishes them independently', async () => {
+  const hooks = directEvidenceHooks();
+  const requests: { phase: string; id: string; args?: unknown }[] = [];
+  const ctx = {
+    mode: 'rpc',
+    ui: { confirm: async (_title: string, message: string) => {
+      requests.push(JSON.parse(message));
+      return true;
+    } },
+    async executeTool(toolName: string, input: unknown) {
+      // Pi resets its native counter when the outer launch receipt arrives.
+      const call = { toolName, input, toolCallId: 'script/1', parentToolCallId: 'script' };
+      await hooks.get('tool_call')!(call, ctx);
+      await hooks.get('tool_result')!(call, ctx);
+      return { toolCall: { id: call.toolCallId } };
+    },
+  };
+  const script = backgroundScriptContext(ctx as unknown as Parameters<typeof backgroundScriptContext>[0], 'script');
+  await script.executeTool('bash', { command: 'echo one > one' });
+  await script.executeTool('write', { path: 'two', content: 'private body' });
+  await script.executeTool('edit', { path: 'three' });
+  assert.deepEqual(requests.map(({ phase, id }) => [phase, id]), [
+    ['begin', 'script/1'], ['finish', 'script/1'],
+    ['begin', 'script/2'], ['finish', 'script/2'],
+    ['begin', 'script/3'], ['finish', 'script/3'],
+  ]);
+  assert.deepEqual(requests.filter(r => r.phase === 'begin').map(r => r.args), [
+    { command: 'echo one > one', background: true },
+    { path: 'two', background: true },
+    { path: 'three', background: true },
+  ]);
 });
 
 test('Direct tool evidence skips read-only and deferred Bash finishes, preserving inline results', async () => {

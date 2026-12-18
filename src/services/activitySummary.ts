@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import type { TranscriptItem } from "../types";
-import { codeModeActivity } from "./codeModeGroups";
+import { codeModeActivity, isActiveCodeModeScript } from "./codeModeGroups";
 import { fileActivityPathKey, fileToolKind, isConfirmedFileCreation, observedFileActivityPath } from "./fileChangeActivity";
 
 export type ActivitySummaryIcon =
@@ -116,7 +116,7 @@ export function summarizeActivityGroup(
   for (let index = 0; index < items.length + nestedCalls.length; index++) {
     const nested = index >= items.length;
     const item = nested ? nestedCalls[index - items.length] : items[index];
-    if (item.status === "running") isRunning = true;
+    if (item.status === "running" || isActiveCodeModeScript(item)) isRunning = true;
 
     if (item.type === "tool_call") {
       totalTools += 1;

@@ -993,7 +993,7 @@ test('Code Mode preferences migrate legacy choices and persist across other sett
   } finally { f.close(); }
 });
 
-test('Code Mode uses native Bash and hides direct declarations only for the script-only setting', async () => {
+test('Code Mode uses native Bash with the session timeout and hides direct declarations only for the script-only setting', async () => {
   const { createHarness, getToolResult, getMessageText } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
   const { DefaultResourceLoader } = await import('../pi/packages/coding-agent/src/index.ts');
   const { parsePiArgs } = await import('../engine/pi-compat.ts');
@@ -1042,8 +1042,12 @@ test('Code Mode uses native Bash and hides direct declarations only for the scri
         assert.ok(active.includes(expected), codeMode + ': ' + active);
         const usingCode = expected === 'codemode';
         assert.equal(active.includes('codemode'), usingCode);
-        assert.equal(!!session.extensionRunner.getCommand('timeout'), !usingCode);
-        assert.equal(!!session.extensionRunner.getCommand('bg'), !usingCode);
+        assert.ok(session.extensionRunner.getCommand('timeout'));
+        assert.equal(!!session.extensionRunner.getCommand('bg'), role !== 'graph');
+        if (usingCode) {
+          assert.equal(session.getToolDefinition('codemode')!.description.includes('"background":true'), role !== 'graph');
+          assert.equal(Object.hasOwn(session.getToolDefinition('bash')!.parameters.properties, 'background'), false);
+        }
         assert.equal(session.getToolDefinition('bash')!.description.includes('20 KiB'), !usingCode);
         if (codeMode === 'off') assert.equal(session.getToolDefinition('codemode'), undefined);
         if (!usingCode && expected !== 'bash') continue;
@@ -1060,6 +1064,17 @@ test('Code Mode uses native Bash and hides direct declarations only for the scri
         }, fauxAssistantMessage('done')]);
         await session.prompt('probe');
         assert.ok(declared.includes('codemode'));
+        const bash = session.getToolDefinition('bash')!;
+        assert.equal(Object.hasOwn(bash.parameters.properties, 'background'), false);
+        assert.match(bash.parameters.properties.timeout.description, /session/i);
+        assert.doesNotMatch(bash.parameters.properties.timeout.description, /no default timeout|\d+s/);
+        await assert.rejects(bash.execute('blocked', { command: 'exit 0', background: true }, undefined, undefined,
+          session.extensionRunner.createToolContext('blocked', undefined)), /disabled/);
+        const timeout = session.extensionRunner.getCommand('timeout')!;
+        let choices: string[] | undefined;
+        await timeout.handler('', { hasUI: true, ui: { select(_: string, items: string[]) { choices = items; } } } as any);
+        assert.ok(choices?.length && !choices.some(label => /background/i.test(label)));
+
         assert.ok(!declared.includes('grep'));
         const only = codeMode === 'only' || autoOnly;
         assert.equal(declared.includes('bash'), !only);
@@ -1069,6 +1084,19 @@ test('Code Mode uses native Bash and hides direct declarations only for the scri
           assert.doesNotMatch(prompt, /20 KiB|background=true/, 'the first script must see native Bash');
         }
         assert.match(getMessageText(getToolResult(harness, 'codemode')), /\[30720,7,false\]/);
+        if (role === 'planner' && codeMode === 'only') {
+          const ctx = session.extensionRunner.createToolContext('timer', undefined);
+          const commandCtx = { hasUI: false, ui: { notify() {} } } as any;
+          const run = () => bash.execute('timer', { command: 'sleep 0.4; printf done' }, undefined, undefined, ctx);
+          const schema = structuredClone(bash.parameters);
+          await timeout.handler('0.1s', commandCtx);
+          await assert.rejects(run(), /Default timeout: Command timed out after 0\.1/);
+          await timeout.handler('off', commandCtx);
+          assert.equal((await run()).structuredContent?.output, 'done');
+          await timeout.handler('reset', commandCtx);
+          assert.equal(JSON.parse(readFileSync(env.PI_TIMEOUT_SETTINGS, 'utf8')).defaultTimeoutSeconds, 120);
+          assert.deepEqual(session.getToolDefinition('bash')!.parameters, schema);
+        }
         if (!usingCode) {
           const restoreTimeout = async () => {
             session.setActiveToolsByName(active);
@@ -1084,9 +1112,29 @@ test('Code Mode uses native Bash and hides direct declarations only for the scri
           await restoreTimeout();
           session.setActiveToolsByName([...active, 'codemode']);
           await session.reload();
-          assert.equal(session.extensionRunner.getCommand('timeout'), undefined);
+          assert.ok(session.extensionRunner.getCommand('timeout'));
           assert.doesNotMatch(session.getToolDefinition('bash')!.description, /20 KiB/);
-          await restoreTimeout();
+          if (role === 'direct' && !autoOnly) {
+            // Leaving Code Mode preserves the script registry, receipt and stop handle.
+            const tool = session.getToolDefinition('codemode')!;
+            const receipt = await tool.execute('across', {
+              code: '// @options: {"background":true}\nawait tools.bash({command:"exec sleep 20"})',
+            }, undefined, undefined, session.extensionRunner.createToolContext('across', undefined));
+            const { jobId, fullOutputPath } = receipt.details as any;
+            assert.ok(jobId, JSON.stringify(receipt));
+            try {
+              await restoreTimeout();
+              const notices: string[] = [];
+              const ctx = { ui: { notify: (msg: string) => notices.push(msg) } } as any;
+              const bg = session.extensionRunner.getCommand('bg')!;
+              await bg.handler('', ctx);
+              assert.ok(notices.at(-1)!.includes(jobId));
+              await bg.handler(`stop ${jobId}`, ctx);
+              assert.equal(notices.at(-1), `Stopped background codemode job ${jobId}.`);
+            } finally {
+              rmSync(fullOutputPath, { force: true });
+            }
+          } else await restoreTimeout();
         }
       } finally { harness.cleanup(); }
     }
@@ -1099,11 +1147,11 @@ test('Code Mode uses native Bash and hides direct declarations only for the scri
 });
 
 test('first prompt includes late MCP tools in Code Mode and discovers extension servers with auto activation disabled', async t => {
-  const { createHarness } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { createHarness, getToolResult, getMessageText } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
   const { DefaultResourceLoader } = await import('../pi/packages/coding-agent/src/index.ts');
   const { parsePiArgs } = await import('../engine/pi-compat.ts');
   const { builtInExtensions } = await import('../pi/packages/coding-agent/src/extensions/index.ts');
-  const { fauxAssistantMessage, getCurrentTools, getCurrentSystemPrompt } = await import('../pi/packages/ai/src/index.ts');
+  const { fauxAssistantMessage, fauxToolCall, getCurrentTools, getCurrentSystemPrompt } = await import('../pi/packages/ai/src/index.ts');
   const f = fixture();
   const env = { PI_N_AGENT_KIND: 'serial', PI_N_MODE: 'node', PI_CODING_AGENT_DIR: f.own,
     PI_N_EXECUTION_KIND: 'source', PI_TIMEOUT_SETTINGS: join(f.own, 'timeout.json') };
@@ -1129,14 +1177,17 @@ test('first prompt includes late MCP tools in Code Mode and discovers extension 
       console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
     }
   `);
-  for (const source of ['direct', 'demoted', 'only-demoted', 'extension', 'late-extension'] as const) {
+  for (const [source, codeMode = 'auto', timeout = true] of [
+    ['direct', 'only'], ['demoted'], ['demoted', 'only'], ['extension'], ['late-extension'],
+    ['default', 'auto', false], ['demoted', 'auto', false], ['late-auto-extension', 'auto', false],
+  ] as const) {
     const registered = source.endsWith('extension');
+    const deferred = registered && source !== 'late-auto-extension';
     // A parameter name with spaces forces Pi to demote a direct tool to Code Mode.
-    const server = { command: process.execPath, args: [stub, source.endsWith('demoted') ? 'document id' : 'id'] };
-    const codeMode = source === 'direct' || source === 'only-demoted' ? 'only' : 'auto';
-    writeFileSync(join(f.own, 'extensions.json'), JSON.stringify({ codeMode, overrides: { [webSearchId]: false } }));
-    writeFileSync(join(f.global, 'mcp.json'), JSON.stringify(registered ? { autoEnableCodemode: false }
-      : { mcpServers: { demo: { ...server, exposure: 'direct' } } }));
+    const server = { command: process.execPath, args: [stub, source === 'demoted' ? 'document id' : 'id'] };
+    writeFileSync(join(f.own, 'extensions.json'), JSON.stringify({ codeMode, overrides: { [webSearchId]: false, [simpleTimeoutId]: timeout } }));
+    writeFileSync(join(f.global, 'mcp.json'), JSON.stringify(registered ? { autoEnableCodemode: !deferred }
+      : { mcpServers: { demo: { ...server, exposure: source === 'default' ? undefined : 'direct' } } }));
     const resources = await executionResources([], f.own, 'node');
     const args = parsePiArgs(resources.args);
     let register!: () => void;
@@ -1150,27 +1201,38 @@ test('first prompt includes late MCP tools in Code Mode and discovers extension 
     await resourceLoader.reload();
     assert.deepEqual(resourceLoader.getExtensions().errors, []);
     const harness = await createHarness({ resourceLoader, excludedToolNames: args.excludeTools,
-      settings: { codemode: { mode: source === 'demoted' ? 'only' : 'on' } } });
+      settings: { codemode: { mode: source === 'demoted' || !timeout ? 'only' : 'on' } } });
     const { session } = harness;
     try {
       await session.bindExtensions({});
-      if (source === 'late-extension') {
+      assert.equal(!!session.extensionRunner.getCommand('timeout'), timeout);
+      if (source === 'default') assert.ok(session.extensionRunner.getCommand('bg'), '/bg available before the first prompt');
+      if (source.startsWith('late-')) {
         assert.ok(!session.getActiveToolNames().includes('tool_search'));
+        assert.equal(!!session.extensionRunner.getCommand('bg'), timeout);
         register();
+        if (!timeout) await t.waitFor(() => assert.ok(session.extensionRunner.getCommand('bg')));
       }
-      if (registered) await t.waitFor(() => assert.ok(session.getToolDefinition('mcp__demo__lookup')));
+      if (registered || source === 'default') await t.waitFor(() => assert.ok(session.getToolDefinition('mcp__demo__lookup')));
       let declared: string[] = [];
       let prompt = '';
       harness.setResponses([context => {
         declared = getCurrentTools(context.messages).map(tool => tool.name);
         prompt = getCurrentSystemPrompt(context.messages);
-        return fauxAssistantMessage('done');
-      }]);
+        if (timeout) return fauxAssistantMessage('done');
+        return fauxAssistantMessage([fauxToolCall('codemode', {
+          code: '// @options: {"background":true}\nreturn 42',
+        })], { stopReason: 'toolUse' });
+      }, fauxAssistantMessage('done')]);
       await session.prompt('probe');
-      if (registered) {
+      if (deferred) {
         assert.ok(declared.includes('tool_search') && !declared.includes('codemode'), source);
         assert.match(prompt, /mcp__demo \(tool_search\)/);
       } else {
+        if (!timeout) {
+          assert.ok(session.extensionRunner.getCommand('bg'));
+          assert.match(getMessageText(getToolResult(harness, 'codemode')), /42/);
+        }
         assert.deepEqual(declared, ['codemode'], source);
         assert.match(prompt, /<codemode>[\s\S]*### `bash`/);
         assert.doesNotMatch(prompt, /20 KiB|background=true/);

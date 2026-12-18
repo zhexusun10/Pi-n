@@ -444,11 +444,16 @@ test("Bash cards omit unknown exit codes from status and expanded details", () =
   }
 });
 
-test("background Bash launch receipts become the final result in live Planner and replay", () => {
-  const call = { toolCallId: "async", toolName: "bash" };
-  const start = { type: "tool_execution_start" as const, ...call, args: { command: "sleep 1; exit 7", background: true } };
+for (const tool of ["Bash", "Code Mode"]) test(`background ${tool} launch receipts become the final result in live Planner and replay`, () => {
+  const bash = tool === "Bash";
+  const toolName = bash ? "bash" : "codemode";
+  const call = { toolCallId: "async", toolName };
+  const args = bash ? { command: "sleep 1; exit 7", background: true } : { code: '// @options: {"background":true}\nreturn "done"' };
+  const start = { type: "tool_execution_start" as const, ...call, args };
+  const details = bash ? { jobId: "abc" } : { jobId: "abc", backgroundStatus: "launched" };
+  const text = bash ? "Started background bash job abc.\nFull output: /log" : "Started background codemode job abc.\nLog: /log";
   const receipt = { type: "tool_execution_end" as const, ...call, durationMs: 501,
-    result: { details: { jobId: "abc" }, content: [{ type: "text", text: "Started background bash job abc.\nFull output: /log" }] } };
+    result: { details, content: [{ type: "text", text }] } };
   const parse = (events: unknown[], tail?: TranscriptItem[]) => parseTranscriptChunkLines(
     events.map(event => JSON.stringify(event)), [], new Map(), {
       source: "output", byteOffset: 0, leadingFragment: false, inTagThinking: false, inFinalResponse: false,
@@ -463,6 +468,7 @@ test("background Bash launch receipts become the final result in live Planner an
   const launched = [start, receipt, { type: "agent_settled" as const }];
   for (const [item] of [parse(launched), live(launched)]) {
     assert.equal(item.status, "background");
+    assert.equal(summarizeActivityGroup([item]).isRunning, !bash);
     assert.equal(item.truncated, false);
     assert.equal(item.durationMs, undefined);
     const html = card(item);
@@ -471,22 +477,56 @@ test("background Bash launch receipts become the final result in live Planner an
     assert.ok(!html.includes(t("输出状态:")));
   }
   for (const [backgroundStatus, exitCode, status, label] of [
-    ["failed", 7, "error", t("失败 (Exit {0})", 7)],
+    ["failed", 7, "error", bash ? t("失败 (Exit {0})", 7) : t("失败")],
     ["completed", 0, "success", t("完成（已截断）")],
     ["stopped", null, "interrupted", t("已中断")],
   ] as const) {
-    const final = { type: "tool_execution_end" as const, ...call, durationMs: 1200, isError: status === "error",
-      result: { details: { backgroundStatus, exitCode, truncation: { truncated: exitCode === 0 } },
+    const final = { type: "tool_execution_end" as const, ...call, durationMs: 1200,
+      isError: bash ? status === "error" : status !== "success",
+      result: { details: { backgroundStatus, ...(bash ? { exitCode } : {}), truncation: { truncated: exitCode === 0 } },
         content: [{ type: "text", text: "Final output\nFull output: /log" }] } };
-    for (const items of [parse([...launched, final]), live([...launched, final])]) {
+    const shell = parse([{ ...final, piNBodyOmitted: true, piNRawRange: [500, 900], result: { details: final.result.details } }]);
+    const expanded = applyHydratedCardPatches(shell, extractHydratedCardPatches(line(final), shell));
+    assert.equal(expanded[0].isError, status === "error");
+    assert.ok(card(expanded[0]).includes(label));
+    if (status === "interrupted") assert.doesNotMatch(card(expanded[0]), /tool-status error/);
+    for (const items of [parse([...launched, final, receipt]), live([...launched, final, receipt])]) {
       assert.equal(items.length, 1);
       assert.equal(items[0].status, status);
-      assert.equal(items[0].args?.command, start.args.command);
+      assert.equal(items[0].toolName, toolName);
+      assert.deepEqual(items[0].args, args);
       assert.equal(items[0].durationMs, 1200);
       assert.equal(items[0].truncated, exitCode === 0);
       assert.ok(card(items[0]).includes(label));
-      assert.ok(!card(items[0]).includes("Started background bash job"));
+      assert.ok(!card(items[0]).includes("Started background"));
     }
+  }
+  if (bash) {
+    const rpcReceipt = { ...receipt, result: { ...receipt.result, details: { bashStatus: "background", jobId: "abc" } } };
+    assert.equal(parse([start, rpcReceipt])[0].status, "background");
+    const echoed = { ...receipt, result: { ...receipt.result, details: { bashStatus: "completed" as const, exitCode: 0 } } };
+    for (const [item] of [parse([start, echoed]), live([start, echoed])]) {
+      assert.equal(item.status, "success", "terminal Bash metadata wins over receipt-like output");
+    }
+  } else {
+    const child = { toolName: "read", toolCallId: "async/1", parentToolCallId: "async" };
+    const run = [...launched, { type: "tool_execution_start" as const, ...child }, { type: "agent_settled" as const }];
+    const user: TranscriptItem = { id: "steer", type: "text", role: "user" };
+    for (const [script, nested] of [parse(run), live(run)]) {
+      assert.equal(nested.status, "running");
+      const rows = groupCodeModeCalls([script, user, nested]).rows;
+      assert.equal(rows.length, 2);
+      assert.equal(rows[0].codeModeChildren?.[0], nested);
+      assert.equal(groupCodeModeCalls([script, user, nested], new Map([["next", 1]])).rows.length, 3);
+    }
+    const end = [...run, { type: "tool_execution_end" as const, ...child },
+      { type: "tool_execution_end" as const, ...call, result: { details: { backgroundStatus: "completed", piNCalls: { total: 1, failed: 0 } } } }];
+    for (const [script, nested] of [parse(end), live(end)]) {
+      assert.equal(script.status, "success");
+      assert.deepEqual(script.codeModeCalls, { total: 1, failed: 0 });
+      assert.equal(groupCodeModeCalls([script, user, nested]).rows[0].codeModeChildren?.[0].status, "success");
+    }
+    assert.deepEqual(parse([...run, { type: "pi_n_process_exited" }]).map(item => item.status), ["interrupted", "interrupted"]);
   }
   const summary = { ...receipt, piNBodyOmitted: true, piNRawRange: [100, 300],
     result: { details: { backgroundStatus: "launched" } } };
@@ -501,9 +541,10 @@ test("background Bash launch receipts become the final result in live Planner an
   assert.deepEqual(items[0].rawResultRange, [500, 900]);
   assert.equal(applyHydratedCardPatches(items, cached)[0].resultOmitted, true, "late receipt fetch cannot hide the final result");
   const tail = parse([failure]);
-  parse([start, summary], tail);
-  assert.equal(tail[0].status, "error", "prepending a launch receipt keeps a newer result");
-  assert.deepEqual(tail[0].rawResultRange, [500, 900]);
+  const combined = [...parse([start, summary], tail), ...tail];
+  assert.equal(combined.length, 1);
+  assert.equal(combined[0].status, "error", "prepending a launch receipt keeps a newer result");
+  assert.deepEqual(combined[0].rawResultRange, [500, 900]);
 });
 
 test("tool-reported result truncation still marks the card", () => {

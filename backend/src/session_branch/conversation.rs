@@ -219,20 +219,17 @@ impl Prefix<'_> {
                 crate::engine::feedback_input::project_event(&mut display);
                 line = std::borrow::Cow::Owned(display.to_string());
             }
+            let mut background_end = None;
             if entry.message.as_ref().is_some_and(|msg| msg.role == "toolResult")
                 && (line.contains("\"image\"") || line.contains("\"jobId\""))
             {
                 let mut display: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-                calls.receipt(&display["message"]);
+                background_end = calls.receipt(&display["message"]);
                 if crate::engine::project_session_read_image(&mut display["message"], root, run) {
                     line = std::borrow::Cow::Owned(display.to_string());
                 }
-            }
-            if entry.kind == "custom_message" {
-                if let Some(end) = calls.completion(raw) {
-                    history.output.push_str(&end.to_string());
-                    history.output.push('\n');
-                }
+            } else if matches!(entry.kind, "custom_message" | "custom") {
+                background_end = calls.completion(raw);
             }
             // The outer Direct bubble owns the opening text and images.
             if !is_opening
@@ -242,6 +239,10 @@ impl Prefix<'_> {
                 )
             {
                 history.output.push_str(&line);
+                history.output.push('\n');
+            }
+            if let Some(end) = background_end {
+                history.output.push_str(&end.to_string());
                 history.output.push('\n');
             }
         }

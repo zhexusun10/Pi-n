@@ -1682,16 +1682,38 @@ sys.exit(3)  # Windows fail-fast teardown cannot be represented portably; any no
 }
 
 #[test]
+fn background_codemode_owns_only_the_script_and_ignores_late_receipts() {
+    use serde_json::json;
+    let mut jobs = host::BackgroundJobs::default();
+    let launch = json!({"pending":1, "toolCallId":"outer", "toolName":"codemode"});
+    assert_eq!(jobs.update(&launch), Some(("outer", "codemode")));
+    assert!(jobs.update(&json!({"pending":1, "toolCallId":"outer"})).is_none());
+    assert!(jobs.is_intermediate(&json!({"type":"entry_appended","entry":{
+        "type":"custom","customType":"pi-n:background-stop"}})));
+    let receipt = json!({"type":"tool_execution_end","toolName":"codemode","toolCallId":"outer",
+        "result":{"details":{"backgroundStatus":"launched"}}});
+    assert_eq!(jobs.interrupted().collect::<Vec<_>>(), vec![("outer", "codemode")]);
+    assert!(!jobs.is_intermediate(&receipt));
+    assert!(!jobs.is_intermediate(&json!({"type":"tool_execution_end","toolName":"bash",
+        "toolCallId":"inner","parentToolCallId":"outer"})));
+    assert!(jobs.is_intermediate(&json!({"type":"message_end","message":{
+        "role":"custom","customType":"codemode-background-result","display":false}})));
+    assert_eq!(jobs.finish("outer"), Some("codemode"));
+    assert!(jobs.is_intermediate(&receipt));
+    assert!(jobs.finish("outer").is_none());
+}
+
+#[test]
 fn background_bash_ignores_duplicate_completions_and_late_receipts() {
-    let mut jobs = host::BackgroundBash::default();
+    let mut jobs = host::BackgroundJobs::default();
     let launch = serde_json::json!({"pending":1, "toolCallId":"slow"});
     let receipt = serde_json::json!({"type":"tool_execution_end","toolName":"bash","toolCallId":"slow"});
-    assert_eq!(jobs.update(&launch), Some("slow"));
-    assert_eq!(jobs.interrupted().collect::<Vec<_>>(), vec!["slow"]);
-    assert!(!jobs.finish("unrelated"));
-    assert!(jobs.finish("slow"));
+    assert_eq!(jobs.update(&launch), Some(("slow", "bash")));
+    assert_eq!(jobs.interrupted().collect::<Vec<_>>(), vec![("slow", "bash")]);
+    assert!(jobs.finish("unrelated").is_none());
+    assert_eq!(jobs.finish("slow"), Some("bash"));
     assert_eq!(jobs.update(&launch), None);
-    assert!(!jobs.finish("slow"));
+    assert!(jobs.finish("slow").is_none());
     assert!(jobs.is_intermediate(&receipt));
     assert!(jobs.interrupted().next().is_none());
     assert!(!jobs.is_intermediate(&serde_json::json!({"type":"tool_execution_start","toolCallId":"slow"})));
@@ -1788,8 +1810,8 @@ sys.stdin.read()
     for scenario in ["stop", "node", "merger"] {
         assert_eq!(launch(scenario).unwrap(), "initial");
     }
-    assert!(launch("crash").unwrap_err().contains("background Bash"));
-    assert!(launch("lost").unwrap_err().contains("background Bash"));
+    assert!(launch("crash").unwrap_err().contains("background jobs"));
+    assert!(launch("lost").unwrap_err().contains("background jobs"));
     assert!(launch("error").unwrap_err().contains("deliver"));
     assert!(launch("partial_delivery").unwrap_err().contains("deliver"));
     assert_eq!(launch("retry").unwrap(), "recovered");

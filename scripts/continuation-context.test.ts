@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import workspacePolicy from '../engine/prompt-extension.ts';
+import { SessionManager } from '../engine/pi-compat.ts';
 import { transformMessages } from '../pi/packages/ai/src/api/transform-messages.ts';
 import { convertToLlm } from '../pi/packages/coding-agent/src/core/messages.ts';
 
@@ -10,16 +11,21 @@ const toolCall = { role: 'assistant', stopReason: 'toolUse', timestamp: 42, cont
 const toolResult = { role: 'toolResult', toolCallId: 'call-1', content: [{ type: 'text', text: 'done' }] };
 const final = { role: 'assistant', stopReason: 'stop', content: 'finished' };
 
-function project(messages: unknown[], continuation = true) {
+function project(messages: unknown[], continuation = true, sessionManager?: SessionManager) {
   const previousMode = process.env.PI_N_MODE;
   const previousContinuation = process.env.PI_N_CONTINUE_INTERRUPTED;
   const previousKind = process.env.PI_N_EXECUTION_KIND;
   try {
-    process.env.PI_N_MODE = continuation ? 'merger' : 'node';
+    process.env.PI_N_MODE = continuation && !sessionManager ? 'merger' : 'node';
     process.env.PI_N_CONTINUE_INTERRUPTED = continuation ? 'true' : 'false';
     delete process.env.PI_N_EXECUTION_KIND;
     const hooks = new Map<string, (event: any) => any>();
-    workspacePolicy({ registerTool() {}, on(name: string, handler: (event: any) => any) { hooks.set(name, handler); } } as any);
+    const starts: ((event: any, ctx: any) => void)[] = [];
+    workspacePolicy({ registerTool() {}, getAllTools: () => [], on(name: string, handler: (event: any, ctx?: any) => any) {
+      if (name === 'session_start') starts.push(handler);
+      else hooks.set(name, handler);
+    } } as any);
+    if (sessionManager) for (const start of starts) start({ reason: 'startup' }, { sessionManager });
     return hooks.get('context')!({ messages }).messages;
   } finally {
     for (const [key, value] of Object.entries({ PI_N_MODE: previousMode,
@@ -28,6 +34,60 @@ function project(messages: unknown[], continuation = true) {
     }
   }
 }
+
+test('cold context distinguishes lost and stopped jobs on the active branch without rewriting receipts', () => {
+  const receipt = (jobId: string, toolName = 'codemode') => ({
+    role: 'toolResult' as const, toolName, toolCallId: jobId + '-call', isError: false, timestamp: 10,
+    content: [{ type: 'text' as const, text: 'You will be resumed automatically.' }],
+    details: toolName === 'bash' ? { jobId, bashStatus: 'background' } : { jobId, backgroundStatus: 'launched' },
+  });
+  const manager = SessionManager.inMemory();
+  const compacted = receipt('compacted');
+  manager.appendMessage(compacted);
+  const lost = receipt('lost');
+  const kept = manager.appendMessage(lost);
+  const branch = manager.appendCompaction('Earlier turn', kept, 100);
+  manager.appendCustomMessageEntry('codemode-background-result', 'other branch', false, { jobId: 'lost' });
+  manager.branch(branch);
+  const bash = receipt('bash', 'bash');
+  const completed = receipt('completed');
+  const stopped = receipt('stopped');
+  const cancelled = receipt('cancelled', 'bash');
+  const legacy = receipt('legacy', 'bash');
+  manager.appendCustomEntry('pi-n:background-stop', { jobId: 'cancelled', piNJobResult: {
+    type: 'pi_n_bash_result', toolCallId: cancelled.toolCallId, result: { details: { bashStatus: 'cancelled' } },
+  } });
+  for (const launch of [bash, completed, stopped, cancelled, legacy]) manager.appendMessage(launch);
+  manager.appendCustomMessageEntry('codemode-background-result', 'success', false, { jobId: 'completed', piNJobResult: {
+    type: 'pi_n_bash_result', toolName: 'codemode', toolCallId: completed.toolCallId,
+  } });
+  manager.appendCustomMessageEntry('bash-background-result', 'failed', false, { jobId: 'legacy' });
+  manager.appendCustomEntry('pi-n:background-stop', { jobId: 'stopped', piNJobResult: {
+    type: 'pi_n_bash_result', toolName: 'codemode', toolCallId: stopped.toolCallId, result: { details: { backgroundStatus: 'stopped' } },
+  } });
+  manager.appendCustomMessageEntry('bash-background-result', 'wrong tool', false, { jobId: 'lost' });
+  manager.appendCustomMessageEntry('codemode-background-result', 'visible', true, { jobId: 'lost' });
+  assert.ok(!JSON.stringify(manager.buildSessionContext()).includes('pi-n:background-stop'));
+  const saved = structuredClone(manager.getEntries());
+  const live = { ...receipt('live'), toolCallId: lost.toolCallId };
+  const unchanged = [completed, legacy, live, compacted, toolResult];
+  for (const continuation of [true, false]) {
+    const [scriptResult, bashResult, stop, cancel, ...rest] =
+      project([lost, bash, stopped, cancelled, ...unchanged], continuation, manager);
+    for (const result of [scriptResult, bashResult]) {
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /interrupted.*unknown/i);
+      assert.doesNotMatch(result.content[0].text, /resumed automatically/i);
+    }
+    for (const result of [stop, cancel]) {
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /stopped.*no completion notification/i);
+    }
+    assert.deepEqual(rest, unchanged);
+    assert.deepEqual(manager.getEntries(), saved);
+  }
+  assert.deepEqual(project([lost], true, {} as SessionManager), [lost], 'without branch data a receipt is left alone');
+});
 
 test('Planner continuation handles the private marker without adding a user prompt and repairs context', () => {
   const oldMode = process.env.PI_N_MODE;

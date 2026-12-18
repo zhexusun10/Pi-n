@@ -102,6 +102,71 @@ test("Code Mode restores indirect children and parallel launch order after prepe
   }
 });
 
+test("background Code Mode joins out-of-order descendants across steers and older pages", () => {
+  const script = { toolName: "codemode", toolCallId: "script" };
+  const child = { toolName: "custom", toolCallId: "script/1", parentToolCallId: "script" };
+  const nested = { toolName: "read", toolCallId: "script/1/1", parentToolCallId: "script/1" };
+  const launch = { type: "tool_execution_end", ...script, result: { details: { backgroundStatus: "launched" } } };
+  const steer = { type: "message_start", message: { role: "user", content: "continue" } };
+  const finish = { type: "tool_execution_end", ...script, piNBodyOmitted: true, piNRawRange: [500, 900],
+    result: { details: { backgroundStatus: "completed", piNCalls: { total: 2, failed: 1,
+      issues: [{ index: 1, name: "docs__search", status: "error", error: "unavailable" }] } } } };
+  const page = (events: unknown[], tail?: ReturnType<typeof parse>["currentItems"]) =>
+    parseTranscriptChunkLines(events.map(line), [], new Map(), freshState(),
+      { showUserTurns: true, skipFirstUser: false }, tail).currentItems;
+  const partial = page([{ type: "tool_execution_start", ...nested },
+    { type: "message_end", message: { role: "toolResult", ...script, ...launch.result } },
+    { type: "tool_execution_end", ...child }, steer, { type: "agent_settled" }]);
+  assert.equal(partial[0].status, "running", "a late parent protects an active descendant");
+  assert.equal(partial[1].status, "background");
+
+  const ends = [{ type: "tool_execution_end", ...nested }, steer,
+    { type: "tool_execution_end", ...child }, steer, finish];
+  const tail = page(ends);
+  const cold = visibleTranscriptRows(tail).rows;
+  assert.deepEqual(cold.map(item => item.role ?? item.toolName), ["user", "user", "codemode"]);
+  assert.equal(cold[2].codeModeChildren?.length, 3);
+  const launches = [...page([launch], tail), ...tail];
+  assert.deepEqual(launches[0].rawResultRange, [500, 900]);
+  const starts = [script, child, nested].map(call => ({ type: "tool_execution_start", ...call }));
+  const complete = [...page(starts, launches), ...launches];
+  for (const items of [complete, page([...starts, launch, ...ends])]) {
+    const rows = visibleTranscriptRows(items).rows;
+    assert.deepEqual(rows.map(item => item.role ?? item.toolName), ["codemode", "user", "user"]);
+    assert.equal(rows[0].status, "success");
+    assert.deepEqual(rows[0].rawResultRange, [500, 900]);
+    assert.deepEqual(rows[0].codeModeChildren?.map(item => item.toolName), ["custom", "docs__search", "read"]);
+  }
+});
+
+test("background Code Mode forks discard unfinished snapshots and count a caught failure once", () => {
+  const script = { toolName: "codemode", toolCallId: "script" };
+  const launch = { type: "message", message: { role: "toolResult", ...script,
+    details: { backgroundStatus: "launched" }, nestedCalls: { calls: [
+      { name: "read", id: "script/1", status: "ok", arguments: { path: "README.md" } },
+      { name: "docs__search", id: "script/2", status: "error", error: "offline" },
+      { name: "custom", id: "script/3", status: "unfinished" },
+      { name: "ls", id: "script/3/1", status: "ok" },
+    ] } } };
+  const end = { type: "tool_execution_end", ...script, result: { details: { backgroundStatus: "completed",
+    piNCalls: { total: 3, failed: 1, issues: [{ index: 1, name: "docs__search", status: "error", error: "offline" }] } } } };
+  const [cut] = visibleTranscriptRows(parse([launch, { type: "pi_n_process_exited" }]).currentItems).rows;
+  assert.equal(cut.status, "interrupted");
+  assert.deepEqual(cut.codeModeChildren?.map(c => c.status), ["success", "error", "success"]);
+  assert.equal(cut.codeModeChildren?.[1].result, "offline");
+  const tail = parse([end]).currentItems;
+  const older = parseTranscriptChunkLines([line(launch)], [], new Map(), freshState(),
+    { showUserTurns: false, skipFirstUser: false }, tail).currentItems;
+  for (const items of [[...older, ...tail], parse([launch, end]).currentItems]) {
+    const [row] = visibleTranscriptRows(items).rows;
+    assert.equal(row.status, "success");
+    assert.deepEqual(row.codeModeChildren?.map(c => c.status), ["success", "error", "success"]);
+    assert.equal(row.codeModeChildren?.[0].args?.path, "README.md");
+    assert.equal(row.codeModeChildren?.[1].result, "offline");
+    assert.equal(row.codeModeChildren?.[2].parentToolCallId, "script/3");
+  }
+});
+
 test("Code Mode and MCP preserve Pi truncation warnings in Planner, replay and hydration", () => {
   const warning = "Warning: truncated output (original token count: 80000)\nTotal output lines: 1\n\n...";
   for (const toolName of ["codemode", "mcp__docs__search"]) {

@@ -468,6 +468,8 @@ export interface TranscriptItem {
   toolName?: string;
   toolCallId?: string;
   parentToolCallId?: string;
+  /** Nested calls from a background script may arrive after a user steer. */
+  backgroundScript?: boolean;
   /** Terminal Code Mode summary. Failed includes cancelled calls. */
   codeModeCalls?: {
     total: number;

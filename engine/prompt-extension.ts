@@ -8,10 +8,12 @@ import { managedLaunch, managedBashOptions, managedBashCommand } from './launch-
 import {
   createBashToolDefinition,
   createLocalBashOperations,
+  scriptToolCallId,
   type BashOperations,
   type BashTimeoutBridge,
   type BashTimeoutPolicy,
   type ExtensionAPI,
+  type ExtensionContext,
 } from './pi-compat.ts';
 
 const INTERRUPTED_CONTINUATION = '__pi_n_continue_interrupted__';
@@ -23,6 +25,52 @@ function findLastIndex<T>(items: readonly T[], predicate: (item: T) => boolean):
     if (predicate(items[index])) return index;
   }
   return -1;
+}
+
+function launchId(message: { toolName: string; toolCallId: string; isError: boolean; details?: unknown }) {
+  const details = message.details as { jobId?: string; backgroundStatus?: string; bashStatus?: string } | undefined;
+  if (message.isError || !message.toolCallId || typeof details?.jobId !== 'string' || !details.jobId) return;
+  if ((message.toolName === 'codemode' && details.backgroundStatus === 'launched') ||
+      (message.toolName === 'bash' && details.bashStatus === 'background')) return details.jobId;
+}
+
+// A new RPC owner cannot deliver the previous owner's jobs. Snapshot Pi's
+// retained branch once, before this session can launch any new jobs.
+function undeliveredJobs(manager: ExtensionContext['sessionManager']) {
+  const jobs = new Map<string, { toolName: string; toolCallId: string; timestamp: number; stopped?: boolean }>();
+  const entries = manager?.buildContextEntries?.() ?? [];
+  for (const entry of entries) {
+    if (entry.type !== 'message' || entry.message.role !== 'toolResult') continue;
+    const id = launchId(entry.message);
+    if (!id) continue;
+    const { toolName, toolCallId, timestamp } = entry.message;
+    jobs.set(id, { toolName, toolCallId, timestamp });
+  }
+  // A stop can be appended while the launch receipt is still in a tool hook.
+  for (const entry of entries) {
+    if (!jobs.size) break;
+    const stop = entry.type === 'custom' && entry.customType === 'pi-n:background-stop';
+    if (!stop && (entry.type !== 'custom_message' || entry.display !== false)) continue;
+    const data = (entry.type === 'custom' ? entry.data : entry.details) as {
+      jobId?: string;
+      piNJobResult?: { type: string; toolName?: string; toolCallId: string;
+        result?: { details?: { backgroundStatus?: string; bashStatus?: string } } };
+    } | undefined;
+    if (!data?.jobId) continue;
+    const job = jobs.get(data.jobId);
+    if (!job || (!stop && entry.customType !== `${job.toolName}-background-result`)) continue;
+    const frame = data.piNJobResult;
+    // Older deliveries have just the hidden message and its job ID.
+    if ((stop || frame) && (frame?.type !== 'pi_n_bash_result' || frame.toolCallId !== job.toolCallId ||
+        (frame.toolName ?? 'bash') !== job.toolName)) continue;
+    // Unlike a hidden delivery, a stop is metadata only. The model never
+    // sees it, so its launch receipt must no longer promise a wake-up.
+    if (stop) {
+      const details = frame?.result?.details;
+      job.stopped = job.toolName === 'codemode' ? details?.backgroundStatus === 'stopped' : details?.bashStatus === 'cancelled';
+    } else jobs.delete(data.jobId);
+  }
+  return jobs;
 }
 
 export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
@@ -53,6 +101,8 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
     });
   }
   if (continuation || process.env.PI_N_MODE === 'node' || process.env.PI_N_MODE === 'planner') {
+    let undelivered: ReturnType<typeof undeliveredJobs> | undefined;
+    pi.on('session_start', (_, ctx) => { undelivered = undeliveredJobs(ctx?.sessionManager); });
     pi.on('context', event => {
       // Match Pi's interrupted-response retry: omit a failed assistant and
       // its associated tool results from this request, not from saved history.
@@ -79,7 +129,18 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
             continue;
           }
         }
-        if (message.role !== 'toolResult' || !omittedCalls.has(message.toolCallId)) projected.push(message);
+        if (message.role === 'toolResult') {
+          if (omittedCalls.has(message.toolCallId)) continue;
+          const id = undelivered?.size && launchId(message);
+          const job = id && undelivered?.get(id);
+          if (job && job.toolName === message.toolName && job.toolCallId === message.toolCallId && job.timestamp === message.timestamp) {
+            const text = job.stopped ? 'Background job stopped. No completion notification will follow.'
+              : 'Background job interrupted. The outcome is unknown. Check for side effects before retrying.';
+            projected.push({ ...message, isError: true, content: [{ type: 'text', text }] });
+            continue;
+          }
+        }
+        projected.push(message);
       }
       return { messages: projected };
     });
@@ -298,7 +359,7 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
             const oldest = toolCallExitCodes.keys().next().value;
             if (oldest !== undefined) toolCallExitCodes.delete(oldest);
           }
-          toolCallExitCodes.set(toolCallId, { exitCode, command: rawCmd, truncated: isTruncated });
+          toolCallExitCodes.set(scriptToolCallId(toolCallId), { exitCode, command: rawCmd, truncated: isTruncated });
 
           if (execError) {
             if (execError instanceof Error && activePaths) execError.message = view(execError.message);
@@ -322,8 +383,9 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
 
     pi.on("tool_result", async event => {
       if (event.toolName !== "bash") return;
-      const recorded = toolCallExitCodes.get(event.toolCallId);
-      if (recorded) toolCallExitCodes.delete(event.toolCallId);
+      const id = scriptToolCallId(event.toolCallId);
+      const recorded = toolCallExitCodes.get(id);
+      if (recorded) toolCallExitCodes.delete(id);
       // Strictly preserve null when unknown; NEVER guess 0 without provenance
       const details: Record<string, unknown> = { ...((event.details || {}) as Record<string, unknown>) };
       details.exitCode = recorded ? recorded.exitCode : null;

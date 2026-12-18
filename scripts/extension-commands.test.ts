@@ -138,21 +138,21 @@ test('standalone /timeout binds an idle Run or an existing Compile node session'
   assert.equal(existsSync(join(paths.own, 'sessions')), false);
 }));
 
-test('idle Planner ignores project MCP in both command discovery and /timeout execution', { timeout: 30_000 }, () => fixture(async (host, paths) => {
+test('idle Planner ignores project extensions and MCP during command discovery and execution', { timeout: 30_000 }, () => fixture(async (host, paths) => {
   const repository = paths.a;
-  writeFileSync(join(repository, '.pi/mcp.json'), JSON.stringify({
-    mcpServers: { project: { command: process.execPath, args: ['-e', 'process.exit(0)'] } },
-  }));
-  const names = async (mode: string, nodeScope = false) => {
+  for (const [mode, nodeScope, trusted] of [['graph', false, false], ['serial', false, true], ['graph', true, true]] as const) {
     const catalog: any = await host.dispatch({ operation: 'catalog', repository, mode, nodeScope });
-    return catalog.commands.map((item: { name: string }) => item.name);
-  };
-  const planner = await names('graph');
-  assert.ok(planner.includes('timeout') && planner.includes('bg'));
-  assert.ok(!planner.includes('project-a-command'));
-  for (const commands of [await names('serial'), await names('graph', true)]) {
-    assert.ok(commands.includes('project-a-command'));
-    assert.ok(!commands.includes('timeout'));
+    const names = catalog.commands.map((item: { name: string }) => item.name);
+    assert.ok(names.includes('timeout'));
+    assert.equal(names.includes('bg'), !nodeScope);
+    assert.equal(names.includes('project-a-command'), trusted);
+
+    const fields = { repository, instance: host.instance, commandId: randomUUID() };
+    await host.dispatch({ ...fields, operation: 'execute', mode, nodeScope, text: '/mcp' });
+    const state = await poll(host, fields, result => result.status === 'complete');
+    const status = state.events.map((event: any) => event.message).join('\n');
+    assert.match(status, /global: disabled/);
+    assert.equal(status.includes('projectA: disabled'), trusted, status);
   }
   const fields = { repository, instance: host.instance, commandId: randomUUID() };
   const timeoutRunId = randomUUID();

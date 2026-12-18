@@ -452,7 +452,8 @@ test("Harness offers four Code Mode options and persists the selection across Se
     const harness = page.getByRole("region", { name: "Harness settings" });
     const field = harness.getByRole("combobox", { name: "Code Mode" });
     assert.equal(await field.innerText(), "Auto");
-    assert.match(await harness.innerText(), /pi-simple-timeout/);
+    assert.match(await harness.innerText(), /With pi-simple-timeout enabled, use \/timeout/);
+    assert.match(await harness.innerText(), /\/bg on and \/bg off are unavailable/);
     const row = page.locator(".project-mcp-servers li").filter({ hasText: "docs" });
     await row.waitFor();
     assert.match(await row.innerText(), /Global Pi → Project/);

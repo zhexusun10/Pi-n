@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, relative, isAbsolute } from 'node:path';
 import { Agent } from '../pi/packages/agent/src/index.ts';
 import { InMemoryCredentialStore } from '../pi/packages/ai/src/auth/credential-store.ts';
+import { withBackgroundCodemode } from '../engine/codemode-background.ts';
 import { ForegroundBash } from '../engine/foreground-bash.ts';
 import { configureAgentDir } from '../engine/agent-dir.mjs';
 import { createPiNModelRuntime } from '../engine/pi-provider-compat.ts';
@@ -21,10 +22,10 @@ import { createWorkspacePolicy } from '../engine/prompt-extension.ts';
 import { buildSystemPromptState } from '../pi/packages/coding-agent/src/core/system-prompt.ts';
 import {
   ModelRuntime, SettingsManager, resolveToCwd, getModelThinkingCapabilities, composerCommandsExtension, clearUnreadQueue,
-  createBashTimeoutBridge, createBashToolDefinition, createLocalBashOperations, loadBundledSimpleTimeout,
+  createBashTimeoutBridge, createCodemodeExtension, createBashToolDefinition, createLocalBashOperations, loadBundledSimpleTimeout,
   createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
   assertCurrentPiDirectories, assertCurrentPiSettings, DefaultPackageManager, installQueueIdentity,
-  runPiCli, type TimeoutTool,
+  obj, runPiCli, type TimeoutTool,
 } from '../engine/pi-compat.ts';
 
 test('Pi session export CLI writes only the resumable active branch without changing its source', () => {
@@ -48,7 +49,10 @@ test('Pi session export CLI writes only the resumable active branch without chan
     const portable = join(root, 'export.jsonl');
     writeFileSync(portable, exported);
     const entries = loadEntriesFromFile(portable).filter(e => e.type !== 'session');
-    assert.deepEqual(buildSessionContext(entries).messages.map(message => message.content), ['first', 'active']);
+    assert.deepEqual(buildSessionContext(entries).messages.map(message => {
+      assert.ok('content' in message);
+      return message.content;
+    }), ['first', 'active']);
     assert.equal(readFileSync(filename, 'utf8'), source);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -434,13 +438,15 @@ test('queue recall excludes drained-but-not-yet-rendered turns and preserves que
 test('composer reload delegates to Pi command context after the current turn is idle', async () => {
   let handler: any;
   let sessionStart: any;
+  assert.ok('factory' in composerCommandsExtension);
   await composerCommandsExtension.factory({ on(event: string, callback: any) {
-    assert.equal(event, 'session_start'); sessionStart = callback;
+    if (event === 'session_start') sessionStart = callback;
   }, registerCommand(name: string, command: any) {
     if (name === 'reload') handler = command.handler;
   } } as any);
   const notices: string[] = [];
   const ctx = { mode: 'rpc', ui: { notify: (message: string) => notices.push(message), custom: async () => undefined } };
+  assert.equal(typeof sessionStart, 'function');
   sessionStart({}, ctx);
   await ctx.ui.custom();
   assert.match(notices[0], /terminal-only custom UI/);
@@ -451,6 +457,7 @@ test('composer reload delegates to Pi command context after the current turn is 
 
 test('composer compact waits for idle and callback completion without aborting the current turn', async () => {
   let handler: any;
+  assert.ok('factory' in composerCommandsExtension);
   await composerCommandsExtension.factory({ on() {}, registerCommand(name: string, command: any) {
     if (name === 'compact') handler = command.handler;
   } } as any);
@@ -464,7 +471,7 @@ test('composer compact waits for idle and callback completion without aborting t
     abort: () => assert.fail('compaction must not abort the active turn'),
   }).then(() => { settled = true; });
   await Promise.resolve();
-  assert.equal(options, undefined, 'do not call Pi compact until the active turn settles');
+  assert.equal(typeof options, 'undefined', 'do not call Pi compact until the active turn settles');
   idle();
   await Promise.resolve();
   assert.equal(options.customInstructions, 'keep tests\nand failures');
@@ -605,7 +612,7 @@ test('bundled Fast follows the Compile Run across home promotion, live nodes and
         async tier(run: string) {
           use(run);
           const payload = await extension.handlers.get('before_provider_request')![0]({ payload: { model: role } }, ctx);
-          return payload?.service_tier;
+          return payload && typeof payload === 'object' && 'service_tier' in payload ? payload.service_tier : undefined;
         },
         async command(run: string, name: string, args = '') {
           use(run);
@@ -946,6 +953,153 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
   }
 });
 
+test('codemode preserves Pi options and delivers background results with the Bash plugin off', { timeout: 15_000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-n-codemode-'));
+  const previous = process.env.PI_TIMEOUT_SETTINGS;
+  const file = process.env.PI_TIMEOUT_SETTINGS = join(dir, 'timeout.json');
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_TIMEOUT_SETTINGS; else process.env.PI_TIMEOUT_SETTINGS = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  writeFileSync(file, JSON.stringify({ version: 1, defaultTimeoutSeconds: 120, backgroundEnabled: false }));
+  const bridge = createBashTimeoutBridge('direct');
+  const loader = new DefaultResourceLoader({
+    cwd: dir, agentDir: dir, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
+    additionalExtensionPaths: ['builtin:codemode'],
+    extensionFactories: [{ name: 'codemode', builtin: true, replaceable: true,
+      factory: pi => createCodemodeExtension()(withBackgroundCodemode(pi, bridge, false)) }],
+  });
+  await loader.reload();
+  const { extensions, errors, runtime } = loader.getExtensions();
+  assert.deepEqual(errors, []);
+  const tool = extensions.find(ext => ext.path === 'builtin:codemode')!.tools.get('codemode')!.definition;
+  assert.equal(tool.defaultActive, false);
+  assert.equal(tool.exposure, 'model-only');
+  assert.equal(tool.constrainedSampling && tool.constrainedSampling.type, 'grammar');
+  assert.ok(tool.prepareLoadout && tool.renderResult);
+  runtime.getAllTools = () => [];
+  runtime.getActiveTools = () => ['codemode'];
+  const sessionManager = SessionManager.inMemory(dir);
+  const ctx = { cwd: dir, tools: [], sessionManager } as any;
+  const run = (code: string, signal?: AbortSignal) => tool.execute('script', { code }, signal, undefined, ctx);
+  const start = '// @options: {"background":true}';
+  sessionManager.appendCustomEntry('pi-timeout:background', false);
+  for (const ext of extensions) {
+    for (const handler of ext.handlers.get('session_start') ?? []) await handler({} as any, ctx);
+  }
+  assert.match(tool.description, /"background":true/);
+  assert.equal(extensions.some(ext => ext.commands.has('timeout')), false);
+  const bg = extensions.find(ext => ext.commands.has('bg'))!.commands.get('bg')!;
+  const notices: string[] = [];
+  await bg.handler('on', { ...ctx, ui: { notify: (msg: string) => notices.push(msg) } });
+  assert.match(notices.at(-1)!, /Usage/);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).backgroundEnabled, false);
+  assert.equal(existsSync(join(dir, 'timeout-sessions')), false);
+  await assert.rejects(run('// @options: {"background":"yes"}\nreturn 1'), /boolean/);
+  await assert.rejects(run('// @options: {"background":false,"timeout_ms":0}\nreturn 1'), /timeout_ms/);
+  await assert.rejects(run(start + '\nreturn 1', AbortSignal.abort()), /aborted/);
+  const completion = Promise.withResolvers<Parameters<typeof runtime.sendMessage>>();
+  let deliveries = 0;
+  runtime.sendMessage = (...args) => { deliveries++; completion.resolve(args); };
+  const inline = await run('  // @options: {"background":true,"max_output_tokens":20}\r\ntext("partial".repeat(100)); throw Error("oops")');
+  assert.equal(inline.isError, true);
+  assert.match(JSON.stringify(inline.content), /partial/);
+  const inlineDetails = inline.details as any;
+  assert.deepEqual(inlineDetails.calls, []);
+  assert.equal(inlineDetails.jobId, undefined);
+  assert.equal(deliveries, 0);
+  assert.ok(inlineDetails.fullOutputPath, 'Pi still applies max_output_tokens to inline output');
+  rmSync(inlineDetails.fullOutputPath, { force: true });
+
+  // Pi's own script deadline remains in force after the foreground turn ends.
+  ctx.tools = [{ name: 'wait', description: 'Wait', parameters: { type: 'object', properties: {} } }];
+  let cleanedUp = false;
+  ctx.executeTool = async (_name: string, _args: unknown, { signal }: { signal: AbortSignal }) => {
+    try {
+      await new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    } finally {
+      // The sandbox exits first. A child can still be collecting file evidence.
+      await new Promise(resolve => setTimeout(resolve, 100));
+      cleanedUp = true;
+    }
+  };
+  const usage = { totalTokens: 10, cost: { total: 0.01 } };
+  const charges: unknown[] = [];
+  runtime.appendUsage = record => charges.push(record.usage);
+  ctx.modelRegistry = {
+    getModelOfType: () => ({ provider: 'test', id: 'classifier' }),
+    classify: async () => ({ stopReason: 'stop', usage }),
+  };
+  const caller = new AbortController();
+  const receipt = await run(`// @options: {"timeout_ms":1200,"background":true}
+    await models.classify({ provider: 'test', id: 'classifier' }, { state: {}, questions: {
+      ready: { type: 'bool', instructions: 'Is it ready?', criteria: { true: 'ready', false: 'pending' } }
+    } });
+    await tools.wait({});`, caller.signal);
+  const { jobId, fullOutputPath } = receipt.details as any;
+  assert.ok(jobId, JSON.stringify(receipt));
+  assert.equal((receipt.details as any).backgroundStatus, 'launched');
+  try {
+    caller.abort();
+    const [message, options] = await completion.promise;
+    assert.equal(cleanedUp, true, 'script completion waits for the cancelled tool');
+    assert.equal(deliveries, 1);
+    assert.deepEqual(charges, [usage], 'delayed model usage is recorded once');
+    assert.equal(message.customType, 'codemode-background-result');
+    assert.equal((message.details as any).jobId, jobId);
+    assert.match(String(message.content), /failed[\s\S]*timed out/i);
+    assert.equal(options?.deliverAs, 'steer');
+    assert.equal(options?.triggerTurn, true);
+  } finally {
+    rmSync(fullOutputPath, { force: true });
+  }
+});
+
+test('background codemode meters calls crossing or following the receipt without recounting early calls', { timeout: 15000 }, async t => {
+  const { createHarness } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage, fauxToolCall } = await import('../pi/packages/ai/src/index.ts');
+  t.after(installQueueIdentity());
+  const bridge = createBashTimeoutBridge('direct');
+  const release = Promise.withResolvers<void>();
+  const delivered = Promise.withResolvers<void>();
+  let calls = 0;
+  const harness = await createHarness({
+    initialActiveToolNames: ['codemode', 'metered'],
+    extensionFactories: [
+      pi => createCodemodeExtension()(withBackgroundCodemode(pi, bridge, false)),
+      pi => pi.registerTool({
+        name: 'metered', label: 'Metered', description: 'Test usage', parameters: obj({}),
+        async execute() {
+          const count = ++calls;
+          if (count === 2) await release.promise;
+          const usage = { ...fauxAssistantMessage('').usage, input: count, totalTokens: count };
+          return { content: [{ type: 'text', text: 'ok' }], details: {}, usage };
+        },
+      }),
+    ],
+  });
+  t.after(() => harness.cleanup());
+  const { session } = harness;
+  await session.bindExtensions({ mode: 'rpc' });
+  session.sendCustomMessage = async () => { delivered.resolve(); };
+  const code = '// @options: {"background":true}\nawait tools.metered({}); await tools.metered({}); await tools.metered({});';
+  harness.setResponses([
+    fauxAssistantMessage([fauxToolCall('codemode', { code })], { stopReason: 'toolUse' }), fauxAssistantMessage('waiting'),
+  ]);
+  await session.prompt('meter', { source: 'rpc' });
+  const receipt = session.messages.find(message => message.role === 'toolResult' && message.toolName === 'codemode');
+  release.resolve();
+  assert.ok(receipt?.role === 'toolResult');
+  assert.equal(receipt.usage?.totalTokens, 1);
+  assert.deepEqual(receipt.nestedCalls?.calls.map(call => call.status), ['ok', 'unfinished']);
+  const log = (receipt.details as { fullOutputPath: string }).fullOutputPath;
+  t.after(() => rmSync(log, { force: true }));
+  await delivered.promise;
+  const late = session.sessionManager.getBranch().flatMap(entry =>
+    entry.type === 'usage' && entry.kind === 'codemode' ? [entry.usage.totalTokens] : []);
+  assert.deepEqual(late, [2, 3]);
+});
+
 test('Direct /timeout affects the current and new sessions without changing the Bash declaration', { timeout: 15_000 }, async t => {
   const { createHarness, getMessageText, getToolResult } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
   const { fauxAssistantMessage, fauxToolCall, getCurrentTools } = await import('../pi/packages/ai/src/index.ts');
@@ -1208,7 +1362,7 @@ test('background Bash waits for compaction and the end of settlement before waki
   assert.ok(prepared?.timeout);
   const harness = await createHarness({ extensionFactories: [
     prepared.timeout,
-    pi => pi.on('agent_settled', async () => { settling.resolve(); await release.promise; }),
+    pi => { pi.on('agent_settled', async () => { settling.resolve(); await release.promise; }); },
   ] });
   t.after(() => harness.cleanup());
   const { session } = harness;
@@ -1740,8 +1894,11 @@ test('Queue waits through tool results for the final reply before delivering the
     const messages = harness.eventsOfType('message_end');
     const queued = messages.findIndex(event => (event as any).piNRequestId === id);
     assert.ok(queued > 0);
-    assert.equal(contentText(messages[queued - 1].message.content), 'final reply');
-    assert.equal(contentText(messages[queued].message.content), 'later');
+    const previous = messages[queued - 1].message;
+    const next = messages[queued].message;
+    assert.ok(previous.role === 'assistant' && next.role === 'user');
+    assert.equal(contentText(previous.content), 'final reply');
+    assert.equal(contentText(next.content), 'later');
   } finally { harness.cleanup(); restore(); }
 });
 

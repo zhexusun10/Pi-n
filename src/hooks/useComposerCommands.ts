@@ -273,7 +273,7 @@ export function useComposerCommands({ text, repository, runId, node, nodeSession
       if (command.args) return "prompt";
       throw new Error(t("此指令由 Pi^n 管理，不支持在输入框中执行。"));
     }
-    if (command.name === 'bg' && modelNode) throw new Error(t('只有 Direct 和 Planner 支持后台 Bash 任务。'));
+    if (command.name === 'bg' && modelNode) throw new Error(t('只有 Direct 和 Planner 支持后台任务。'));
     if (command.name === "goal") {
       // Goal starts inference. Submit through the Run, not a command-only worker
       // (which cannot send a user message or persist a conversation).
@@ -367,7 +367,7 @@ export function useComposerCommands({ text, repository, runId, node, nodeSession
       if (isCurrent()) showNotice(t("已更新当前会话配置；正在执行的调用保持不变，后续调用使用新配置。"), AUTO_DISMISS_NOTICE_MS);
       return isCurrent() ? "handled" : "menu";
     }
-    // A running Bash job keeps its original RPC owner. A failed catalog read
+    // A running background job keeps its original RPC owner. A failed catalog read
     // must not redirect /bg to a fresh process with an empty registry.
     const backgroundCommand = command.name === 'bg';
     const liveJobs = backgroundCommand && !!runId && (options?.busy || /^stop(?:\s|$)/i.test(command.args));
@@ -412,7 +412,8 @@ export function useComposerCommands({ text, repository, runId, node, nodeSession
     const commandText = registeredItem && registeredItem.name !== command.name ? `/${registeredItem.name}` : text;
     const registered = Boolean(registeredItem && registeredItem.source !== "prompt");
     if (timeoutPluginCommand && !registered) {
-      throw new Error(t('当前会话无法使用 /{0}。此指令需要启用 pi-simple-timeout 并关闭 Code Mode。', command.name));
+      if (backgroundCommand) throw new Error(t('当前会话无法使用 /bg。Direct 和 Planner 可用它管理 Code Mode 后台脚本或 pi-simple-timeout 的后台 Bash 任务。'));
+      throw new Error(t('当前会话无法使用 /timeout。请启用 pi-simple-timeout。'));
     }
     if (!registered && !requiresHistory) return "prompt";
     ensureNoAttachment();

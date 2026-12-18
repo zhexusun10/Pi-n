@@ -7,7 +7,7 @@
 //! finishes, without intercepting or altering Serial's native tool execution.
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::Path,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -140,6 +140,7 @@ pub(crate) fn is_mutating_source_tool(name: &str) -> bool {
         "write"
             | "edit"
             | "bash"
+            | "codemode"
             | "powershell"
             | "apply_patch"
             | "multi_edit"
@@ -155,7 +156,9 @@ pub(crate) fn is_mutating_source_tool(name: &str) -> bool {
 pub(crate) struct SourceWriteTracker {
     repo_key: String,
     owner: OwnerKey,
-    active_ids: HashSet<String>,
+    // Child calls can span agent_settled and outlive script cancellation.
+    // Keep their counts until the matching end event or RPC teardown.
+    active_ids: HashMap<String, bool>,
     unnamed_active: usize,
     background: bool,
 }
@@ -169,7 +172,7 @@ impl SourceWriteTracker {
         Self {
             repo_key: crate::path_identity::path_key(repository),
             owner,
-            active_ids: HashSet::new(),
+            active_ids: HashMap::new(),
             unnamed_active: 0,
             background: false,
         }
@@ -177,7 +180,7 @@ impl SourceWriteTracker {
 
     // A launch receipt ends the tool call, not the write. Count the whole
     // registry once, independently of agent_end/agent_settled and foreground IDs.
-    pub(super) fn background_bash(&mut self, active: bool) {
+    pub(super) fn background_jobs(&mut self, active: bool) {
         if self.background == active {
             return;
         }
@@ -206,7 +209,8 @@ impl SourceWriteTracker {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    if self.active_ids.insert(id.to_string()) {
+                    let nested = event["parentToolCallId"].as_str().is_some_and(|id| !id.is_empty());
+                    if self.active_ids.insert(id.to_string(), nested).is_none() {
                         gate().add(&self.repo_key, &self.owner, 1);
                     }
                 } else {
@@ -220,7 +224,7 @@ impl SourceWriteTracker {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    if self.active_ids.remove(id) {
+                    if self.active_ids.remove(id).is_some() {
                         gate().sub(&self.repo_key, &self.owner, 1);
                     }
                 } else if self.unnamed_active > 0
@@ -234,26 +238,27 @@ impl SourceWriteTracker {
                 }
             }
             "agent_end" | "agent_settled" => {
-                self.release_foreground();
+                self.release_tools(true);
             }
             _ => {}
         }
     }
 
-    fn release_foreground(&mut self) {
-        let remaining = self.active_ids.len().saturating_add(self.unnamed_active);
-        self.active_ids.clear();
+    fn release_tools(&mut self, keep_nested: bool) {
+        let active = self.active_ids.len().saturating_add(self.unnamed_active);
+        self.active_ids.retain(|_, nested| keep_nested && *nested);
         self.unnamed_active = 0;
-        if remaining > 0 {
-            gate().sub(&self.repo_key, &self.owner, remaining);
+        let released = active - self.active_ids.len();
+        if released > 0 {
+            gate().sub(&self.repo_key, &self.owner, released);
         }
     }
 }
 
 impl Drop for SourceWriteTracker {
     fn drop(&mut self) {
-        self.release_foreground();
-        self.background_bash(false);
+        self.release_tools(false);
+        self.background_jobs(false);
     }
 }
 
@@ -298,20 +303,48 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn background_bash_holds_writer_across_settlement_and_releases_on_exit_or_drop() {
+    fn background_jobs_hold_writer_across_settlement_and_releases_on_exit_or_drop() {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path();
         let idle = || wait_for_source_writers_idle(repo, Duration::from_millis(5)).unwrap();
         let mut tracker = SourceWriteTracker::new(repo, Some("direct-run"));
-        tracker.background_bash(true);
-        tracker.background_bash(true);
+        tracker.observe_event(&json!({"type":"tool_execution_start","toolName":"codemode","toolCallId":"script"}));
+        assert!(!idle());
+        tracker.background_jobs(true);
+        tracker.observe_event(&json!({"type":"tool_execution_end","toolName":"codemode","toolCallId":"script"}));
+        tracker.background_jobs(true);
         tracker.observe_event(&json!({"type":"agent_settled"}));
         assert!(!idle());
-        tracker.background_bash(false);
+        tracker.background_jobs(false);
         assert!(idle());
-        tracker.background_bash(true);
+        tracker.background_jobs(true);
         drop(tracker);
         assert!(idle());
+    }
+
+    #[test]
+    fn background_codemode_waits_for_nested_writes_even_after_script_cancellation() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        let idle = || wait_for_source_writers_idle(repo, Duration::from_millis(5)).unwrap();
+        for interrupted in [false, true] {
+            let mut tracker = SourceWriteTracker::new(repo, None);
+            // The child can start before the background receipt is published.
+            tracker.observe_event(&json!({"type":"tool_execution_start","toolName":"bash",
+                "toolCallId":"script/1","parentToolCallId":"script"}));
+            tracker.background_jobs(true);
+            tracker.observe_event(&json!({"type":"agent_end"}));
+            tracker.observe_event(&json!({"type":"agent_settled"}));
+            tracker.background_jobs(false);
+            assert!(!idle());
+            if !interrupted {
+                tracker.observe_event(&json!({"type":"tool_execution_end","toolName":"bash",
+                    "toolCallId":"script/1","parentToolCallId":"script","isError":true}));
+                assert!(idle());
+            }
+            drop(tracker);
+            assert!(idle());
+        }
     }
 
     #[test]

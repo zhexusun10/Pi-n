@@ -16,7 +16,7 @@ import { recordedNestedTools } from "./codeModeGroups";
 import { toolOutputPreview, toolReadImage, toolResultStatus, toolResultTruncated, truncateToolArgs } from "./toolOutput";
 import { codeModeSummary, findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
-import { isExecutingBackgroundBash, settleInterruptedItems } from "./transcriptSettle";
+import { settleInterruptedItems } from "./transcriptSettle";
 import { backfillAssistantText, markAssistantReply, markFirstText } from "./transcriptUpdates";
 
 function imageContent(content: unknown): ImageAttachment[] | undefined {
@@ -112,13 +112,12 @@ export function parseTranscriptChunkLines(
   // never a later live card in a retained tail.
   const settleTurn = (boundary: "turn" | "execution" = "turn") => {
     resetThinkingTags();
-    currentItems = settleInterruptedItems(currentItems, boundary);
-    if (tailItems) {
-      for (const item of currentItems) if (item.status === "interrupted" && item.toolCallId) pendingTools.delete(item.toolCallId);
-    } else {
-      for (const [id, item] of pendingTools) {
-        if (boundary === "execution" || !isExecutingBackgroundBash(item)) pendingTools.delete(id);
+    const settled = settleInterruptedItems(currentItems, boundary);
+    if (settled !== currentItems) {
+      for (const item of settled) {
+        if (item.status === "interrupted" && item.toolCallId) pendingTools.delete(item.toolCallId);
       }
+      currentItems = settled;
     }
     state.assistantStartIndex = currentItems.length;
   };
@@ -299,9 +298,22 @@ export function parseTranscriptChunkLines(
     const failed = Boolean(isError || result?.isError || (exitCode !== null && exitCode !== 0));
     const resolvedToolName = toolNameUpdate(matched.toolName, toolName);
     const status = toolResultStatus(resolvedToolName, result?.details, resultText, failed);
-    // Prepending older pages can encounter a launch receipt after the final
-    // result is already in the retained tail. Never rewind that card.
-    if (inTail && status === "background" && matched.result !== undefined) return;
+    // An earlier launch can meet a newer final result in the retained tail,
+    // or already moved into this page by its start. Restore the script's
+    // position without rewinding its status, summary or hydration range.
+    if (status === "background" && matched.result !== undefined) {
+      if (resolvedToolName === "codemode") {
+        const restored = { ...matched, backgroundScript: true,
+          codeModeChildren: matched.codeModeChildren ?? resultMeta?.codeModeChildren };
+        if (inTail && tailItems) {
+          tailItems.splice(tailItems.indexOf(matched), 1);
+          currentItems.push(restored);
+        } else if (resultMeta?.codeModeChildren) {
+          currentItems[currentItems.indexOf(matched)] = restored;
+        }
+      }
+      return;
+    }
     const codeModeCalls = codeModeSummary(resolvedToolName, result?.details);
     const resultOmitted = Boolean(resultMeta?.resultOmitted && !resultText);
     const previousRange = matched.status === "background" ? undefined : matched.rawResultRange;
@@ -311,6 +323,7 @@ export function parseTranscriptChunkLines(
       ...matched,
       toolName: resolvedToolName,
       ...(resultMeta?.parentToolCallId ? { parentToolCallId: resultMeta.parentToolCallId } : {}),
+      ...(resolvedToolName === "codemode" && result?.details?.backgroundStatus ? { backgroundScript: true } : {}),
       ...(codeModeCalls ? { codeModeCalls } : {}),
       ...(resultMeta?.codeModeChildren ? { codeModeChildren: resultMeta.codeModeChildren } : {}),
       result: resultText,
@@ -376,7 +389,7 @@ export function parseTranscriptChunkLines(
       const rawResultRange = parseRawRange(message.piNRawRange) ?? envelopeRawRange;
       settleToolCall(message.toolCallId, message.toolName || "tool", result, !!message.isError, message.durationMs, {
         parentToolCallId: message.parentToolCallId,
-        codeModeChildren: recordedNestedTools(message.toolCallId, message.nestedCalls),
+        codeModeChildren: recordedNestedTools(message),
         rawResultRange,
         resultOmitted: Boolean(message.piNBodyOmitted),
         truncated: Boolean(message.piNTruncated),
@@ -621,7 +634,8 @@ export function parseTranscriptChunkLines(
           // diagnostic. Its matching call may arrive on an earlier page.
           const orphanResult = typeof id === "string" && id &&
             (toolReadImage(message.toolName, message.content) ||
-              (message.toolName === "codemode" && (message.details?.piNCalls?.issues?.length || message.details?.calls?.length)))
+              (message.toolName === "codemode" && (message.details?.backgroundStatus ||
+                message.details?.piNCalls?.issues?.length || message.details?.calls?.length)))
             && findToolCallIndex(currentItems, id) < 0 && (!tailItems || findToolCallIndex(tailItems, id) < 0);
           if (pendingTools.has(id) || orphanResult) {
             pushSessionMessage(message, undefined, undefined, rawRange);
@@ -630,7 +644,7 @@ export function parseTranscriptChunkLines(
             const index = findToolCallIndex(currentItems, id);
             if (index < 0) pushSessionMessage(message, undefined, undefined, rawRange);
             else {
-              const codeModeChildren = recordedNestedTools(id, message.nestedCalls);
+              const codeModeChildren = recordedNestedTools(message);
               if (codeModeChildren) currentItems[index] = { ...currentItems[index], codeModeChildren };
             }
           }

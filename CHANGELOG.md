@@ -9,42 +9,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- In Direct and Planner, Code Mode can run a whole script in the background with `// @options: {"background":true}`. Use `/bg` to list jobs or `/bg stop <id>` to stop one. Scripts keep their optional `timeout_ms` and work with `pi-simple-timeout` disabled.
 - Workbench gives each image returned by `read` its own **View image** row in compact mode. Expand the row or the detailed tool card to see the image, then click it to zoom in. New runs keep a snapshot of the returned image. For older logs that only recorded the path, Workbench labels the preview as the current file.
 
 ### Changed
 
 - Upgraded `pi-better-web-search` to 1.0.8. Code Mode scripts can read search results and fetched pages directly from `await tools.web_search(...)`, check `searchStatus` for partial failures and detect truncated output. Direct calls keep their text format.
-- **Settings → Harness** offers Off, Auto (default), Always on and Code Mode only. Active Code Mode sessions use Pi’s native Bash and skip `pi-simple-timeout`, including its default timeout and background jobs. Your plugin preference stays saved.
+- **Settings → Harness** offers Off, Auto (default), Always on and Code Mode only. Code Mode preserves native Bash output and honors the session’s `/timeout` setting for each Bash call when `pi-simple-timeout` is enabled. Background Bash jobs and automatic backgrounding on steer are disabled in Code Mode.
 - **Settings → Harness** previews each MCP server’s configured exposure for Direct, flags per-tool overrides and shows which file controls automatic activation in Auto mode.
 - Workbench groups Code Mode calls under their script. Expand a script to inspect its JavaScript, browse nested calls in batches of ten, filter for failed or cancelled calls and open individual results. The collapsed summary keeps the call count and flags handled failures.
 - Deleting a conversation now removes its new background Bash logs and full output from truncated foreground commands. Shared sessions keep their logs until the last conversation is deleted. Older logs in the system temporary directory are left untouched.
 - File changes reuse Bash command analysis across repeated events. Simple read-only commands in Direct skip the second file check.
-- In Direct and Planner sessions with background jobs enabled, a user steer moves running foreground Bash commands to the background so the agent can handle the instruction immediately.
+- Outside Code Mode, steering a Direct or Planner session with background Bash enabled moves running commands to the background so the agent can handle the instruction immediately.
 - The sidebar’s Settings button now matches the height of workspace and conversation cards, with slightly more space around it.
 - **Software Update** in Settings now groups version details and install controls with Markdown release notes.
 - Refreshing updates, storage usage and MCP servers keeps the previous results visible. Settings, Git menus and file previews keep button labels in place during short operations.
 
 ### Fixed
 
-- ACP checks `/timeout` against the running session before dispatch. Unavailable commands stay out of model prompts. Idle Planner commands respect the same project settings as the active Planner.
-- Code Mode only lists connected MCP tools in the first script prompt and hides their direct declarations. Servers registered by extensions follow the same discovery settings as file-based servers.
+- ACP Direct checks that `/timeout` is available before running it. ACP rejects unsupported `/bg` and `/timeout` requests locally without sending them to a model.
+- Idle Planner commands use the same project trust settings as the active Planner.
+- **Code Mode only** includes connected MCP tools in the first script prompt and hides their direct declarations.
 - Code Mode shows caught connection errors and truncated output. Loading earlier pages keeps nested calls with the script that started them.
-- Bash commands moved to the background stay visible until completion. Reload cancels them once, large escaped notifications retain a full log, and Direct forks show results delivered before the selected reply.
-- Resuming a legacy Code Mode session preserves its Bash timeout. Folders without Git retain verified large-file changes even when a full diff is unavailable.
-- Hook retries preserve the completed Direct turn when a follow-up starts during recovery.
-- Harness clears stale MCP settings when the mode changes. Reopening a file link centers the cited line after the file grows.
+- Bash commands moved to the background stay visible until completion. Reload cancels each job once. When escaping the output would truncate a notification, Piⁿ keeps the full log.
+- Direct forks preserve background Bash and Code Mode results available at the selected reply. After a restart, the agent can distinguish stopped jobs from jobs whose outcome is unknown.
+- Resuming a legacy Code Mode session preserves its Bash timeout.
+- Harness clears stale MCP settings when the mode changes.
 - Planner and Graph workspaces preserve structured results from Bash, image tools, MCP and extensions when mapping paths for Code Mode scripts.
-- In Auto mode, switching Code Mode during a session refreshes the Bash instructions and preserves the session’s background job setting when the timeout plugin resumes.
+- In Auto mode, switching Code Mode during a session refreshes the Bash instructions and preserves the session’s Bash background preference when you leave Code Mode.
 - `/timeout` changes the current session and the default for new sessions. Other sessions keep their timers across reloads and resumes. Changing the timer preserves the Bash tool definition used for prompt caching.
 - When the original session is unavailable, `/bg` shows only the default for new sessions.
-- Background Bash cards now distinguish a launch from the final result and show failures, stops and actual output truncation. Direct records file changes when the job exits, including delayed writes in folders without Git.
+- Background Bash cards now distinguish a launch from the final result and show failures, stops and actual output truncation. Direct records file changes when the job exits. Folders without Git retain verified large-file changes even when a full diff is unavailable.
 - Bash maps absolute wildcard paths with escaped spaces to the selected Compile workspace.
 - The 15-minute window for recovering a cached planning result after a disconnect now starts when planning finishes. Retrying an expired request cannot return the old result even if the client clock runs ahead.
-- Hooks retry missed turn notifications when conversation history is temporarily unreadable during startup. Recovered notifications exclude log entries from later turns.
+- Hooks retry missed turn notifications when conversation history is temporarily unreadable during startup. A follow-up that starts during recovery no longer suppresses the previous turn’s notification or adds its own log entries to it.
 - You can still open Settings if the Markdown renderer fails to load. Release notes fall back to plain text.
-- Clicking the same file link again refreshes its open preview.
+- Clicking the same file link again refreshes the preview and centers the cited line even after the file grows.
 - Refreshing ACP status shows the latest read error even after a failed settings change.
-- In Auto mode, setting `autoEnableCodemode` to `false` in `mcp.json` now selects tool search for servers without an explicit exposure. Explicit server and tool rules are preserved.
+- In Auto mode, setting `autoEnableCodemode` to `false` in `mcp.json` now selects tool search for servers without an explicit exposure, including servers registered by extensions. Explicit server and tool rules are preserved.
 - A successful model retry no longer hides a failed background Bash result delivery.
 - Project file suggestions respect Git ignore rules even when Git returns an empty list.
 - Restored the full-width terminal dock, monospace text and hidden input in desktop builds after the dark mode update.
