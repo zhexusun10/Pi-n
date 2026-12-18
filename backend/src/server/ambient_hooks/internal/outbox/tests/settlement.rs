@@ -1,5 +1,82 @@
 use super::*;
 
+#[test]
+fn ambient_outbox_watcher_retries_unreadable_startup_history_without_new_input() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(Runtime::open_lazy(&root).unwrap()),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: root.join("unused"),
+    });
+    let (store, db, _inbox) = setup(&root);
+    let mut state = Snapshot {
+        run_id: "run".into(),
+        ..Default::default()
+    };
+    dispatch("run", vec!["a".into()], || {
+        store.append(&mut state, created(vec![])).unwrap()
+    });
+    let source = Connection::open(root.join("events.sqlite")).unwrap();
+    // An invalid u64 timestamp makes replay fail while the outbox stays readable.
+    source
+        .execute("UPDATE events SET timestamp=-1", [])
+        .unwrap();
+    assert!(store.load("run").is_err());
+    let stop = Arc::new(AtomicBool::new(false));
+    watch(&service, &root, 1234, stop.clone()).unwrap();
+    assert_eq!(store.unsealed(TURN).unwrap(), [("run".into(), 1)]);
+    source.execute("UPDATE events SET timestamp=1", []).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while pending(&db).is_empty() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    stop.store(true, Ordering::Release);
+    changes::pending(&root);
+    assert_eq!(pending(&db), [("turn:run:1".into(), "b".into())]);
+}
+
+#[test]
+fn ambient_outbox_startup_retry_skips_deleted_and_superseded_turns() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (store, db, _inbox) = setup(root);
+    let start = |run: &str| {
+        let mut state = Snapshot {
+            run_id: run.into(),
+            ..Default::default()
+        };
+        store.append(&mut state, created(vec![])).unwrap();
+        state
+    };
+    let mut state = start("run");
+    start("deleted");
+    let source = Connection::open(root.join("events.sqlite")).unwrap();
+    source
+        .execute("UPDATE events SET timestamp=-1", [])
+        .unwrap();
+    start("healthy");
+    let mut recovery = recover(&store, root).unwrap();
+    assert_eq!(recovery.pending.len(), 2);
+    forward(&store, &db, 32).unwrap();
+    assert_eq!(pending(&db).len(), 2);
+
+    source.execute("UPDATE events SET timestamp=1", []).unwrap();
+    store.delete_run("deleted").unwrap();
+    store.append(&mut state, EventKind::Settled).unwrap();
+    recovery.retry_at = Instant::now();
+    recovery.retry_due(&store, root);
+    assert!(recovery.pending.is_empty());
+    assert_eq!(store.unsealed(TURN).unwrap(), [("run".into(), 4)]);
+    assert!(store.deliveries(TURN, 32).unwrap().is_empty());
+    seal(&store, root, &state, false).unwrap();
+    forward(&store, &db, 32).unwrap();
+    assert_eq!(pending(&db).len(), 4);
+}
+
 fn fail_seal(db: &Connection) {
     db.execute_batch(
         "CREATE TRIGGER reject_seal BEFORE UPDATE OF seal ON event_outbox
@@ -108,6 +185,11 @@ fn ambient_outbox_failed_seal_freezes_the_original_log_boundary() {
     assert!(seal(&store, &root, &state, false).is_err());
     fs::write(&file, "first\nnext\n").unwrap();
     source.execute_batch("DROP TRIGGER reject_seal").unwrap();
+    // Recovery may have read this provisional row just before the live seal froze.
+    store.resolve_outbox(&state.run_id, TURN, 1, None).unwrap();
+    assert!(!store
+        .resolve_outbox(&state.run_id, TURN, 1, Some("{}"))
+        .unwrap());
     let reopened = Store::open_outbox(&root.join("events.sqlite")).unwrap();
     recover(&reopened, &root).unwrap();
     forward(&reopened, &db, 32).unwrap();

@@ -6,6 +6,7 @@ use crate::store::{
     outbox::{Message, Producer},
     Store,
 };
+use std::time::{Duration, Instant};
 
 const CAUSE: &str = "ambient.input";
 const TURN: &str = "ambient.turn";
@@ -130,9 +131,20 @@ pub(super) fn seal(
     let Some((seq, payload)) = store.provisional(&state.run_id, TURN)? else {
         return Ok(());
     };
+    seal_candidate(store, root, state, planner_stop, seq, &payload)
+}
+
+fn seal_candidate(
+    store: &Store,
+    root: &Path,
+    state: &Snapshot,
+    planner_stop: bool,
+    seq: i64,
+    payload: &[u8],
+) -> Result<(), String> {
     // Keep a damaged terminal candidate for per-item quarantine. Never
     // authorize log access based on an unreadable subscription payload.
-    let candidate = serde_json::from_slice::<Candidate>(&payload);
+    let candidate = serde_json::from_slice::<Candidate>(payload);
     let outcome = terminal(
         state,
         planner_stop || candidate.as_ref().is_ok_and(|c| c.planner_stop),
@@ -158,17 +170,53 @@ pub(super) fn seal(
     resolved.map(|_| ())
 }
 
-pub(in crate::server) fn recover(store: &Store, root: &Path) -> Result<(), String> {
-    for (run, _) in store.unsealed(TURN)? {
-        // An unreadable history must not prevent unrelated Runs from starting.
-        if let Err(error) = store
-            .load(&run)
-            .and_then(|state| seal(store, root, &state, false))
-        {
-            eprintln!("Cannot recover Hook turn for {run}: {error}");
+// Only turns present before the server accepted input belong to crash recovery.
+// Later candidates are owned by the live planner/driver settlement barrier.
+pub(in crate::server) struct Recovery {
+    pending: Vec<(String, i64)>,
+    retry_at: Instant,
+    delay: Duration,
+}
+
+pub(in crate::server) fn recover(store: &Store, root: &Path) -> Result<Recovery, String> {
+    let mut recovery = Recovery {
+        pending: store.unsealed(TURN)?,
+        retry_at: Instant::now(),
+        delay: Duration::from_secs(1),
+    };
+    recovery.retry_due(store, root);
+    Ok(recovery)
+}
+
+impl Recovery {
+    pub(in crate::server) fn retry_due(&mut self, store: &Store, root: &Path) {
+        if self.pending.is_empty() || Instant::now() < self.retry_at {
+            return;
         }
+        self.pending.retain(|(run, seq)| {
+            if let Err(error) = recover_turn(store, root, run, *seq) {
+                eprintln!("Cannot recover Hook turn for {run}:{seq}: {error}");
+                return true;
+            }
+            false
+        });
+        self.retry_at = Instant::now() + self.delay;
+        self.delay = (self.delay * 2).min(Duration::from_secs(60));
     }
-    Ok(())
+}
+
+fn recover_turn(store: &Store, root: &Path, run: &str, expected: i64) -> Result<(), String> {
+    let Some((seq, payload)) = store.provisional(run, TURN)? else {
+        return Ok(());
+    };
+    if seq != expected {
+        return Ok(());
+    }
+    let Some(state) = store.load_optional(run)? else {
+        return Ok(());
+    };
+    // Resolve by the same sequence even if the Run advances during replay.
+    seal_candidate(store, root, &state, false, seq, &payload)
 }
 
 pub(super) fn forward(

@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The 15-minute window for recovering a cached planning result after a disconnect now starts when planning finishes.
+- Hooks retry missed turn notifications when conversation history is temporarily unreadable during startup.
+- Project file suggestions respect Git ignore rules even when Git returns an empty list.
 - Restored the full-width terminal dock, monospace text and hidden input in desktop builds after the dark mode update.
 
 ## [2.8.1] - 2026-12-17

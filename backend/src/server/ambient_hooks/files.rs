@@ -802,7 +802,7 @@ pub(in crate::server) fn watch(
     let outbox = crate::store::Store::open_outbox(&root.join("events.sqlite"))?;
     // Before accepting input, resolve only provisional turns left by a crash.
     // Live scheduling still owns the normal settlement barrier.
-    internal::recover(&outbox, root)?;
+    let mut recovery = internal::recover(&outbox, root)?;
     let mut db = if root.join("ambient-hooks.sqlite").is_file() {
         let db = initialize_database(root)?;
         db.execute(
@@ -832,6 +832,9 @@ pub(in crate::server) fn watch(
                 if stop.load(Ordering::Acquire) || service.strong_count() == 0 {
                     break;
                 }
+                // The regular poll also wakes idle watchers. A recovered seal
+                // signals the normal drain even when no new input arrives.
+                recovery.retry_due(&outbox, &root);
                 if !work.drain && work.ids.is_empty() {
                     continue;
                 }

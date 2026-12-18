@@ -54,9 +54,25 @@ struct Receipt {
 enum ReceiptState {
     NotDispatched,
     Pending,
-    Finished(Option<(u16, Value)>),
+    Finished {
+        completed_at: u64,
+        response: Option<(u16, Value)>,
+    },
     Unknown,
 }
+
+impl Receipt {
+    fn expires_at(&self) -> Option<u64> {
+        // A long-running operation gets its lookup window after completion.
+        let since = match self.state {
+            ReceiptState::Pending => return None,
+            ReceiptState::Finished { completed_at, .. } => completed_at,
+            ReceiptState::NotDispatched | ReceiptState::Unknown => self.created,
+        };
+        Some(since.saturating_add(RETENTION_MS))
+    }
+}
+
 #[derive(Default)]
 struct Receipts {
     entries: HashMap<String, Receipt>,
@@ -105,7 +121,7 @@ impl ReceiptGuard {
 
     pub(super) fn finish_with_size(mut self, status: u16, body: &Value, bytes: usize) {
         if let Ok(mut receipts) = RECEIPTS.get_or_init(Default::default).lock() {
-            receipts.finish(&self.token, status, body, bytes);
+            receipts.finish(&self.token, status, body, bytes, now_ms());
         }
         self.finished = true;
     }
@@ -176,22 +192,7 @@ impl Receipts {
         // Sweep expired receipts periodically or under capacity pressure rather
         // than scanning all entries (up to 4096) on every mutating request.
         if self.entries.len() >= MAX_RECEIPTS || now.saturating_sub(self.last_sweep_ms) >= 60_000 {
-            let mut retained_bytes = 0;
-            let mut retired = self.retired_through;
-            self.entries.retain(|_, receipt| {
-                let retain = matches!(receipt.state, ReceiptState::Pending)
-                    || now.saturating_sub(receipt.created) < RETENTION_MS;
-                if retain {
-                    retained_bytes += receipt.cached_bytes;
-                } else {
-                    // A clock rollback or a request delayed after token_time()
-                    // must not turn a forgotten completion into a new write.
-                    retired = Some(retired.unwrap_or(0).max(receipt.created));
-                }
-                retain
-            });
-            self.retired_through = retired;
-            self.result_bytes = retained_bytes;
+            self.retire_expiring_by(now, now);
             self.last_sweep_ms = now;
         }
         if let Some(receipt) = self.entries.get_mut(token) {
@@ -207,7 +208,10 @@ impl Receipts {
                         receipt.state = ReceiptState::Pending;
                         return Ok(());
                     }
-                    ReceiptState::Finished(Some((status, body))) => (*status, body.clone()),
+                    ReceiptState::Finished {
+                        response: Some((status, body)),
+                        ..
+                    } => (*status, body.clone()),
                     ReceiptState::Pending => error(
                         ErrorCode::OperationInProgress,
                         "Operation is still running; query operation_status",
@@ -259,35 +263,34 @@ impl Receipts {
     }
 
     fn retire_completed(&mut self, now: u64) {
-        let mut times: Vec<_> = self
+        let mut expirations: Vec<_> = self
             .entries
             .values()
-            .filter(|receipt| receipt.created <= now && !matches!(receipt.state, ReceiptState::Pending))
-            .map(|receipt| receipt.created)
+            .filter(|receipt| receipt.created <= now)
+            .filter_map(Receipt::expires_at)
             .collect();
-        if times.is_empty() {
+        if expirations.is_empty() {
             return;
         }
-        times.sort_unstable();
-        let cutoff = times[(MAX_RECEIPTS / 4).min(times.len()) - 1];
-        // Once a receipt is forgotten, missing tokens through this issuance
-        // time must remain unknown, never look like brand new operations.
-        // Keep future-dated receipts until the clock catches up. Clamping their
-        // timestamps here would let the original token bypass the watermark.
-        // Keep pending receipts even below the watermark, and resolve retained
-        // entries before consulting it so a late completion remains replayable.
-        self.retired_through = Some(self.retired_through.unwrap_or(0).max(cutoff));
-        self.entries.retain(|_, receipt| {
-            matches!(receipt.state, ReceiptState::Pending) || receipt.created > cutoff
-        });
-        self.result_bytes = self
-            .entries
-            .values()
-            .map(|receipt| receipt.cached_bytes)
-            .sum();
+        expirations.sort_unstable();
+        let cutoff = expirations[(MAX_RECEIPTS / 4).min(expirations.len()) - 1];
+        self.retire_expiring_by(cutoff, now);
     }
 
-    fn finish(&mut self, token: &str, status: u16, body: &Value, bytes: usize) {
+    fn retire_expiring_by(&mut self, cutoff: u64, now: u64) {
+        // Rank results by expiration, but fence forgotten tokens by issuance.
+        // Future tokens must wait for the clock to catch up before retirement.
+        self.entries.retain(|_, receipt| {
+            if receipt.created > now || receipt.expires_at().is_none_or(|at| at > cutoff) {
+                return true;
+            }
+            self.retired_through = Some(self.retired_through.unwrap_or(0).max(receipt.created));
+            self.result_bytes -= receipt.cached_bytes;
+            false
+        });
+    }
+
+    fn finish(&mut self, token: &str, status: u16, body: &Value, bytes: usize, now: u64) {
         let Some(receipt) = self.entries.get_mut(token) else {
             return;
         };
@@ -299,7 +302,10 @@ impl Receipts {
             None
         };
         receipt.cached_bytes = if cached.is_some() { bytes } else { 0 };
-        receipt.state = ReceiptState::Finished(cached);
+        receipt.state = ReceiptState::Finished {
+            completed_at: now,
+            response: cached,
+        };
     }
 }
 
@@ -309,19 +315,19 @@ pub(super) fn operation_status(token: &str) -> Value {
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let now = now_ms();
+    operation_status_at(&receipts, token, now_ms())
+}
+
+fn operation_status_at(receipts: &Receipts, token: &str, now: u64) -> Value {
     let (state, response) = match receipts
         .entries
         .get(token)
-        .filter(|receipt| {
-            matches!(receipt.state, ReceiptState::Pending)
-                || now.saturating_sub(receipt.created) < RETENTION_MS
-        })
+        .filter(|receipt| receipt.expires_at().is_none_or(|at| at > now))
         .map(|receipt| &receipt.state)
     {
         Some(ReceiptState::NotDispatched) => (OperationState::NotDispatched, None),
         Some(ReceiptState::Pending) => (OperationState::Pending, None),
-        Some(ReceiptState::Finished(response)) => (
+        Some(ReceiptState::Finished { response, .. }) => (
             OperationState::Completed,
             response.as_ref().map(|(status, body)| OperationResponse {
                 status: *status,
@@ -396,14 +402,23 @@ mod tests {
         let mut receipts = Receipts::default();
         let body = json!({"result": "completed"});
         let bytes = body.to_string().len();
+        receipts.reserve("long", &[1], 0, 0, "long").unwrap();
         receipts.reserve("pending", &[1], 1, 1, "pending").unwrap();
         for i in 0..MAX_RECEIPTS + 16 {
             let token = format!("finished-{i}");
             let time = 2 + i as u64;
+            if i == MAX_RECEIPTS - 2 {
+                // The oldest token finishes just before capacity eviction.
+                receipts.finish("long", 200, &body, bytes, time);
+            }
             receipts.reserve(&token, &[2], time, time, "new").unwrap();
-            receipts.finish(&token, 200, &body, bytes);
+            receipts.finish(&token, 200, &body, bytes, time);
         }
         let now = MAX_RECEIPTS as u64 + 100;
+        assert_eq!(
+            operation_status_at(&receipts, "long", now)["state"],
+            "completed"
+        );
         let rejected = receipts
             .reserve("finished-0", &[2], 2, now, "retired")
             .unwrap_err();
@@ -419,7 +434,7 @@ mod tests {
             .reserve("pending", &[1], 1, now, "pending-again")
             .unwrap_err();
         assert_eq!(pending.1["errorInfo"]["code"], "OPERATION_IN_PROGRESS");
-        receipts.finish("pending", 200, &body, bytes);
+        receipts.finish("pending", 200, &body, bytes, now);
         assert_eq!(
             receipts
                 .reserve("pending", &[1], 1, now, "late-completion")
@@ -447,11 +462,45 @@ mod tests {
     }
 
     #[test]
+    fn receipt_lookup_retains_a_long_running_plan_from_completion() {
+        let mut receipts = Receipts::default();
+        let created = 100_000;
+        let completed = created + RETENTION_MS + 1;
+        let expires = completed + RETENTION_MS;
+        let body = json!({"result":{"snapshot":{"runId":"run"}}});
+        receipts
+            .reserve("plan", &[1], created, created, "start")
+            .unwrap();
+        assert_eq!(
+            operation_status_at(&receipts, "plan", completed)["state"],
+            "pending"
+        );
+        receipts.finish("plan", 200, &body, body.to_string().len(), completed);
+
+        // Another write sweeps expired receipts while the client reconnects.
+        receipts
+            .reserve("other", &[2], completed, completed, "sweep")
+            .unwrap();
+        let status = operation_status_at(&receipts, "plan", expires - 1);
+        assert_eq!(status["state"], "completed");
+        assert_eq!(status["response"], json!({"status":200, "body":body}));
+        assert_eq!(
+            operation_status_at(&receipts, "plan", expires)["state"],
+            "unknown"
+        );
+        receipts
+            .reserve("new", &[3], expires, expires, "expire")
+            .unwrap();
+        assert_eq!(receipts.result_bytes, 0);
+        assert_eq!(receipts.retired_through, Some(created));
+    }
+
+    #[test]
     fn receipt_expiry_cannot_reopen_an_operation_after_clock_rollback() {
         let mut receipts = Receipts::default();
         let created = 100_000;
         receipts.reserve("old", &[1], created, created, "first").unwrap();
-        receipts.finish("old", 200, &json!(true), 4);
+        receipts.finish("old", 200, &json!(true), 4, created);
         let later = created + RETENTION_MS;
         receipts.reserve("sweep", &[2], later, later, "sweep").unwrap();
         assert_eq!(receipts.result_bytes, 0);
@@ -471,7 +520,7 @@ mod tests {
         for i in 0..MAX_RECEIPTS {
             let token = i.to_string();
             receipts.reserve(&token, &[1], created, now, "new").unwrap();
-            receipts.finish(&token, 200, &body, bytes);
+            receipts.finish(&token, 200, &body, bytes, now);
         }
         let overflow = receipts.reserve("later", &[2], created + 1, now, "new").unwrap_err();
         assert_eq!(overflow.0, 429);

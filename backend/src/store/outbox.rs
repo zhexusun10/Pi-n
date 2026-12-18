@@ -116,8 +116,8 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
-    /// Resolve only the candidate we inspected. Non-terminal observations are
-    /// discarded without consuming input context or touching sealed turns.
+    /// A live owner can freeze a seal while startup recovery replays history.
+    /// Only resolve the original sequence if it is still provisional.
     pub(crate) fn resolve_outbox(
         &self,
         run: &str,
@@ -128,13 +128,17 @@ impl Store {
         let _guard = store_write_guard()?;
         let Some(seal) = seal else {
             self.connection.execute(
-                "DELETE FROM event_outbox WHERE run_id=?1 AND topic=?2 AND sequence=?3 AND seal IS NULL",
+                "DELETE FROM event_outbox WHERE run_id=?1 AND topic=?2 AND sequence=?3 AND seal IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM outbox_pending_seals
+                    WHERE run_id=?1 AND topic=?2 AND sequence=?3)",
                 params![run, topic, seq],
             ).map_err(|e| e.to_string())?;
             return Ok(false);
         };
         match self.connection.execute(
-            "UPDATE event_outbox SET seal=?4 WHERE run_id=?1 AND topic=?2 AND sequence=?3 AND seal IS NULL",
+            "UPDATE event_outbox SET seal=?4 WHERE run_id=?1 AND topic=?2 AND sequence=?3 AND seal IS NULL
+             AND NOT EXISTS (SELECT 1 FROM outbox_pending_seals
+                WHERE run_id=?1 AND topic=?2 AND sequence=?3)",
             params![run, topic, seq, seal],
         ) {
             Ok(n) => Ok(n != 0),

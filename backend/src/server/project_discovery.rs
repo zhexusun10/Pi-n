@@ -215,38 +215,42 @@ pub(super) fn is_excluded_project_path(rel_path: &str) -> bool {
     false
 }
 
-pub(super) fn collect_files_from_dir(dir: &Path) -> Vec<String> {
-    let mut files = Vec::new();
-    let is_git = dir.join(".git").exists() || crate::workspace::is_standard_git(dir);
-    if is_git {
-        if let Ok(git) = crate::native::trusted_git() {
-            let mut command = git_probe_command(&git);
-            #[cfg(target_os = "macos")]
-            command.args(["-c", "core.precomposeunicode=false"]);
-            if let Ok(output) = command
-                .arg("ls-files")
-                .arg("-z")
-                .arg("--cached")
-                .arg("--others")
-                .arg("--exclude-standard")
-                .current_dir(dir)
-                .output()
-            {
-                if output.status.success() {
-                    for entry in output.stdout.split(|byte| *byte == 0) {
-                        let Ok(path) = std::str::from_utf8(entry) else {
-                            continue;
-                        };
-                        if !path.is_empty() && !is_excluded_project_path(path) {
-                            files.push(path.to_string());
-                        }
-                    }
-                }
-            }
-        }
+fn git_project_files(dir: &Path) -> Option<Vec<String>> {
+    if !dir.join(".git").exists() && !crate::workspace::is_standard_git(dir) {
+        return None;
     }
+    let git = crate::native::trusted_git().ok()?;
+    let mut command = git_probe_command(&git);
+    #[cfg(target_os = "macos")]
+    command.args(["-c", "core.precomposeunicode=false"]);
+    let output = command
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let files = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| std::str::from_utf8(entry).ok())
+        .filter(|path| !path.is_empty() && !is_excluded_project_path(path))
+        .map(str::to_owned)
+        .collect();
+    Some(files)
+}
 
-    if files.is_empty() {
+pub(super) fn collect_files_from_dir(dir: &Path) -> Vec<String> {
+    // An empty Git result can mean every file is ignored.
+    git_project_files(dir).unwrap_or_else(|| {
+        let mut files = Vec::new();
         const MAX_WALK_DEPTH: usize = 32;
         const MAX_WALK_DIRS: usize = 10_000;
         fn walk(
@@ -304,8 +308,8 @@ pub(super) fn collect_files_from_dir(dir: &Path) -> Vec<String> {
             ancestors.remove(&identity);
         }
         walk(dir, dir, &mut files, 3000, 0, &mut 0, &mut HashSet::new());
-    }
-    files
+        files
+    })
 }
 
 pub(super) fn list_files(
@@ -627,6 +631,29 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn file_discovery_respects_empty_git_results_and_falls_back_on_git_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        git2::Repository::init(root).unwrap();
+        fs::write(root.join(".git/info/exclude"), "local-report.txt\n").unwrap();
+        fs::write(root.join("local-report.txt"), "local").unwrap();
+        assert!(collect_files_from_dir(root).is_empty());
+
+        // A successful listing can also become empty after project filtering.
+        fs::create_dir(root.join("build")).unwrap();
+        fs::write(root.join("build/artifact"), "generated").unwrap();
+        assert!(collect_files_from_dir(root).is_empty());
+        fs::write(root.join("main.txt"), "project").unwrap();
+        assert_eq!(collect_files_from_dir(root), ["main.txt"]);
+
+        fs::write(root.join(".git/index"), "invalid index").unwrap();
+        assert!(git_project_files(root).is_none());
+        let mut files = collect_files_from_dir(root);
+        files.sort();
+        assert_eq!(files, ["local-report.txt", "main.txt"]);
     }
 
     #[test]
