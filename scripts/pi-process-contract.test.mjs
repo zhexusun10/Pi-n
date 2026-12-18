@@ -399,7 +399,7 @@ test('pi-trim transforms actual provider requests for every role without removin
   }
 });
 
-test('background Bash keeps /bg in the original RPC session and wakes idle Pi exactly once', { timeout: 45000 }, async () => {
+test('a user steer backgrounds running Bash in the original RPC session and wakes idle Pi exactly once', { timeout: 45000 }, async () => {
   const directory = mkdtempSync(join(tmpdir(), 'pi-n-background-bash-'));
   const agent = join(directory, 'agent');
   mkdirSync(agent);
@@ -410,9 +410,9 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
     requests.push(JSON.parse(Buffer.concat(chunks).toString()).messages);
     const first = requests.length === 1;
     const delta = first ? { role: 'assistant', tool_calls: [
-      'printf inline-done', 'until test -f finish; do sleep 0.05; done; printf job-done', 'exec sleep 30',
+      'printf inline-done', 'exec sleep 30', 'printf ready; until test -f finish; do sleep 0.05; done; printf job-done',
     ].map((command, index) => ({ index, id: `job-${index}`, type: 'function',
-      function: { name: 'bash', arguments: JSON.stringify({ command, background: true, timeout: 15 }) } })) }
+      function: { name: 'bash', arguments: JSON.stringify({ command, background: index !== 2, timeout: 15 }) } })) }
       : { role: 'assistant', content: requests.length === 2 ? 'waiting' : 'resumed' };
     const chunk = (delta, finish_reason) => JSON.stringify({ id: 'background', object: 'chat.completion.chunk', created: 1,
       model: 'local', choices: [{ index: 0, delta, finish_reason }] });
@@ -434,21 +434,29 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
           PI_N_GLOBAL_PI_AGENT_DIR: directory, PI_N_ISOLATED_PI_MODELS: '1', PI_N_MODE: role,
           PI_N_EXECUTION_KIND: 'source', PI_OFFLINE: '1', ...(role === 'node' ? { PI_N_AGENT_KIND: 'serial' } : {}) },
       });
-      let stderr = '', settled = 0;
+      let stderr = '', settled = 0, steered = false;
       const events = [];
-      const prompt = (id, message) => child.stdin.write(`${JSON.stringify({ type: 'prompt', id, message, ...(id === 'start' ? {} : { streamingBehavior: 'steer' }) })}\n`);
+      const input = (id, message) => JSON.stringify({ type: 'prompt', id, message, ...(id === 'start' ? {} : { streamingBehavior: 'steer' }) }) + '\n';
+      const prompt = (id, message) => child.stdin.write(input(id, message));
       child.stderr.on('data', value => { stderr += value; });
       child.stdin.on('error', () => {});
       createInterface({ input: child.stdout }).on('line', line => {
         const event = JSON.parse(line);
         events.push(event);
+        if (!steered && event.type === 'tool_execution_update' && event.partialResult.content.some(block => block.text === 'ready')) {
+          steered = true;
+          prompt('inspect', '/bg');
+        }
+        if (event.type === 'response' && event.id === 'inspect') {
+          child.stdin.write(input('steer', 'Handle the new instruction') + input('steer-2', 'Also check the result'));
+        }
         if (event.type === 'agent_settled') {
           if (++settled === 1) prompt('list', '/bg');
           else settleRpc(child, role);
         }
         if (event.type === 'extension_ui_request' && event.method === 'notify') {
           const stop = /^([a-f0-9]+): "exec sleep 30"/m.exec(event.message);
-          if (stop) prompt('stop', `/bg stop ${stop[1]}`);
+          if (settled && stop) prompt('stop', `/bg stop ${stop[1]}`);
         }
         if (event.type === 'response' && event.id === 'stop') writeFileSync(join(directory, 'finish'), '');
         if (event.type === 'extension_error' || event.success === false) stderr += line;
@@ -462,13 +470,26 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
         'the wake reservation must precede the new turn');
       assert.ok(events.indexOf(jobs.at(-1)) > events.findLastIndex(event => event.type === 'agent_settled'),
         'only the actual delivery promise releases the wake');
+      const inspection = events.findIndex(event => event.type === 'response' && event.id === 'inspect');
+      const promotion = events.findIndex(event => event.type === 'tool_execution_end' &&
+        event.result?.content.some(block => block.text?.includes('because a new user instruction arrived.')));
+      assert.ok(inspection >= 0 && promotion > inspection, '/bg handled during execution keeps Bash in the foreground');
       assert.equal(settled, 2);
       assert.equal(requests.length, 3);
       assert.ok(requests[1].some(message => message.role === 'tool' && JSON.stringify(message.content).includes('inline-done')),
         'short commands return inline without acquiring a background lease');
-      assert.match(JSON.stringify(requests[2]), /<background-result/);
+      assert.ok(requests[1].some(message => message.role === 'tool' && JSON.stringify(message.content)
+        .includes('The command moved to the background because a new user instruction arrived.')));
+      assert.ok(requests[1].some(message => message.role === 'user' && JSON.stringify(message.content).includes('Handle the new instruction')));
+      assert.ok(requests[1].some(message => message.role === 'user' && JSON.stringify(message.content).includes('Also check the result')));
+      const receipts = events.filter(event => event.type === 'tool_execution_end' && event.result?.details?.jobId &&
+        event.result.content.some(block => block.text?.includes('because a new user instruction arrived.')));
+      assert.equal(receipts.length, 1);
+      const completions = events.filter(event => event.type === 'message_end' && event.message.customType === 'bash-background-result');
+      assert.deepEqual(completions.map(event => event.message.details.jobId), [receipts[0].result.details.jobId]);
+      assert.match(JSON.stringify(requests[2]), /<background-result[^>]*>.*readyjob-done/);
       assert.ok(events.some(event => event.method === 'notify' && /Stopped background bash job/.test(event.message)));
-      assert.equal(events.filter(event => event.type === 'message_end' && event.message.role === 'user').length, 1);
+      assert.equal(events.filter(event => event.type === 'message_end' && event.message.role === 'user').length, 3);
     }
   } finally {
     server.closeAllConnections();

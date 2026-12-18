@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- In Direct and Planner sessions with background jobs enabled, a user steer moves running foreground Bash commands to the background so the agent can handle the instruction immediately.
+
 - The sidebar’s Settings button now matches the height of workspace and conversation cards, with slightly more space around it.
 - **Software Update** in Settings now groups version details and install controls with Markdown release notes.
 - Refreshing updates, storage usage and MCP servers keeps the previous results visible. Settings, Git menus and file previews keep button labels in place during short operations.

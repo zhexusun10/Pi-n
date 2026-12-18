@@ -30,6 +30,7 @@ import type { BashOperations, ExtensionAPI, MainOptions, InlineExtension } from 
 import { AgentSession, SessionManager, SettingsManager, DefaultPackageManager,
   createEditToolDefinition as piEditTool, getAgentDir } from '../pi/packages/coding-agent/src/index.ts';
 import { Agent, type AgentLoopConfig } from '../pi/packages/agent/src/index.ts';
+import { ForegroundBash } from './foreground-bash.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { join } from 'node:path';
 import { existsSync, fstatSync, readFileSync, readdirSync, mkdirSync, openSync, readSync, writeFileSync, closeSync } from 'node:fs';
@@ -139,7 +140,7 @@ export async function loadBundledWebSearch() {
 
 type TimeoutModule = typeof import('../node_modules/pi-simple-timeout/lib/bash-timeout.ts');
 type TimeoutFactory = TimeoutModule['createDefaultTimeoutBashToolDefinition'];
-type TimeoutTool = ReturnType<TimeoutFactory>;
+export type TimeoutTool = ReturnType<TimeoutFactory>;
 
 export interface BashTimeoutPolicy {
   definition: TimeoutTool;
@@ -197,8 +198,11 @@ function foregroundCommands(pi: ExtensionAPI): ExtensionAPI['registerCommand'] {
 // promise for this specific delivery, not errors from other extensions.
 const sessionsByManager = new WeakMap<object, AgentSession>();
 
+const foregroundBySession = new WeakMap<AgentSession, ForegroundBash>();
+
 export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
   const [{ createJiti }, { VIRTUAL_MODULES }] = await extensionLoaderModules();
+  const { Type } = VIRTUAL_MODULES.typebox as typeof import('typebox');
   const bashTimeoutPath = fileURLToPath(new URL('../node_modules/pi-simple-timeout/lib/bash-timeout.ts', import.meta.url));
   const backgroundPath = fileURLToPath(new URL('../node_modules/pi-simple-timeout/lib/background.ts', import.meta.url));
   const loader = createJiti(import.meta.url, { moduleCache: false, virtualModules: VIRTUAL_MODULES, tsconfigPaths: true });
@@ -214,8 +218,10 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
     private readonly pending = new Set<string>();
     private deliveries = 0;
 
+    readonly foreground: ForegroundBash;
+
     constructor(pi: ExtensionAPI) {
-      super({ sendMessage: (message, options) => {
+      const deliver: ExtensionAPI['sendMessage'] = (message, options) => {
         this.pending.delete((message.details as { jobId: string }).jobId);
         const session = this.session;
         if (!session || session.isStreaming) {
@@ -230,10 +236,18 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
           () => this.delivered(session, false),
           () => this.delivered(session, true),
         );
-      } });
+      };
+      super({ sendMessage: deliver });
+      this.foreground = new ForegroundBash(id => {
+        this.pending.add(id);
+        this.publish();
+      }, (jobId, content) => deliver({
+        customType: 'bash-background-result', display: false, content, details: { jobId },
+      }, { triggerTurn: true, deliverAs: 'steer' }));
       pi.on('session_start', (_event, ctx) => {
         this.rpc = ctx.mode === 'rpc';
         if (this.rpc) this.session = sessionsByManager.get(ctx.sessionManager);
+        if (this.session) foregroundBySession.set(this.session, this.foreground);
       });
     }
 
@@ -269,8 +283,9 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
 
     async shutdown() {
       const release = this.session && (this.pending.size > 0 || this.deliveries > 0);
+      if (this.session) foregroundBySession.delete(this.session);
       this.session = undefined;
-      await super.shutdown();
+      await Promise.all([super.shutdown(), this.foreground.shutdown()]);
       if (release) writeRawStdout('{"type":"pi_n_bash_jobs","pending":0,"waking":false}\n');
     }
 
@@ -287,22 +302,51 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
       return result;
     }
 
+    list() {
+      const explicit = super.list();
+      const promoted = this.foreground.list();
+      if (!promoted.length) return explicit;
+      return [...(explicit.startsWith('No running') ? [] : [explicit]), ...promoted].join('\n');
+    }
+
     // Stop (including shutdown/reload) and completion are mutually
     // exclusive. Only the winning stop releases a job, after its pipes close.
     async stop(id: string) {
-      const stopped = await super.stop(id);
+      const stopped = await (this.foreground.stop(id) ?? super.stop(id));
       if (stopped && this.pending.delete(id)) this.publish();
       return stopped;
     }
   }
   const toolPolicies = new WeakMap<object, BashTimeoutPolicy>();
+  const createTool = (settings: Parameters<TimeoutFactory>[0]) => {
+    const tool = originalBashTimeout.createDefaultTimeoutBashToolDefinition(settings);
+    const jobs = settings.backgroundJobs;
+    if (settings.backgroundEnabled && jobs instanceof SessionJobs) {
+      const execute = tool.execute;
+      tool.execute = (...args) => {
+        const [, params, , , ctx] = args;
+        const session = ctx && sessionsByManager.get(ctx.sessionManager);
+        if (session && foregroundBySession.get(session) === jobs.foreground && !('background' in params && params.background)) {
+          return jobs.foreground.run(execute, ...args);
+        }
+        return execute(...args);
+      };
+      // A promoted foreground call keeps native output capture. Its completion
+      // supplies a log path only when the foreground output was truncated.
+      if (tool.outputSchema) tool.outputSchema = Type.Union([tool.outputSchema, Type.Object({
+        job_id: Type.String(), output: Type.String(), truncated: Type.Literal(false),
+        exit_code: Type.Null(), wall_time_seconds: Type.Number(),
+      })]);
+    }
+    return tool;
+  };
   const bashTimeout = {
     ...originalBashTimeout,
     createDefaultTimeoutBashToolDefinition: (requested: Parameters<TimeoutFactory>[0]) => {
       // Apply the role ceiling on every registration, including session replay
       // and /timeout changes. Never write it back to Direct/Planner settings.
       const options = bridge.allowBackground ? requested : { ...requested, backgroundEnabled: false };
-      const tool = originalBashTimeout.createDefaultTimeoutBashToolDefinition(options);
+      const tool = createTool(options);
       if (options.backgroundEnabled) {
         tool.description += ' In Pi^n, unfinished background jobs keep the execution open. Set a timeout for jobs that may not exit on their own.';
       }
@@ -310,7 +354,7 @@ export async function loadBundledSimpleTimeout(bridge: BashTimeoutBridge) {
         definition: tool,
         // Keep the extension's live settings and per-session jobs, but route
         // both foreground and background execution through workspace operations.
-        createScopedTool: (cwd, operations) => originalBashTimeout.createDefaultTimeoutBashToolDefinition({
+        createScopedTool: (cwd, operations) => createTool({
           ...options, cwd, baseOptions: { operations },
         }),
       });
@@ -528,6 +572,13 @@ export function installQueueIdentity() {
       input = input.slice(literalPrefix.length);
       args[0] = { ...args[0], expandPromptTemplates: false, source: 'extension' };
     }
+    if (mayDefer && !saved && source === 'rpc' && args[0]?.streamingBehavior === 'steer') {
+      const report = args[0].preflightResult;
+      args[0] = { ...args[0], preflightResult: (disposition: string) => {
+        if (disposition === 'queued') foregroundBySession.get(this)?.steer();
+        report?.(disposition);
+      } };
+    }
     if (mayDefer && requestId) {
       const options = { ...args[0] };
       deferredInputs.set(options, { agent: this.agent, requestId, text: input });
@@ -676,7 +727,12 @@ export function installQueueIdentity() {
       throw error;
     }
   };
-  AgentSession.prototype.steer = wrap(sessionSteer);
+  const markedSteer = wrap(sessionSteer);
+  AgentSession.prototype.steer = async function (text, images, options) {
+    const disposition = await markedSteer.call(this, text, images, options);
+    if (options?.source === 'rpc' && disposition === 'queued') foregroundBySession.get(this)?.steer();
+    return disposition;
+  };
   AgentSession.prototype.followUp = wrap(sessionFollowUp);
   AgentSession.prototype.subscribe = function (listener) {
     // RPC subscribes before binding extensions, including after a session switch.
