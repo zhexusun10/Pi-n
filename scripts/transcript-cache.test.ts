@@ -8,6 +8,7 @@ import { VirtualizedTranscript } from "../src/components/VirtualizedTranscript.t
 import { PlannerTranscript } from "../src/components/PlannerTranscript.tsx";
 import { ConversationBranches } from "../src/components/ConversationBranches.ts";
 import { parseTranscriptChunkLines, type ParseTranscriptChunkState } from "../src/services/transcriptParser.ts";
+import { FOLDED_CARD_HEIGHT } from "../src/services/transcriptLayout.ts";
 import { planningTranscriptCache } from "../src/components/PlanningActivity.tsx";
 import { BoundedLruCache, utf8Bytes } from "../src/lib/BoundedLruCache.ts";
 import { cacheTranscriptWindow, cachedPlanningOutput, invalidateTranscriptCaches, planningTranscriptKey, registerTranscriptReader, transcriptFromCache } from "../src/services/transcriptCache.ts";
@@ -213,10 +214,11 @@ test("Planner revision boundaries use visible row indices after blank text is re
   const marker = (planningId: string) => line({ type: "pi_n_planning_source", planningId, startOffset: 0 });
   const tool = (id: string) => line({ type: "tool_execution_start", toolCallId: id, toolName: "bash", args: {} });
   const blank = line({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "\n" } });
-  const output = marker("first") + blank + tool("tool-first") + marker("second") + tool("tool-second");
+  const output = marker("first") + blank + tool("opaque-id") + marker("second") + tool("tool-second");
   const html = renderToStaticMarkup(createElement(VirtualizedTranscript, { output, inline: true, settled: true,
     sourceOrder: ["first", "second"] }));
-  assert.match(html, /data-transcript-source-start="second" style="position:absolute;top:58px/);
+  // One visible folded card and one 10px row gap, regardless of the provider's ID.
+  assert.match(html, new RegExp(`data-transcript-source-start="second" style="position:absolute;top:${FOLDED_CARD_HEIGHT + 10}px`));
   assert.doesNotMatch(html, /data-transcript-id="text_first_/);
 });
 
