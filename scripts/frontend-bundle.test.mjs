@@ -363,7 +363,7 @@ test("terminal layout and hidden input styles survive desktop CSP, a failed lazy
     await route.fulfill({ response, body, headers: { ...response.headers(), "Content-Security-Policy": csp } });
   });
   await page.route("**/api/terminal_create", route => route.fulfill({ json: { result: { sessionId: "shell", shell: "sh", cwd: "/mock/lazy-project" } } }));
-  await page.route("**/api/terminal_read", route => route.fulfill({ json: { result: { chunks: [], cursor: 0, more: false, exited: false } } }));
+  await page.route("**/api/terminal_stream", route => route.fulfill({ contentType: "text/event-stream", body: ": ready\n\n" }));
   try {
     await page.goto(origin, { waitUntil: "networkidle" });
     // No optional stylesheet may be required after startup. Vite remembers a
@@ -399,9 +399,11 @@ async function verifyTerminalRetry(name) {
     let result = null;
     if (command === "terminal_create") result = { sessionId: `shell-${++starts}`, shell: "sh", cwd: "/mock/lazy-project" };
     if (command === "terminal_kill") killed.push(route.request().postDataJSON().sessionId);
-    if (command === "terminal_read") result = { chunks: [], cursor: 0, more: false, exited: false };
+    if (command === "terminal_stream") {
+      created.resolve();
+      return route.fulfill({ contentType: "text/event-stream", body: ": ready\n\n" }).catch(() => {});
+    }
     await route.fulfill({ json: { result } }).catch(() => {});
-    if (command === "terminal_read") created.resolve();
   });
   await page.route(`**/${chunk.fileName}`, async route => {
     // Both modulepreload and the actual dynamic import can fetch this chunk.

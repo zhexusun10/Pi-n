@@ -1,5 +1,5 @@
-import { ApiRequestError, jsonRequest } from "./apiClient";
-import { getCachedApiUrl } from "./apiBase";
+import { jsonRequest } from "./apiClient";
+import { fetchApi, getCachedApiUrl } from "./apiBase";
 import type { TerminalExitEvent, TerminalOutputEvent, TerminalSessionInfo } from "./desktopTerminal";
 
 type Handlers = {
@@ -7,75 +7,102 @@ type Handlers = {
   onExit: (event: TerminalExitEvent) => void;
 };
 interface OutputPage {
+  sessionId: string;
   chunks: string[];
   cursor: number;
   truncated: boolean;
   exited: boolean;
   exitCode: number | null;
-  more: boolean;
+  missing?: boolean;
 }
-interface TerminalReader {
-  cursor: number;
-  timer?: ReturnType<typeof setTimeout>;
-  request?: AbortController;
-}
-const sessions = new Map<string, TerminalReader>();
+
+// One private POST SSE stream per page, not one connection per terminal.
+const cursors = new Map<string, number>();
 const subscribers = new Set<Handlers>();
+let stream: AbortController | undefined;
+let reconnect: ReturnType<typeof setTimeout> | undefined;
 
-function schedule(sessionId: string, session: TerminalReader, delay = 80) {
-  if (session.timer !== undefined || session.request || !subscribers.size || sessions.get(sessionId) !== session) return;
-  session.timer = setTimeout(() => {
-    session.timer = undefined;
-    void poll(sessionId, session);
+function restartStream(delay = 0) {
+  clearTimeout(reconnect);
+  stream?.abort();
+  stream = undefined;
+  if (!subscribers.size || !cursors.size) return;
+  // Batch membership changes and let create's caller register its view first.
+  reconnect = setTimeout(() => {
+    stream = new AbortController();
+    void readStream(stream);
   }, delay);
-}
-
-function stopReading(session: TerminalReader) {
-  clearTimeout(session.timer);
-  session.timer = undefined;
-  session.request?.abort();
 }
 
 function output(sessionId: string, data: string) {
   for (const handler of subscribers) handler.onOutput({ sessionId, data });
 }
 
-async function poll(sessionId: string, session: TerminalReader) {
-  const request = new AbortController();
-  session.request = request;
-  let delay = 80;
-  const isCurrent = () => !request.signal.aborted && sessions.get(sessionId) === session;
-  try {
-    const page = await jsonRequest<OutputPage>("terminal_read", { sessionId, cursor: session.cursor }, {
-      signal: request.signal, timeoutMs: 4000,
-    });
-    if (!isCurrent()) return;
-    if (!Array.isArray(page.chunks) || !page.chunks.every(chunk => typeof chunk === "string") ||
-        !Number.isSafeInteger(page.cursor) || page.cursor < session.cursor) {
+function receive(page: OutputPage) {
+  const { sessionId, cursor, chunks } = page;
+  const previous = cursors.get(sessionId);
+  if (previous === undefined) return;
+  if (page.missing) {
+    output(sessionId, btoa("\r\n[Terminal session is no longer available]\r\n"));
+  } else {
+    if (!Array.isArray(chunks) || !chunks.every(chunk => typeof chunk === "string") ||
+        !Number.isSafeInteger(cursor) || cursor < previous + chunks.length ||
+        (!page.truncated && cursor !== previous + chunks.length)) {
       throw new Error("Invalid terminal output page");
     }
     if (page.truncated) output(sessionId, btoa("\r\n[Earlier terminal output was truncated]\r\n"));
-    for (const chunk of page.chunks) output(sessionId, chunk);
-    session.cursor = page.cursor;
-    if (page.more) delay = 0;
-    if (page.exited) {
-      sessions.delete(sessionId);
-      for (const handler of subscribers) handler.onExit({ sessionId, exitCode: page.exitCode });
-      void jsonRequest("terminal_kill", { sessionId }).catch(() => {});
+    for (const chunk of chunks) output(sessionId, chunk);
+    cursors.set(sessionId, cursor);
+    if (!page.exited) return;
+  }
+  cursors.delete(sessionId);
+  for (const handler of subscribers) handler.onExit({ sessionId, exitCode: page.exitCode ?? null });
+  if (!page.missing) void jsonRequest("terminal_kill", { sessionId }).catch(() => {});
+}
+
+async function readStream(controller: AbortController) {
+  const { signal } = controller;
+  // The server sends a comment every 10s when idle. Recover half-open sockets
+  // as well as clean EOF; only fully delivered frames advance the cursors.
+  let lastActivity = performance.now();
+  const watchdog = setInterval(() => {
+    if (performance.now() - lastActivity >= 30_000) controller.abort();
+  }, 10_000);
+  try {
+    const sessions = Array.from(cursors, ([sessionId, cursor]) => ({ sessionId, cursor }));
+    const response = await fetchApi("/api/terminal_stream", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessions }), signal,
+    });
+    if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("text/event-stream")) return;
+    const reader = response.body.getReader();
+    const cancel = () => { void reader.cancel().catch(() => {}); };
+    signal.addEventListener("abort", cancel, { once: true });
+    const decoder = new TextDecoder();
+    let pending = "";
+    try {
+      while (!signal.aborted && cursors.size) {
+        const { done, value } = await reader.read();
+        if (done || signal.aborted) break;
+        lastActivity = performance.now();
+        // The terminal endpoint emits one JSON data line per SSE frame.
+        const frames = (pending + decoder.decode(value, { stream: true })).split(/\r?\n\r?\n/);
+        pending = frames.pop()!;
+        for (const frame of frames) {
+          if (signal.aborted) break;
+          if (frame.startsWith("data:")) receive(JSON.parse(frame.slice(5)));
+        }
+      }
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      cancel();
+      reader.releaseLock();
     }
-  } catch (error) {
-    if (!isCurrent()) return;
-    // Keep this session's cursor across transient failures. Its retry delay
-    // never holds up other sessions' reads.
-    delay = 1000;
-    if (error instanceof ApiRequestError && error.status === 404) {
-      sessions.delete(sessionId);
-      output(sessionId, btoa("\r\n[Terminal session is no longer available]\r\n"));
-      for (const handler of subscribers) handler.onExit({ sessionId, exitCode: null });
-    }
+  } catch {
+    // Transport errors and incomplete responses resume from the last cursor.
   } finally {
-    session.request = undefined;
-    schedule(sessionId, session, delay);
+    clearInterval(watchdog);
+    if (stream === controller) restartStream(1000);
   }
 }
 
@@ -83,7 +110,7 @@ function closeOnPageHide() {
   // A navigation cannot wait for promises. Use the existing JSON POST boundary
   // and an idempotent close; the backend also expires abandoned sessions.
   const url = getCachedApiUrl("/api/terminal_kill");
-  for (const sessionId of sessions.keys()) {
+  for (const sessionId of cursors.keys()) {
     if (url && typeof navigator.sendBeacon === "function") {
       navigator.sendBeacon(url, new Blob([JSON.stringify({ sessionId })], { type: "application/json" }));
     }
@@ -93,12 +120,12 @@ function closeOnPageHide() {
 export function subscribeWebTerminalEvents(handlers: Handlers): () => void {
   if (subscribers.size === 0 && typeof window !== "undefined") window.addEventListener("pagehide", closeOnPageHide);
   subscribers.add(handlers);
-  for (const [sessionId, session] of sessions) schedule(sessionId, session);
+  if (subscribers.size === 1) restartStream();
   return () => {
     subscribers.delete(handlers);
     if (!subscribers.size) {
       if (typeof window !== "undefined") window.removeEventListener("pagehide", closeOnPageHide);
-      for (const session of sessions.values()) stopReading(session);
+      restartStream();
     }
   };
 }
@@ -106,17 +133,13 @@ export function subscribeWebTerminalEvents(handlers: Handlers): () => void {
 export async function createWebTerminal(workspacePath: string, cols?: number, rows?: number): Promise<TerminalSessionInfo> {
   const info = await jsonRequest<TerminalSessionInfo>("terminal_create", { workspacePath, cols, rows });
   if (!info?.sessionId || typeof info.sessionId !== "string") throw new Error("Invalid terminal session");
-  const session: TerminalReader = { cursor: 0 };
-  sessions.set(info.sessionId, session);
-  // A timer runs after create's caller has registered its session-to-view map.
-  schedule(info.sessionId, session, 0);
+  cursors.set(info.sessionId, 0);
+  restartStream();
   return info;
 }
 
 export async function killWebTerminal(sessionId: string): Promise<void> {
-  const session = sessions.get(sessionId);
-  sessions.delete(sessionId);
-  if (session) stopReading(session);
+  if (cursors.delete(sessionId)) restartStream();
   await jsonRequest("terminal_kill", { sessionId });
 }
 

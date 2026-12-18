@@ -13,6 +13,7 @@ function stubTransport(mode: 'desktop' | 'browser', call: (command: string, args
   else delete host.__TAURI_INTERNALS__;
   globalThis.fetch = async (input, init) => {
     const result = await call(String(input).split('/').at(-1)!, JSON.parse(String(init?.body)), init?.signal ?? undefined);
+    if (result instanceof Response) return result;
     return new Response(JSON.stringify({ result: result ?? null }));
   };
   resetApiBaseForTest();
@@ -23,37 +24,68 @@ function stubTransport(mode: 'desktop' | 'browser', call: (command: string, args
   };
 }
 
-test('a stalled browser terminal read does not delay another terminal, and close cancels it', async () => {
-  const firstRead = Promise.withResolvers<AbortSignal | undefined>();
-  const releaseRead = Promise.withResolvers<void>();
-  const secondOutput = Promise.withResolvers<string>();
+test('browser terminals share a live stream and resume only complete frames', { timeout: 5000 }, async () => {
+  type Connection = {
+    sessions: unknown;
+    signal: AbortSignal;
+    controller: ReadableStreamDefaultController<Uint8Array>;
+  };
+  let next = Promise.withResolvers<Connection>();
+  const requests: string[] = [];
   const restore = stubTransport('browser', async (command, args, signal) => {
+    requests.push(command);
     if (command === 'terminal_create') return { sessionId: args.workspacePath, shell: 'sh', cwd: args.workspacePath };
-    if (command !== 'terminal_read') return;
-    if (args.sessionId === 'stalled') {
-      firstRead.resolve(signal);
-      await releaseRead.promise;
-    }
-    return { chunks: [btoa('ready')], cursor: 1, exited: false, more: false };
+    if (command !== 'terminal_stream') return;
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) { next.resolve({ sessions: args.sessions, signal: signal!, controller }); },
+    }), { headers: { 'Content-Type': 'text/event-stream' } });
   });
-  const deadline = Promise.withResolvers<never>();
-  const timeout = setTimeout(() => deadline.reject(new Error('The terminals did not complete the expected reads')), 2_000);
+  const events: string[] = [];
+  const received = Promise.withResolvers<void>();
+  const finished = Promise.withResolvers<void>();
   const stop = subscribeWebTerminalEvents({
-    onOutput: event => { if (event.sessionId === 'responsive') secondOutput.resolve(atob(event.data)); },
-    onExit: () => {},
+    onOutput: ({ sessionId, data }) => {
+      events.push(sessionId + ':' + atob(data));
+      received.resolve();
+    },
+    onExit: ({ sessionId, exitCode }) => {
+      events.push(sessionId + ':exit:' + exitCode);
+      if (sessionId === 'active') finished.resolve();
+    },
   });
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const frame = (page: unknown) => 'data: ' + JSON.stringify(page) + '\n\n';
   try {
-    await createWebTerminal('stalled');
-    const signal = await Promise.race([firstRead.promise, deadline.promise]);
-    await createWebTerminal('responsive');
-    assert.equal(await Promise.race([secondOutput.promise, deadline.promise]), 'ready');
-    await killWebTerminal('stalled');
-    assert.ok(signal?.aborted, 'closing the stalled terminal must abort its read');
+    await createWebTerminal('idle');
+    const first = await next.promise;
+    next = Promise.withResolvers<Connection>();
+    await createWebTerminal('active');
+    const shared = await next.promise;
+    assert.ok(first.signal.aborted);
+    assert.deepEqual(shared.sessions, [{ sessionId: 'idle', cursor: 0 }, { sessionId: 'active', cursor: 0 }]);
+    const start = frame({ sessionId: 'active', chunks: [btoa('ready')], cursor: 1 });
+    const end = frame({ sessionId: 'active', chunks: [btoa('bye')], cursor: 2, exited: true, exitCode: 7 });
+    shared.controller.enqueue(encode(': keepalive\n\n' + start.slice(0, 12)));
+    shared.controller.enqueue(encode(start.slice(12) + end.slice(0, -1)));
+    await received.promise;
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.deepEqual(events, ['active:ready']);
+    assert.deepEqual(requests, ['terminal_create', 'terminal_stream', 'terminal_create', 'terminal_stream']);
+    next = Promise.withResolvers<Connection>();
+    shared.controller.close();
+    const resumed = await next.promise;
+    assert.deepEqual(resumed.sessions, [{ sessionId: 'idle', cursor: 0 }, { sessionId: 'active', cursor: 1 }]);
+    resumed.controller.enqueue(encode(frame({ sessionId: 'idle', missing: true }) + end));
+    await finished.promise;
+    assert.deepEqual(events, [
+      'active:ready', 'idle:\r\n[Terminal session is no longer available]\r\n', 'idle:exit:null',
+      'active:bye', 'active:exit:7',
+    ]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.ok(resumed.signal.aborted, 'last exit closes the shared stream');
   } finally {
-    clearTimeout(timeout);
     stop();
-    releaseRead.resolve();
-    await Promise.all(['stalled', 'responsive'].map(killWebTerminal));
+    await Promise.all(['idle', 'active'].map(killWebTerminal));
     restore();
   }
 });

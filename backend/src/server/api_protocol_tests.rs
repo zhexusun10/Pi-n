@@ -54,7 +54,36 @@ fn browser_terminal_http_runs_in_workspace_replays_output_and_checks_origin() {
     let created: serde_json::Value = serde_json::from_str(result.split_once("\r\n\r\n").unwrap().1).unwrap();
     let id = created["result"]["sessionId"].as_str().unwrap();
     assert!(post("terminal_resize", json!({"sessionId":id,"cols":100,"rows":32}), &origin).starts_with("HTTP/1.1 200"));
+    let subscriptions = json!({"sessions":[{"sessionId":id,"cursor":0},{"sessionId":"expired","cursor":0}]});
+    assert!(post("terminal_stream", subscriptions.clone(), "https://untrusted.invalid").starts_with("HTTP/1.1 403"));
+    assert!(post("terminal_stream", json!({"sessions":[]}), &origin).starts_with("HTTP/1.1 400"));
+    // HTTP/1.0 gives us the raw SSE body without HTTP chunk delimiters. Wait
+    // for the first frame before writing so the test exercises live wakeups.
+    let mut socket = TcpStream::connect(address).unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let body = subscriptions.to_string();
+    write!(socket, "POST /api/terminal_stream HTTP/1.0\r\nHost: {address}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut stream = BufReader::new(socket);
+    let mut response = String::new();
+    while !response.contains("\"missing\":true") {
+        assert!(stream.read_line(&mut response).unwrap() > 0, "{response}");
+    }
+    assert!(response.contains("Content-Type: text/event-stream"));
     assert!(post("terminal_write", json!({"sessionId":id,"data":"printf 'web-%s\\n' terminal-ready > pty-proof.txt; exit\r"}), &origin).starts_with("HTTP/1.1 200"));
+    stream.read_to_string(&mut response).unwrap();
+    let mut pushed = Vec::new();
+    let mut exited = false;
+    for data in response.lines().filter_map(|line| line.strip_prefix("data: ")) {
+        let frame: serde_json::Value = serde_json::from_str(data).unwrap();
+        if frame["sessionId"] == "expired" { continue; }
+        assert!(!exited);
+        assert_eq!(frame["sessionId"], id);
+        pushed.extend(frame["chunks"].as_array().unwrap().iter().cloned());
+        assert_eq!(frame["cursor"], pushed.len());
+        exited = frame["exited"] == true;
+        if exited { assert_eq!(frame["exitCode"], 0); }
+    }
+    assert!(exited);
     // A shell may echo typed input one character at a time, so output can span
     // many 32-chunk pages. Follow the cursor as the browser does; `exited` is
     // only reported on the page that reaches the end of the output.
@@ -65,7 +94,9 @@ fn browser_terminal_http_runs_in_workspace_replays_output_and_checks_origin() {
         let response = post("terminal_read", json!({"sessionId":id,"cursor":cursor}), &origin);
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         let page: serde_json::Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
-        total_chunks += page["result"]["chunks"].as_array().unwrap().len();
+        let chunks = page["result"]["chunks"].as_array().unwrap();
+        assert_eq!(&pushed[total_chunks..total_chunks + chunks.len()], chunks);
+        total_chunks += chunks.len();
         if page["result"]["exited"] == true { break (page, cursor); }
         assert!(Instant::now() < deadline, "shell did not exit: {page}");
         let next = page["result"]["cursor"].as_u64().unwrap();
@@ -74,6 +105,7 @@ fn browser_terminal_http_runs_in_workspace_replays_output_and_checks_origin() {
     };
     assert_eq!(final_page["result"]["exitCode"], 0);
     assert!(total_chunks > 0);
+    assert_eq!(total_chunks, pushed.len());
     assert_eq!(fs::read_to_string(temp.path().join("pty-proof.txt")).unwrap(), "web-terminal-ready\n");
     let replay = post("terminal_read", json!({"sessionId":id,"cursor":final_cursor}), &origin);
     let replay: serde_json::Value = serde_json::from_str(replay.split_once("\r\n\r\n").unwrap().1).unwrap();

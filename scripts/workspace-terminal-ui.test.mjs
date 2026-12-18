@@ -234,17 +234,24 @@ async function setupDesktopPage({ platform = "macos", tauriMode = true, reducedM
         result = { sessionId, shell: "bash", cwd: body.workspacePath, ptyBackend: hostPtyBackend };
         break;
       }
-      case "terminal_read": {
-        const session = webSessions.get(body.sessionId);
-        if (session?.failures) {
-          session.failures -= 1;
-          await route.fulfill({ status: 503, json: { error: "Temporary connection failure" } });
-          return;
+      case "terminal_stream": {
+        webCalls.push({ command, body });
+        // Playwright fulfills finite responses. EOF exercises reconnect/replay.
+        const frames = [];
+        for (const { sessionId, cursor } of body.sessions) {
+          const session = webSessions.get(sessionId);
+          if (session?.failures) {
+            session.failures -= 1;
+            await route.fulfill({ status: 503, json: { error: "Temporary connection failure" } });
+            return;
+          }
+          const chunks = session?.chunks ?? [];
+          const page = { sessionId, chunks: chunks.slice(cursor), cursor: chunks.length, truncated: false,
+            exited: session?.exited ?? true, exitCode: session?.exitCode ?? null };
+          frames.push(`data: ${JSON.stringify(page)}\n\n`);
         }
-        const chunks = session?.chunks ?? [];
-        result = { chunks: chunks.slice(body.cursor), cursor: chunks.length, truncated: false,
-          exited: session?.exited ?? true, exitCode: session?.exitCode ?? null, more: false };
-        break;
+        await route.fulfill({ contentType: "text/event-stream", body: frames.join("") });
+        return;
       }
       case "terminal_write":
       case "terminal_resize":
@@ -448,7 +455,7 @@ test("theme changes recolor the running terminal without losing its buffer", asy
   } finally { await context.close(); }
 });
 
-test("browser terminal uses HTTP for creation, output, input, resize and close", async () => {
+test("browser terminal uses SSE for output and JSON for creation, input, resize and close", async () => {
   const { context, page, pageErrors, webCalls } = await setupDesktopPage({ tauriMode: false });
   try {
     await page.locator(".prompt-box-left-actions").waitFor();
@@ -549,7 +556,7 @@ test("startup output and exit arriving before create reply remain visible", asyn
   } finally { await context.close(); }
 });
 
-test("browser terminal resumes at its cursor after a failed read and drains final UTF-8 output", async () => {
+test("browser terminal resumes at its cursor after a failed stream and drains final UTF-8 output", async () => {
   const { context, page, webSessions, webCalls } = await setupDesktopPage({ tauriMode: false });
   try {
     await openComposerTerminal(page);
@@ -562,6 +569,7 @@ test("browser terminal resumes at its cursor after a failed read and drains fina
     await page.locator('.workspace-terminal-status-pill.is-exited').waitFor();
     await waitForTerminalText(page, "恢复输出 🚀");
     assert.equal((await readTerminalLines(page)).join("\n").split("恢复输出").length - 1, 1);
+    assert.deepEqual(webCalls.filter(c => c.command === "terminal_stream").slice(-2).map(c => c.body.sessions[0].cursor), [1, 1]);
     assert.match(await page.locator('.workspace-terminal-status-pill').textContent(), /7/);
     await page.waitForTimeout(100);
     assert.ok(webCalls.some(c => c.command === "terminal_kill" && c.body.sessionId === "web-pty-1"));

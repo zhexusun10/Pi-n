@@ -1,6 +1,6 @@
-//! Browser terminals use the same PTY core as desktop IPC. Cursor-based reads
-//! replay startup/final output and survive a dropped HTTP response without
-//! opening one long-lived HTTP connection per terminal.
+//! Browser terminals share a private SSE stream with cursor-based replay.
+mod stream;
+pub(super) use stream::subscribe;
 use super::{ApiError, ApiResult, ErrorCode};
 use crate::terminal::{TerminalEventSink, TerminalExitEvent, TerminalManager, TerminalOutputEvent};
 use serde_json::{json, Value};
@@ -23,6 +23,21 @@ struct Output {
     cursor: u64,
     exit: Option<Option<i32>>,
     exited_at: Option<Instant>,
+    listeners: Vec<std::sync::Weak<std::sync::mpsc::SyncSender<()>>>,
+}
+
+impl Output {
+    fn notify(&mut self) {
+        // Coalesce wakeups, never queue PTY bytes behind a slow client.
+        self.listeners.retain(|listener| {
+            if let Some(tx) = listener.upgrade() {
+                let _ = tx.try_send(());
+                true
+            } else {
+                false
+            }
+        });
+    }
 }
 
 #[derive(Default)]
@@ -42,6 +57,7 @@ impl TerminalEventSink for BufferedSink {
                     break;
                 }
             }
+            output.notify();
         }
     }
 
@@ -49,6 +65,7 @@ impl TerminalEventSink for BufferedSink {
         if let Ok(mut output) = self.0.lock() {
             output.exit = Some(event.exit_code);
             output.exited_at = Some(Instant::now());
+            output.notify();
         }
     }
 }
@@ -159,6 +176,10 @@ impl WebTerminals {
             .unwrap_or(0);
         let sink = self.sink(&id)?;
         let output = sink.0.lock()?;
+        Self::page(&output, cursor)
+    }
+
+    fn page(output: &Output, cursor: u64) -> ApiResult<Value> {
         if cursor > output.cursor {
             return Err("Terminal cursor is beyond the available output".into());
         }

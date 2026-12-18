@@ -92,6 +92,7 @@ export const COMMAND_POLICIES = {
   "terminal_kill": {"":{"read":false,"bounded":false,"mutatesSnapshot":false}},
   "terminal_read": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},
   "terminal_resize": {"":{"read":false,"bounded":false,"mutatesSnapshot":false}},
+  "terminal_stream": {"":{"read":true,"bounded":false,"mutatesSnapshot":false}},
   "terminal_write": {"":{"read":false,"bounded":false,"mutatesSnapshot":false}},
   "update_unstarted_node_task": {"":{"read":false,"bounded":false,"mutatesSnapshot":true}},
   "write_workspace_attachment": {"":{"read":false,"bounded":false,"mutatesSnapshot":false}},

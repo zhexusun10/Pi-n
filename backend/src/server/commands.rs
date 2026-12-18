@@ -55,6 +55,7 @@ pub(super) enum Handler {
     Json(JsonHandler),
     Image(ImageHandler),
     PlanStream,
+    TerminalStream,
 }
 
 pub(crate) struct Command {
@@ -530,6 +531,12 @@ static COMMANDS: &[Command] = &[
         terminal::create(&r.body)
     }),
     json("terminal_read", Primary, READ, |r| terminal::read(&r.body)),
+    command(
+        "terminal_stream",
+        Primary,
+        RequestPolicy { bounded: false, ..READ },
+        Handler::TerminalStream,
+    ),
     json("terminal_write", Primary, WRITE, |r| {
         terminal::write(&r.body)
     }),

@@ -347,6 +347,29 @@ pub(super) fn handle_http_request_with_options(
                 return;
             }
         };
+        if matches!(endpoint.handler, commands::Handler::TerminalStream) {
+            // Session IDs stay in the JSON POST body, never in URLs or the
+            // global runtime event broadcast. Stream writers own bounded slots.
+            let (_, parsed) = read_json_request_body(request.as_reader(), 4096);
+            let stream = match parsed.map_err(ApiError::invalid).and_then(terminal::subscribe) {
+                Ok(stream) => stream,
+                Err(error) => {
+                    let (status, body) = api_transport::error_response(error, &request_id);
+                    respond_api_json(request, status, &body, req_origin.as_deref(), &request_id, false);
+                    return;
+                }
+            };
+            if thread::Builder::new()
+                .name("pi-n-terminal-sse".into())
+                .spawn(move || {
+                    let _ = respond_sse(request, stream, req_origin.as_deref(), false);
+                })
+                .is_err()
+            {
+                eprintln!("[Pi^n] Failed to spawn terminal SSE thread");
+            }
+            return;
+        }
         if matches!(endpoint.handler, commands::Handler::PlanStream) {
             let (_, body_res) =
                 read_json_request_body(request.as_reader(), MAX_JSON_REQUEST_BYTES);
