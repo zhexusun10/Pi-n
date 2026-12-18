@@ -13,7 +13,7 @@ import { VirtualizedTranscript } from "../src/components/VirtualizedTranscript.t
 import { PlannerTranscript } from "../src/components/PlannerTranscript.tsx";
 import { TranscriptErrorCard } from "../src/components/TranscriptErrorCard.tsx";
 import { closeThinkingItems, finalizeThinkingItems, splitThinkingTagDelta, updateThinkingItems } from "../src/services/thinkingTranscript.ts";
-import { appendPlannerError, applyPlannerTextDelta, applyPlannerThinkingUpdate, applyPlannerToolCallUpdate, applyPlannerExtensionError, initialPlannerStream } from "../src/services/plannerStream.ts";
+import { appendPlannerError, applyPlannerTextDelta, applyPlannerThinkingUpdate, applyPlannerToolCallUpdate, applyPlannerToolExecutionStart, applyPlannerToolExecutionEnd, applyPlannerExtensionError, initialPlannerStream } from "../src/services/plannerStream.ts";
 import { setAutoExpandCot, readAutoExpandCot, autoExpandCotEnabled, AUTO_EXPAND_COT_KEY } from "../src/services/displayPreferences.ts";
 import type { TranscriptItem } from "../src/types.ts";
 import { t } from "../src/i18n/index.ts";
@@ -173,6 +173,47 @@ test("session JSONL toolCall and toolResult records replay as tool cards", () =>
   assert.equal(toolCount(html), 1);
   assert.match(html, /src\/App\.tsx/);
   assert.doesNotMatch(html, /\{"type":"message"/);
+});
+
+test("Code Mode retains nested calls and distinguishes handled failures from a failed script", () => {
+  const parent = { toolName: "codemode", toolCallId: "script" };
+  const child = { toolName: "read", toolCallId: "script/1", parentToolCallId: "script" };
+  const calls = [{ status: "ok", args: "PRIVATE_ARGS" }, { status: "error" }, { status: "cancelled" }];
+  const finish = { type: "tool_execution_end", ...parent, durationMs: 510, result: { details: { calls } } };
+  const replay = (events: unknown[]) => parseTranscriptChunkLines(events.map(line), [], new Map(), {
+    source: "planner", byteOffset: 0, leadingFragment: false, inTagThinking: false, inFinalResponse: false,
+    finalResponseSuppressed: false, seenFirstUser: false, pendingUserStart: false, assistantStartIndex: 0,
+    userMessageStarts: new Set(), compacting: false,
+  }, { showUserTurns: false, skipFirstUser: false }).currentItems;
+  const items = replay([
+    { type: "tool_execution_start", ...parent, args: { code: "const n = 1;\nreturn n" } },
+    { type: "tool_execution_start", ...child, args: { path: "file" } },
+    { type: "tool_execution_end", toolCallId: child.toolCallId, toolName: "read", durationMs: 9 },
+    finish,
+  ]);
+  assert.equal(items.length, 2);
+  assert.equal(items[1].parentToolCallId, parent.toolCallId);
+  assert.equal(items[0].status, "success");
+  assert.deepEqual(items[0].codeModeCalls, { total: 3, failed: 2 });
+  assert.ok(!JSON.stringify(items).includes("PRIVATE_ARGS"));
+  const card = (item: TranscriptItem) => renderToStaticMarkup(createElement(ToolCallCard, { item, expanded: true }));
+  assert.ok(card(items[1]).includes(t("父调用 ID 为 {0}", "script")));
+  assert.match(card(items[1]), /9 ms/);
+  const html = card(items[0]);
+  assert.ok(html.includes(t("{0} 次子调用", 3)));
+  assert.ok(html.includes(t("{0} 次失败或取消", 2)));
+  assert.match(html, /tool-status warning/);
+  assert.match(html, /0.5s/);
+  assert.match(html, /const n = 1;\nreturn n/);
+
+  const compact = replay([{ type: "message", message: { ...parent, role: "toolResult",
+    details: { piNCalls: { total: 3, failed: 2 } } } }, { type: "tool_execution_end", ...child }]);
+  assert.deepEqual(compact[0].codeModeCalls, items[0].codeModeCalls);
+  assert.equal(compact[1].parentToolCallId, parent.toolCallId);
+  const live = applyPlannerToolExecutionStart(initialPlannerStream, child);
+  assert.equal(live.items[0].parentToolCallId, parent.toolCallId);
+  const settled = applyPlannerToolExecutionEnd(live, finish, "", null, false, false, {});
+  assert.deepEqual(settled.items[1].codeModeCalls, items[0].codeModeCalls);
 });
 
 test("session JSONL empty thinking parts keep an explanatory card", () => {

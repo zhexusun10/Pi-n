@@ -918,13 +918,17 @@ test('project MCP catalog reports effective scopes and enabled state without con
     writeFileSync(join(f.workspace, '.pi/mcp.json'), JSON.stringify({ mcpServers: {
       docs: { enabled: false }, local: { command: 'project' }, invalid: { enabled: false },
     } }));
-    assert.deepEqual(projectMcpCatalog(f.global, f.own, f.workspace), { errorCount: 1, servers: [
-      { name: 'docs', enabled: false, sources: ['global', 'dedicated', 'project'] },
-      { name: 'local', enabled: true, sources: ['project'] },
-      { name: 'private', enabled: true, sources: ['global'] },
-    ] });
-    assert.deepEqual(projectMcpCatalog(f.global, f.own, f.base).servers[0],
-      { name: 'docs', enabled: true, sources: ['global', 'dedicated'] });
+    const defaults = { exposure: 'codemode', hasToolOverrides: false };
+    assert.deepEqual(projectMcpCatalog(f.global, f.own, f.workspace), {
+      errorCount: 1, autoEnableCodemode: true, policySource: undefined, needsManualDiscovery: false,
+      servers: [
+        { name: 'docs', enabled: false, sources: ['global', 'dedicated', 'project'], ...defaults },
+        { name: 'local', enabled: true, sources: ['project'], ...defaults },
+        { name: 'private', enabled: true, sources: ['global'], ...defaults },
+      ],
+    });
+    assert.deepEqual(projectMcpCatalog(f.global, f.own, f.base, false).servers[0],
+      { name: 'docs', enabled: true, sources: ['global', 'dedicated'], exposure: 'deferred', hasToolOverrides: false });
   } finally { f.close(); }
 });
 
@@ -952,6 +956,46 @@ test('MCP Code Mode defaults on for one server and Settings can select tool sear
     await setExtensionEnabled(f.own, mcpAutoCodemodeId, true);
     writeFileSync(configFile, config);
     assert.deepEqual((await read()).servers[0].config, server);
+  } finally { f.close(); }
+});
+
+test('MCP Code Mode preview follows file policy and preserves explicit exposure and hidden tools', () => {
+  const f = fixture();
+  try {
+    mkdirSync(join(f.workspace, '.pi'));
+    const preview = () => projectMcpCatalog(f.global, f.own, f.workspace, true);
+    const projectFile = join(f.workspace, '.pi/mcp.json');
+    const cfg = JSON.stringify({ autoEnableCodemode: false, mcpServers: {
+      docs: { command: 'never-run', toolExposure: { private_tool: 'hidden' } },
+      scripts: { command: 'probe', exposure: 'codemode-deferred' },
+      pinned: { command: 'probe', exposure: 'direct' },
+      hidden: { command: 'probe', exposure: 'hidden' },
+    } });
+    const globalFile = join(f.global, 'mcp.json');
+    writeFileSync(globalFile, cfg);
+    const options = { globalDir: f.global, agentDir: f.own, cwd: f.workspace, projectTrusted: true, mcpAutoCodemode: true };
+    const loaded = loadPiNMcpConfig(options);
+    assert.deepEqual(loaded.errors, []);
+    assert.equal(loaded.autoEnableCodemode, false);
+    assert.deepEqual(loaded.servers.map(entry => entry.config.exposure), ['deferred', 'codemode', 'direct', 'hidden']);
+    assert.deepEqual(loaded.servers[0].config.toolExposure, { private_tool: 'hidden' });
+    assert.equal(readFileSync(globalFile, 'utf8'), cfg);
+    const global = preview();
+    assert.equal(global.policySource, 'global');
+    assert.equal(global.servers[0].hasToolOverrides, true);
+    assert.doesNotMatch(JSON.stringify(global), /private_tool|never-run/);
+    assert.equal(global.needsManualDiscovery, false, 'Tool search can reach both indirect modes');
+    writeFileSync(join(f.own, 'mcp.json'), JSON.stringify({ autoEnableCodemode: true }));
+    assert.equal(preview().policySource, 'dedicated');
+    assert.equal(preview().servers[0].exposure, 'codemode');
+    writeFileSync(projectFile, JSON.stringify({ autoEnableCodemode: false, mcpServers: { docs: { enabled: false } } }));
+    assert.equal(preview().policySource, 'project');
+    assert.equal(preview().needsManualDiscovery, true, 'disabled servers cannot activate tool search');
+    assert.equal(loadPiNMcpConfig({ ...options, projectTrusted: false }).autoEnableCodemode, true);
+    writeFileSync(projectFile, JSON.stringify({ autoEnableCodemode: false, mcpServers: {
+      docs: { enabled: false }, pinned: { toolExposure: { lookup: 'deferred' } },
+    } }));
+    assert.equal(preview().needsManualDiscovery, false, 'a per-tool override also enables tool search');
   } finally { f.close(); }
 });
 

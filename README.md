@@ -176,7 +176,9 @@ In **Settings → UI**, switch between **Blue**, **Neutral**, or **Custom** Hex 
 
 ## Bundled Plugins
 
-Manage the five default plugins in **Settings → Extensions**. **Settings → Harness** controls MCP Code Mode. While `pi-simple-timeout` is enabled, foreground and background `bash` commands show the last **20 KiB or 2,000 lines**, whichever limit is reached first. Truncated results include a path to the full log.
+Manage the five default plugins in **Settings → Extensions**. **Settings → Harness** previews the MCP configuration for new Direct sessions without connecting to the servers. Turning off automatic Code Mode here or setting `autoEnableCodemode` to `false` in `mcp.json` defaults servers to tool search. Explicit `exposure` and `toolExposure` rules take precedence.
+
+While `pi-simple-timeout` is enabled, foreground and background `bash` commands show the last **20 KiB or 2,000 lines**, whichever limit is reached first. Truncated results include a path to the full log.
 
 <p align="center">
   <picture>

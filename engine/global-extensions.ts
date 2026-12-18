@@ -186,6 +186,10 @@ export function setPublicSearchConsent(directory: string, keenablePublic: boolea
 function overrides(directory: string): Record<string, boolean> {
   return readExtensionState(directory).overrides;
 }
+export function mcpAutoCodemodePreference(directory: string) {
+  return getOverride(overrides(directory), mcpAutoCodemodeId);
+}
+
 async function resolveGlobal() {
   const agentDir = globalAgentDir();
   const path = join(agentDir, 'settings.json');

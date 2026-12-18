@@ -394,11 +394,36 @@ fn detect_interrupted_output(text: &str) -> bool {
     lower.contains("terminated") || lower.contains("interrupted")
 }
 
-fn compact_result_details(result: Option<&Map<String, Value>>) -> Map<String, Value> {
+/// New display logs store just the counts. Older logs and Pi session imports
+/// can still contain the full set of nested calls.
+pub(crate) fn codemode_counts(details: &Value) -> Option<Value> {
+    if let Some(calls) = details["calls"].as_array() {
+        let failed = calls
+            .iter()
+            .filter(|call| matches!(call["status"].as_str(), Some("error" | "cancelled")))
+            .count();
+        return Some(json!({ "total": calls.len(), "failed": failed }));
+    }
+    let total = details["piNCalls"]["total"].as_u64()?;
+    let failed = details["piNCalls"]["failed"].as_u64()?;
+    (failed <= total).then(|| json!({ "total": total, "failed": failed }))
+}
+
+fn compact_result_details(
+    event: &Map<String, Value>,
+    result: Option<&Map<String, Value>>,
+) -> Map<String, Value> {
     let mut out = Map::new();
     let Some(details) = result.and_then(|r| r.get("details")) else {
         return out;
     };
+    // Keep the script's recorded outcome even when its child events fall outside the
+    // current page. The full call records can contain large or sensitive arguments.
+    if event.get("toolName").and_then(Value::as_str) == Some("codemode") {
+        if let Some(counts) = codemode_counts(details) {
+            out.insert("piNCalls".into(), counts);
+        }
+    }
     if let Some(code) = details["exitCode"].as_i64() {
         out.insert("exitCode".into(), code.into());
     }
@@ -852,7 +877,7 @@ fn compact_tool_result_message(
 ) -> Value {
     let mut out = Map::new();
     out.insert("role".into(), Value::String("toolResult".into()));
-    for key in ["toolCallId", "toolName", "isError", "durationMs"] {
+    for key in ["toolCallId", "parentToolCallId", "toolName", "isError", "durationMs"] {
         if let Some(val) = msg.get(key) {
             out.insert(key.into(), val.clone());
         }
@@ -860,7 +885,7 @@ fn compact_tool_result_message(
     let text = extract_result_text(msg.get("content"));
     let inline = projection == TranscriptProjection::CardShell && text.len() <= CARD_SHELL_INLINE_BYTES;
 
-    let mut details = compact_result_details(Some(msg));
+    let mut details = compact_result_details(msg, Some(msg));
     project_file_activity(msg, msg.get("details"), &mut out, &mut details);
     if !details.is_empty() {
         out.insert("details".into(), Value::Object(details));
@@ -1195,7 +1220,7 @@ fn compact_json_line(
         "tool_execution_start" => {
             let mut out = Map::new();
             out.insert("type".into(), Value::String("tool_execution_start".into()));
-            for key in ["toolCallId", "toolName"] {
+            for key in ["toolCallId", "parentToolCallId", "toolName"] {
                 if let Some(val) = obj.get(key) {
                     out.insert(key.into(), val.clone());
                 }
@@ -1216,7 +1241,7 @@ fn compact_json_line(
         "tool_execution_end" => {
             let mut out = Map::new();
             out.insert("type".into(), Value::String("tool_execution_end".into()));
-            for key in ["toolCallId", "toolName", "isError", "durationMs"] {
+            for key in ["toolCallId", "parentToolCallId", "toolName", "isError", "durationMs"] {
                 if let Some(val) = obj.get(key) {
                     out.insert(key.into(), val.clone());
                 }
@@ -1227,7 +1252,7 @@ fn compact_json_line(
                 && text.len() <= CARD_SHELL_INLINE_BYTES;
 
             let mut result_out = Map::new();
-            let mut details = compact_result_details(result_obj);
+            let mut details = compact_result_details(obj, result_obj);
             project_file_activity(obj, result_obj.and_then(|r| r.get("details")), &mut out, &mut details);
             if !details.is_empty() {
                 result_out.insert("details".into(), Value::Object(details));
@@ -1790,7 +1815,7 @@ pub fn hydrate_raw_slice(raw: &str, base_offset: usize) -> String {
             "tool_execution_start" => {
                 let mut next = Map::new();
                 next.insert("type".into(), Value::String("tool_execution_start".into()));
-                for key in ["toolCallId", "toolName"] {
+                for key in ["toolCallId", "parentToolCallId", "toolName"] {
                     if let Some(val) = obj.get(key) {
                         next.insert(key.into(), val.clone());
                     }
@@ -1811,7 +1836,7 @@ pub fn hydrate_raw_slice(raw: &str, base_offset: usize) -> String {
             "tool_execution_end" => {
                 let mut next = Map::new();
                 next.insert("type".into(), Value::String("tool_execution_end".into()));
-                for key in ["toolCallId", "toolName", "isError", "durationMs"] {
+                for key in ["toolCallId", "parentToolCallId", "toolName", "isError", "durationMs"] {
                     if let Some(val) = obj.get(key) {
                         next.insert(key.into(), val.clone());
                     }
@@ -1941,7 +1966,9 @@ pub fn hydrate_raw_slice(raw: &str, base_offset: usize) -> String {
                     "toolResult" => {
                         let mut msg_next = Map::new();
                         msg_next.insert("role".into(), Value::String("toolResult".into()));
-                        for key in ["toolCallId", "toolName", "isError", "durationMs", "details"] {
+                        for key in [
+                            "toolCallId", "parentToolCallId", "toolName", "isError", "durationMs", "details",
+                        ] {
                             if let Some(val) = msg.get(key) {
                                 msg_next.insert(key.into(), val.clone());
                             }
@@ -2041,6 +2068,51 @@ mod tests {
         assert!(compacted.contains(r#""piNByteOffset":100"#));
         assert!(compacted.contains(r#""piNRawRange":"#));
         assert!(compacted.contains(r#""piNBodyOmitted":true"#));
+    }
+
+    #[test]
+    fn codemode_preserves_child_links_and_summarizes_nested_calls() {
+        let calls = json!([
+            {"status": "ok", "args": "private input"},
+            {"status": "error"},
+            {"status": "cancelled"}
+        ]);
+        let raw = [
+            json!({"type":"tool_execution_start","toolName":"read","toolCallId":"child",
+                "parentToolCallId":"script","args":{"path":"README.md"}}),
+            json!({"type":"tool_execution_end","toolName":"read","toolCallId":"child",
+                "parentToolCallId":"script","result":{"details":{"calls":calls}}}),
+            json!({"type":"tool_execution_end","toolName":"codemode","toolCallId":"script",
+                "isError":false,"result":{"details":{"calls":calls}}}),
+            json!({"type":"message","message":{"role":"toolResult","toolName":"codemode",
+                "toolCallId":"script","details":{"calls":calls}}}),
+            json!({"type":"message","message":{"role":"toolResult","toolName":"read",
+                "toolCallId":"child","parentToolCallId":"script"}}),
+        ]
+        .map(|event| format!("{event}\n"))
+        .concat();
+        let linked = |text: &str| {
+            let rows: Vec<Value> = text
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(rows[0]["parentToolCallId"], "script");
+            assert_eq!(rows[1]["parentToolCallId"], "script");
+            assert!(rows[2].get("parentToolCallId").is_none());
+            assert_eq!(rows[4]["message"]["parentToolCallId"], "script");
+            rows
+        };
+        linked(&hydrate_raw_slice(&raw, 0));
+        for mode in [TranscriptProjection::Summary, TranscriptProjection::CardShell] {
+            let projected = compact_transcript_chunk_with_options(&raw, 0, false, mode, true);
+            let rows = linked(&projected);
+            assert!(!projected.contains("private input"));
+            assert!(rows[1]["result"]["details"].is_null());
+            assert_eq!(rows[2]["isError"], false);
+            let expected = json!({"piNCalls":{"total":3,"failed":2}});
+            assert_eq!(rows[2]["result"]["details"], expected);
+            assert_eq!(rows[3]["message"]["details"], expected);
+        }
     }
 
     #[test]

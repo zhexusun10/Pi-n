@@ -8,9 +8,19 @@ export const FAST_ID = 'pi-n:fast';
 export type FastScope = 'session' | 'global';
 export type FastMode = 'off' | 'fast' | 'ultra';
 
+type McpScope = 'global' | 'dedicated' | 'project';
 export interface ProjectMcpCatalog {
-  servers: Array<{ name: string; enabled: boolean; sources: Array<'global' | 'dedicated' | 'project'> }>;
+  servers: Array<{
+    name: string;
+    enabled: boolean;
+    sources: McpScope[];
+    exposure: 'codemode' | 'deferred' | 'direct' | 'hidden';
+    hasToolOverrides: boolean;
+  }>;
   errorCount: number;
+  autoEnableCodemode: boolean;
+  policySource?: McpScope;
+  needsManualDiscovery: boolean;
 }
 
 export interface PiExtension {

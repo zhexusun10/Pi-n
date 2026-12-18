@@ -5,6 +5,8 @@ import { CardReveal } from "./CardReveal";
 import { useCardAppear } from "../services/cardAnimations";
 import {
   Terminal,
+  Code2,
+  CornerDownRight,
   FileText,
   FileCode,
   FileEdit,
@@ -122,14 +124,16 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
     const toolName = item.toolName || "tool";
     const args = item.args || {};
     const status = item.status || "success";
+    const script = toolName === "codemode" && typeof args.code === "string" && Object.keys(args).length === 1
+      ? args.code : undefined;
     // Also protect direct/live card callers that do not use the JSONL parser.
     const resultPreview = useMemo(() => (item.result ? truncateToolText(item.result) : { text: "", truncated: false }), [item.result]);
     const resultText = resultPreview.text;
     // Direct callers may still hand us whole file bodies as arguments.
     // Skip JSON serialization while collapsed so historical lists stay fast.
     const argsText = useMemo(
-      () => (isExpanded ? truncateToolText(JSON.stringify(args, null, 2)) : { text: "", truncated: false }),
-      [args, isExpanded],
+      () => (isExpanded ? truncateToolText(script ?? JSON.stringify(args, null, 2)) : { text: "", truncated: false }),
+      [args, script, isExpanded],
     );
 
     // Extract structured exit code
@@ -157,6 +161,9 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
       );
     }, [isError, exitCode, item.subcommandWarning, resultText]);
 
+    const failedCalls = item.codeModeCalls?.failed ?? 0;
+    const hasWarning = hasSubcommandWarning || failedCalls > 0;
+
     const toggleExpanded = () => {
       setLocalExpanded(!isExpanded);
       onExpandedChange?.(!isExpanded, cardRef.current ?? undefined);
@@ -165,6 +172,16 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
     // Select icon & title based on tool type
     const getToolMeta = () => {
       switch (toolName) {
+        case "codemode": {
+          const total = item.codeModeCalls?.total;
+          const summary = total === undefined ? "JavaScript" : total === 1 ? t("1 次子调用") : t("{0} 次子调用", total);
+          return {
+            icon: <Code2 size={14} className="tool-icon read" />,
+            badge: "codemode",
+            summary: typeof item.durationMs === "number" ? `${summary} · ${formatToolDuration(item.durationMs)}` : summary,
+            type: "codemode",
+          };
+        }
         case "bash":
           return {
             icon: <Terminal size={14} className="tool-icon bash" />,
@@ -228,7 +245,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
 
     const handleCopy = (e: React.MouseEvent) => {
       e.stopPropagation();
-      const textToCopy = resultText || (argsText.text || truncateToolText(JSON.stringify(args, null, 2)).text);
+      const textToCopy = resultText || (argsText.text || truncateToolText(script ?? JSON.stringify(args, null, 2)).text);
       if (!textToCopy) return;
       void copyTextToClipboard(textToCopy).then((ok) => {
         if (!ok || !mountedRef.current) return;
@@ -253,16 +270,19 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
     // Only the duration the runtime measured and the backend relayed is
     // shown; a command that is still running has no such value yet.
     const timing = useMemo(() => {
-      if (toolName !== "bash" || typeof item.durationMs !== "number") return null;
+      if (typeof item.durationMs !== "number") return null;
+      if (toolName !== "bash") return item.parentToolCallId
+        ? { label: t("耗时"), value: item.durationMs < 1000 ? `${item.durationMs} ms` : formatToolDuration(item.durationMs) }
+        : null;
       return { label: t("命令耗时:"), value: formatToolDuration(item.durationMs) };
-    }, [toolName, item.durationMs]);
+    }, [toolName, item.durationMs, item.parentToolCallId]);
 
     return (
       <CardReveal animate={animateAppear}>
         <div
           ref={cardRef}
           className={`tool-call-card ${meta.type} ${status}${
-            isError ? " error" : hasSubcommandWarning ? " warning" : ""
+            isError ? " error" : hasWarning ? " warning" : ""
           }${animateAppear ? " appear-active" : ""}`}
           data-testid="tool-call-card"
         >
@@ -285,8 +305,13 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
               <span className="tool-expand-icon">
                 {isExpanded ? <ChevronDown size={14} className="tool-expand-chevron" /> : <ChevronRight size={14} className="tool-expand-chevron" />}
               </span>
+              {item.parentToolCallId && (
+                <span className="tool-expand-icon" title={t("父调用 ID 为 {0}", item.parentToolCallId)}>
+                  <CornerDownRight size={14} aria-label={t("子调用")} />
+                </span>
+              )}
               {meta.icon}
-              <span className="tool-badge">{meta.badge}</span>
+              <span className="tool-badge" title={toolName === "codemode" ? item.toolCallId : undefined}>{meta.badge}</span>
               <span className="tool-summary">
                 {meta.summary}
               </span>
@@ -307,22 +332,22 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
                   <span>{t("已中断")}</span>
                 </span>
               )}
-              {status !== "running" && status !== "interrupted" && !isError && !hasSubcommandWarning && (
+              {status !== "running" && status !== "interrupted" && !isError && !hasWarning && (
                 <span className="tool-status success">
                   <CheckCircle2 size={13} />
                   <span>{isTruncated ? t("完成（已截断）") : t("完成")}</span>
                 </span>
               )}
-              {status !== "running" && status !== "interrupted" && !isError && hasSubcommandWarning && (
+              {status !== "running" && status !== "interrupted" && !isError && hasWarning && (
                 <span className="tool-status warning">
                   <AlertTriangle size={13} />
-                  <span>{t("包含警告/错误")}</span>
+                  <span>{failedCalls ? t("{0} 次失败或取消", failedCalls) : t("包含警告/错误")}</span>
                 </span>
               )}
               {isError && (
                 <span className="tool-status error">
                   <AlertCircle size={13} />
-                  <span>{failureLabel()}</span>
+                  <span>{failedCalls ? `${failureLabel()} · ${t("{0} 次失败或取消", failedCalls)}` : failureLabel()}</span>
                 </span>
               )}
               <button
@@ -364,7 +389,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
 
               {Object.keys(args).length > 0 && (
                 <div className="tool-args-section">
-                  <div className="section-label">{t("参数 (Arguments)")}</div>
+                  <div className="section-label">{script !== undefined ? "JavaScript" : t("参数 (Arguments)")}</div>
                   <pre className="tool-args-code">
                     {argsText.text}
                   </pre>

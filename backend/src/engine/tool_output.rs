@@ -35,6 +35,21 @@ fn project_bash_metadata(result: &mut Value) {
     }
 }
 
+// Each child already has its own execution events. Keep the parent summary
+// without repeating all child arguments in the result and message_end.
+fn project_codemode(result: &mut Value) {
+    let Some(counts) = crate::compact_transcript::codemode_counts(&result["details"]) else {
+        return;
+    };
+    if let Some(details) = result["details"].as_object_mut() {
+        details.remove("calls");
+        details.insert("piNCalls".into(), counts);
+    }
+    if let Some(object) = result.as_object_mut() {
+        object.remove("nestedCalls");
+    }
+}
+
 impl ToolOutputProjection {
     /// False means a redundant progress or duplicate lifecycle event has no
     /// display-log payload.
@@ -90,9 +105,12 @@ impl ToolOutputProjection {
                     self.ended_tool_calls.insert(id.to_owned());
                 }
                 let bash = event["toolName"] == "bash";
+                let codemode = event["toolName"] == "codemode";
                 if let Some(result) = event.get_mut("result") {
                     if bash {
                         project_bash_metadata(result);
+                    } else if codemode {
+                        project_codemode(result);
                     }
                     limit_result(result);
                 }
@@ -107,6 +125,9 @@ impl ToolOutputProjection {
             }
             "message_end" => {
                 if event["message"]["role"] == "toolResult" {
+                    if event["message"]["toolName"] == "codemode" {
+                        project_codemode(&mut event["message"]);
+                    }
                     let already_recorded = event["message"]["toolCallId"]
                         .as_str()
                         .is_some_and(|id| self.ended_tool_calls.contains(id));
@@ -370,6 +391,25 @@ mod tests {
         let original = final_event.clone();
         assert!(projection.project(&mut final_event));
         assert_eq!(final_event, original);
+    }
+
+    #[test]
+    fn codemode_display_log_keeps_results_without_repeating_nested_arguments() {
+        let mut projection = ToolOutputProjection::default();
+        let calls = json!([{"status":"ok"}, {"status":"error", "args":"x".repeat(PREVIEW_BYTES)}]);
+        let mut end = json!({"type":"tool_execution_end","toolName":"codemode","toolCallId":"batch",
+            "result":{"details":{"calls":calls},"content":[{"type":"text","text":"titles"}]}});
+        let mut message = json!({"type":"message_end","message":{"role":"toolResult","toolName":"codemode",
+            "toolCallId":"batch","nestedCalls":{"calls":calls},"details":{"calls":calls}}});
+        assert!(projection.project(&mut end));
+        assert!(projection.project(&mut message));
+        assert_eq!(end["result"]["content"][0]["text"], "titles");
+        for result in [&end["result"], &message["message"]] {
+            assert!(result.get("nestedCalls").is_none());
+            assert_eq!(result["details"], json!({"piNCalls":{"total":2,"failed":1}}));
+            assert_eq!(crate::compact_transcript::codemode_counts(&result["details"]),
+                Some(json!({"total":2,"failed":1})));
+        }
     }
 
     #[test]

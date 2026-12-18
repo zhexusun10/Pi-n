@@ -12,7 +12,7 @@ import {
   type NoticeTrackerState,
 } from "./transcriptNotices";
 import { settleInterruptedItems } from "./transcriptSettle";
-import { upsertToolCall, toolNameUpdate } from "./toolCallUpdates";
+import { codeModeSummary, upsertToolCall, toolNameUpdate } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
 import { appendItemDelta, backfillAssistantText, markAssistantReply, markFirstText } from "./transcriptUpdates";
 import { extensionErrorText } from "./extensionErrors";
@@ -301,6 +301,7 @@ export function applyPlannerToolExecutionStart(
 ): PlannerStreamState {
   const items = upsertToolCall(closeThinkingItems(prev.items), {
     toolCallId: pEvent.toolCallId,
+    parentToolCallId: pEvent.parentToolCallId,
     toolName: pEvent.toolName,
     args: pEvent.args,
     argsTruncated: !!pEvent.argsTruncated,
@@ -325,9 +326,12 @@ export function applyPlannerToolExecutionEnd(
 ): PlannerStreamState {
   const updateTool = (t: TranscriptItem): TranscriptItem => {
     const toolName = toolNameUpdate(t.toolName, pEvent.toolName);
+    const codeModeCalls = codeModeSummary(toolName, pEvent.result?.details);
     return {
       ...t,
       toolName,
+      ...(pEvent.parentToolCallId ? { parentToolCallId: pEvent.parentToolCallId } : {}),
+      ...(codeModeCalls ? { codeModeCalls } : {}),
       ...settledFileActivity(t, toolName, pEvent, pEvent.result?.details?.piNCreatedFile, isErr),
       result: resText,
       exitCode,

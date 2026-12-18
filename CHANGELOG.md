@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Settings → Harness** previews each MCP server’s configured exposure for Direct, flags per-tool overrides and shows when a file overrides the Code Mode switch.
+- Code Mode cards show JavaScript, duration and nested call counts. Failed or cancelled calls stay visible even when the script handles them successfully.
 - Deleting a conversation now removes its new background Bash logs and full output from truncated foreground commands. Shared sessions keep their logs until the last conversation is deleted. Older logs in the system temporary directory are left untouched.
 - File changes reuse Bash command analysis across repeated events. Simple read-only commands in Direct skip the second file check.
 - The sidebar’s Settings button now matches the height of workspace and conversation cards, with slightly more space around it.
@@ -17,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Setting `autoEnableCodemode` to `false` in `mcp.json` now selects tool search for servers without an explicit exposure, just like turning off Code Mode in Harness. Explicit server and tool rules are preserved.
 - Direct now includes late file writes from background Bash jobs in change summaries and diffs. Direct and Planner keep the command card running until the job finishes, show its exit code, cancellation or timeout, and distinguish a log link from truncated output.
 - A successful model retry no longer hides a failed background Bash result delivery.
 - The 15-minute window for recovering a cached planning result after a disconnect now starts when planning finishes.

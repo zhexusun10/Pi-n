@@ -239,8 +239,8 @@ test('Settings IPC discovers extensions and persists removal/restoration without
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('pi-trim transforms actual provider requests for every role without removing tools or task prompts', { timeout: 90000 }, async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'pi-n-trim-provider-'));
+async function withProviderAudit(provider, respond, check) {
+  const directory = mkdtempSync(join(tmpdir(), `pi-n-${provider}-`));
   const agent = join(directory, 'agent');
   const global = join(directory, 'global');
   for (const path of [agent, global]) mkdirSync(path);
@@ -251,25 +251,23 @@ test('pi-trim transforms actual provider requests for every role without removin
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+      const delta = { role: 'assistant', ...respond(requests) };
       const chunk = (delta, finish_reason) => ({ id: 'audit', object: 'chat.completion.chunk', created: 1, model: 'local',
         choices: [{ index: 0, delta, finish_reason }] });
       response.writeHead(200, { 'content-type': 'text/event-stream' });
-      response.end(`data: ${JSON.stringify(chunk({ role: 'assistant', content: 'audit complete' }, null))}\n\ndata: ${JSON.stringify(chunk({}, 'stop'))}\n\ndata: [DONE]\n\n`);
+      response.end(`data: ${JSON.stringify(chunk(delta, null))}\n\ndata: ${JSON.stringify(chunk({}, delta.tool_calls ? 'tool_calls' : 'stop'))}\n\ndata: [DONE]\n\n`);
     } catch (error) {
       serverErrors.push(error);
       response.writeHead(500);
       response.end('Audit server failed');
     }
   });
-  const identity = 'You are a coding assistant running inside pi, a coding agent harness.';
-  const opaqueUser = `${identity}\n<docs>\nPi documentation (read only in user content)\n</docs>`;
-  const text = content => typeof content === 'string' ? content : (content ?? []).map(block => block.text ?? '').join('\n');
-  const run = (role, args, user) => new Promise((resolve, reject) => {
+  const run = (role, args, user, agentKind) => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [join(root, 'engine/entrypoint.mjs'), '--mode', 'rpc', '--no-session',
-      '--no-context-files', '--no-prompt-templates', '--no-themes', '--model', 'pi-trim-audit/local', '--thinking', 'off', ...args], {
+      '--no-context-files', '--no-prompt-templates', '--no-themes', '--model', `${provider}/local`, '--thinking', 'off', ...args], {
       cwd: directory, stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, PI_CODING_AGENT_DIR: agent, PI_N_GLOBAL_PI_AGENT_DIR: global,
-        PI_N_ISOLATED_PI_MODELS: '1', PI_N_MODE: role, PI_N_EXECUTION_KIND: 'source', PI_OFFLINE: '1' },
+        PI_N_ISOLATED_PI_MODELS: '1', PI_N_MODE: role, PI_N_AGENT_KIND: agentKind, PI_N_EXECUTION_KIND: 'source', PI_OFFLINE: '1' },
     });
     let stderr = '';
     const events = [];
@@ -300,11 +298,24 @@ test('pi-trim transforms actual provider requests for every role without removin
   });
   try {
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-    writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { 'pi-trim-audit': {
+    writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { [provider]: {
       baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions', apiKey: 'local-audit-only',
       models: [{ id: 'local', reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 4096,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
     } } }));
+    await check({ directory, agent, global, run, requests, serverErrors });
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test('pi-trim transforms actual provider requests for every role without removing tools or task prompts', { timeout: 90000 }, async () => {
+  const identity = 'You are a coding assistant running inside pi, a coding agent harness.';
+  const opaqueUser = `${identity}\n<docs>\nPi documentation (read only in user content)\n</docs>`;
+  const text = content => typeof content === 'string' ? content : (content ?? []).map(block => block.text ?? '').join('\n');
+  await withProviderAudit('pi-trim-audit', () => ({ content: 'audit complete' }), async ({ directory, agent, global, run, requests, serverErrors }) => {
     for (const role of ['partition', 'planner', 'node', 'merger']) {
       const args = role === 'node' ? ['--approve'] : role === 'planner' ? ['--exclude-tools', 'ls,find,grep']
         : ['--no-extensions', '--no-skills'];
@@ -392,11 +403,61 @@ test('pi-trim transforms actual provider requests for every role without removin
     const nextSessionBody = requests[nextSessionBefore];
     const nextSessionSystem = nextSessionBody.messages.filter(message => message.role === 'system').map(message => text(message.content)).join('\n');
     assert.ok(nextSessionSystem.includes('<tools>') && nextSessionSystem.includes('Additional tools may be available.'), 'new Pi^n session preserves user-saved default mode');
-  } finally {
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
-    rmSync(directory, { recursive: true, force: true });
-  }
+  });
+});
+
+test('Direct MCP Code Mode filters child results and falls back to tool search when disabled', { timeout: 75000 }, async () => {
+  const lookup = 'mcp__docs__lookup';
+  const names = request => request.tools.map(tool => tool.function.name);
+  const respond = requests => {
+    if (requests.length > 1) return { content: 'done' };
+    const name = names(requests[0]).includes('codemode') ? 'codemode' : 'tool_search';
+    const args = name === 'codemode' ? {
+      code: `return await Promise.all([1, 2].map(async id => JSON.parse((await tools.${lookup}({ id })).content[0].text).title))`,
+    } : { query: lookup };
+    return { tool_calls: [{ index: 0, id: 'batch', type: 'function', function: { name, arguments: JSON.stringify(args) } }] };
+  };
+  await withProviderAudit('mcp-audit', respond, async ({ directory, agent, run, requests, serverErrors }) => {
+    const stub = join(directory, 'docs.mjs');
+    writeFileSync(stub, `
+      import { createInterface } from 'node:readline';
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, method, params } = JSON.parse(line);
+        if (id === undefined) continue;
+        let result = {};
+        if (method === 'initialize') result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} },
+          serverInfo: { name: 'docs', version: '1.0.0' } };
+        if (method === 'tools/list') result = { tools: [{ name: 'lookup', description: 'Look up a document by ID',
+          inputSchema: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] } }] };
+        if (method === 'tools/call') result = { content: [{ type: 'text',
+          text: JSON.stringify({ title: 'item ' + params.arguments.id, body: 'omitted-body'.repeat(400) }) }] };
+        console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+      }
+    `);
+    const mcpServers = { docs: { command: process.execPath, args: [stub], description: 'Look up documents' } };
+    for (const mode of ['default', 'config-off', 'harness-off']) {
+      requests.length = 0;
+      const autoEnableCodemode = mode === 'config-off' ? false : undefined;
+      const overrides = mode === 'harness-off' ? { 'pi-n:mcp-auto-codemode': false } : {};
+      writeFileSync(join(agent, 'mcp.json'), JSON.stringify({ mcpServers, autoEnableCodemode }));
+      writeFileSync(join(agent, 'extensions.json'), JSON.stringify({ overrides }));
+      const events = await run('node', ['--approve'], 'List the titles of documents 1 and 2.', 'serial');
+      assert.deepEqual(serverErrors, []);
+      assert.equal(requests.length, 2, mode);
+      const first = names(requests[0]);
+      assert.equal(first.includes('codemode'), mode === 'default', mode);
+      assert.equal(first.includes('tool_search'), mode !== 'default', mode);
+      assert.ok(!first.includes(lookup), mode);
+      if (mode === 'default') {
+        const children = events.filter(event => event.type === 'tool_execution_end' && event.toolName === lookup);
+        assert.deepEqual(children.map(event => event.parentToolCallId), ['batch', 'batch']);
+        assert.match(requests[1].messages.at(-1).content, /\[\s*"item 1",\s*"item 2"\s*\]/);
+        assert.doesNotMatch(JSON.stringify(requests[1].messages), /omitted-body/);
+      } else {
+        assert.ok(names(requests[1]).includes(lookup), `${mode}: search should load the MCP tool`);
+      }
+    }
+  });
 });
 
 test('background Bash keeps /bg in the original RPC session and wakes idle Pi exactly once', { timeout: 45000 }, async () => {
