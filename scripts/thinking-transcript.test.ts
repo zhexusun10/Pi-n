@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ActivitySummaryRow } from "../src/components/ActivitySummaryRow.tsx";
 import { ThinkingCard } from "../src/components/ThinkingCard.tsx";
 import { ToolCallCard } from "../src/components/ToolCallCard.tsx";
+import { createPlannerTurn } from "../src/features/planner/domain/plannerTurn.ts";
+import { applyHydratedCardPatches, extractHydratedCardPatches } from "../src/services/cardHydration.ts";
 import { parseTranscriptChunkLines } from "../src/services/transcriptParser.ts";
 import { TOOL_OUTPUT_PREVIEW_BYTES } from "../src/services/toolOutput.ts";
 import { upsertToolCall } from "../src/services/toolCallUpdates.ts";
@@ -15,7 +17,7 @@ import { TranscriptErrorCard } from "../src/components/TranscriptErrorCard.tsx";
 import { closeThinkingItems, finalizeThinkingItems, splitThinkingTagDelta, updateThinkingItems } from "../src/services/thinkingTranscript.ts";
 import { appendPlannerError, applyPlannerTextDelta, applyPlannerThinkingUpdate, applyPlannerToolCallUpdate, applyPlannerExtensionError, initialPlannerStream } from "../src/services/plannerStream.ts";
 import { setAutoExpandCot, readAutoExpandCot, autoExpandCotEnabled, AUTO_EXPAND_COT_KEY } from "../src/services/displayPreferences.ts";
-import type { TranscriptItem } from "../src/types.ts";
+import type { PlannerAgentEvent, TranscriptItem } from "../src/types.ts";
 import { t } from "../src/i18n/index.ts";
 
 const line = (event: unknown) => JSON.stringify(event) + "\n";
@@ -316,6 +318,68 @@ test("Bash cards omit unknown exit codes from status and expanded details", () =
     assert.ok(!html.includes(t("退出码:")), "expanded details skip the exit-code field");
     assert.ok(html.includes(t("输出状态:")), "other output details remain visible");
   }
+});
+
+test("background Bash launch receipts become the final result in live Planner and replay", () => {
+  const call = { toolCallId: "async", toolName: "bash" };
+  const start = { type: "tool_execution_start" as const, ...call, args: { command: "sleep 1; exit 7", background: true } };
+  const receipt = { type: "tool_execution_end" as const, ...call, durationMs: 501,
+    result: { details: { jobId: "abc" }, content: [{ type: "text", text: "Started background bash job abc.\nFull output: /log" }] } };
+  const parse = (events: unknown[], tail?: TranscriptItem[]) => parseTranscriptChunkLines(
+    events.map(event => JSON.stringify(event)), [], new Map(), {
+      source: "output", byteOffset: 0, leadingFragment: false, inTagThinking: false, inFinalResponse: false,
+      finalResponseSuppressed: false, seenFirstUser: false, pendingUserStart: false, assistantStartIndex: 0,
+      userMessageStarts: new Set(), compacting: false,
+    }, { showUserTurns: false, skipFirstUser: false }, tail).currentItems;
+  const card = (item: TranscriptItem) => renderToStaticMarkup(createElement(ToolCallCard, { item, defaultExpanded: true }));
+  const live = (events: PlannerAgentEvent[]) => {
+    const consume = createPlannerTurn();
+    return events.reduce((prev, event) => consume({ type: "planner", event }, false).stream!(prev), initialPlannerStream).items;
+  };
+  const launched = [start, receipt, { type: "agent_settled" as const }];
+  for (const [item] of [parse(launched), live(launched)]) {
+    assert.equal(item.status, "background");
+    assert.equal(item.truncated, false);
+    assert.equal(item.durationMs, undefined);
+    const html = card(item);
+    assert.ok(html.includes(t("已转后台")));
+    assert.ok(!html.includes(t("完成")));
+    assert.ok(!html.includes(t("输出状态:")));
+  }
+  for (const [backgroundStatus, exitCode, status, label] of [
+    ["failed", 7, "error", t("失败 (Exit {0})", 7)],
+    ["completed", 0, "success", t("完成（已截断）")],
+    ["stopped", null, "interrupted", t("已中断")],
+  ] as const) {
+    const final = { type: "tool_execution_end" as const, ...call, durationMs: 1200, isError: status === "error",
+      result: { details: { backgroundStatus, exitCode, truncation: { truncated: exitCode === 0 } },
+        content: [{ type: "text", text: "Final output\nFull output: /log" }] } };
+    for (const items of [parse([...launched, final]), live([...launched, final])]) {
+      assert.equal(items.length, 1);
+      assert.equal(items[0].status, status);
+      assert.equal(items[0].args?.command, start.args.command);
+      assert.equal(items[0].durationMs, 1200);
+      assert.equal(items[0].truncated, exitCode === 0);
+      assert.ok(card(items[0]).includes(label));
+      assert.ok(!card(items[0]).includes("Started background bash job"));
+    }
+  }
+  const summary = { ...receipt, piNBodyOmitted: true, piNRawRange: [100, 300],
+    result: { details: { backgroundStatus: "launched" } } };
+  const cached = extractHydratedCardPatches(line(receipt), parse([summary]));
+  const [hydrated] = applyHydratedCardPatches(parse([summary]), cached);
+  assert.equal(hydrated.truncated, false);
+  assert.equal(hydrated.durationMs, undefined);
+  assert.equal(hydrated.result, receipt.result.content[0].text);
+  const failure = { ...summary, isError: true, piNRawRange: [500, 900],
+    result: { details: { backgroundStatus: "failed", exitCode: 7 } } };
+  const items = parse([start, summary, failure]);
+  assert.deepEqual(items[0].rawResultRange, [500, 900]);
+  assert.equal(applyHydratedCardPatches(items, cached)[0].resultOmitted, true, "late receipt fetch cannot hide the final result");
+  const tail = parse([failure]);
+  parse([start, summary], tail);
+  assert.equal(tail[0].status, "error", "prepending a launch receipt keeps a newer result");
+  assert.deepEqual(tail[0].rawResultRange, [500, 900]);
 });
 
 test("tool-reported result truncation still marks the card", () => {

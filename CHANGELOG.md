@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reused Direct sessions pick up saved `/timeout` changes on the next turn. When the original session is unavailable, `/bg` shows only the default for new sessions.
+- Background Bash cards now distinguish a launch from the final result and show failures, stops and actual output truncation. Direct records file changes when the job exits, including delayed writes in folders without Git.
+- Bash maps absolute wildcard paths with escaped spaces to the selected Compile workspace.
 - The 15-minute window for recovering a cached planning result after a disconnect now starts when planning finishes. Retrying an expired request cannot return the old result even if the client clock runs ahead.
 - Hooks retry missed turn notifications when conversation history is temporarily unreadable during startup. Recovered notifications exclude log entries from later turns.
 - You can still open Settings if the Markdown renderer fails to load. Release notes fall back to plain text.

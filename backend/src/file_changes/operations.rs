@@ -16,6 +16,17 @@ use std::{
 
 pub(crate) const FIELD: &str = "piNFileEvidence";
 pub(crate) const INCOMPLETE: &str = "piNFileCoverageIncomplete";
+// Both the execution event and the duplicate toolResult carry the launch
+// receipt. Keep the original command pending for its eventual terminal event.
+pub(super) fn is_background_receipt(event: &Value) -> bool {
+    match event["type"].as_str() {
+        Some("tool_execution_end") => event["result"]["details"]["piNBackgroundPending"] == true,
+        Some("message_end" | "message") => event["message"]["role"] == "toolResult"
+            && event["message"]["details"]["piNBackgroundPending"] == true,
+        _ => false,
+    }
+}
+
 pub(super) const SOURCE: &str = "operation";
 const MAX_PENDING_TOOLS: usize = 8;
 const MAX_PATCH_BYTES_PER_TOOL: usize = 64 * 1024;

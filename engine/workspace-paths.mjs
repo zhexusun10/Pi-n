@@ -890,8 +890,8 @@ export function createWorkspacePaths(
           break;
         }
       }
-      // Preserve escaped spaces/quotes by re-quoting only complete literal
-      // path or assignment words. Globs and expansions go to the scanner.
+      // Preserve escaped spaces/quotes by re-quoting complete literal path
+      // or assignment words. Leave expansions to the contextual scanner.
       if (text.slice(word.start, word.end).includes('\n')) continue;
       const assignment = word.value.match(/^([A-Za-z_][A-Za-z_0-9]*=|--[A-Za-z_][A-Za-z_0-9-]*=)(.*)$/s);
       const attached = assignment ? undefined : word.value.match(/^(-[A-Za-z])(.*)$/s);
@@ -929,9 +929,15 @@ export function createWorkspacePaths(
         if (!matched || dotSegments.test(value)) {
           if (project && !active) reportDottedToken(value);
           edits.push(word);
-        } else if (word.unquotedWindowsSeparator) {
-          const base = /[\\/]$/.test(matched) && !commandRoot.endsWith('/') ? commandRoot + '/' : commandRoot;
-          const suffix = shellSuffix(word, prefix.length + matched.length, word.value.replaceAll('\\', '/'));
+        } else {
+          // Match the decoded root here: the raw scanner cannot recognize
+          // escaped spaces. Preserve quoted literals beside the suffix glob.
+          const rootPath = toShellPath(matched);
+          const base = rootPath.endsWith('/') && !commandRoot.endsWith('/') ? commandRoot + '/' : commandRoot;
+          // Unicode folding can change the length of the matched spelling.
+          const rootLength = rootPath.endsWith('/') || value.startsWith(matched) ? matched.length
+            : toShellPath(value).split('/', rootPath.split('/').length).join('/').length;
+          const suffix = shellSuffix(word, prefix.length + rootLength, toShellPath(word.value));
           edits.push({ ...word, replacement: prefix + shellQuote(base) + suffix });
         }
         continue;

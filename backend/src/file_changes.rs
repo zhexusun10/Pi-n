@@ -1775,6 +1775,9 @@ fn apply_jsonl(
         let Some(event_type) = event["type"].as_str() else {
             continue;
         };
+        if operations::is_background_receipt(&event) {
+            continue;
+        }
 
         match event_type {
             "tool_execution_start" | "tool_execution_update" => {

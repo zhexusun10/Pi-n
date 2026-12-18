@@ -394,14 +394,40 @@ fn detect_interrupted_output(text: &str) -> bool {
     lower.contains("terminated") || lower.contains("interrupted")
 }
 
-fn detect_tool_truncated(result_obj: Option<&Map<String, Value>>, text: &str) -> bool {
-    let details_truncated = result_obj
-        .and_then(|r| r.get("details"))
-        .and_then(|d| d.get("truncation"))
-        .and_then(|t| t.get("truncated"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    details_truncated || text.contains("[Showing lines") || text.contains("Full output:")
+// Keep the same lifecycle in RPC output and saved Pi session entries. The
+// receipt's log path is present even when the command has produced no output.
+fn compact_result_details(
+    tool: Option<&Value>,
+    source: Option<&Value>,
+    text: &str,
+) -> (Map<String, Value>, bool) {
+    let mut details = Map::new();
+    if let Some(code) = source.and_then(|d| d["exitCode"].as_i64()) {
+        details.insert("exitCode".into(), Value::Number(code.into()));
+    }
+    let mut receipt = false;
+    if tool.and_then(Value::as_str) == Some("bash") {
+        let status = source.and_then(|d| d["backgroundStatus"].as_str());
+        if let Some(status @ ("completed" | "failed" | "stopped")) = status {
+            details.insert("backgroundStatus".into(), Value::String(status.into()));
+        } else if source.and_then(|d| d["jobId"].as_str()).is_some_and(|id| !id.is_empty())
+            || (text.starts_with("Started background bash job ") && text.contains("\nFull output: "))
+        {
+            receipt = true;
+            details.insert("backgroundStatus".into(), Value::String("launched".into()));
+        }
+    }
+    let reported = source.and_then(|d| d["truncation"]["truncated"].as_bool());
+    if let Some(truncated) = reported {
+        details.insert("truncation".into(), json!({ "truncated": truncated }));
+    }
+    let truncated = !receipt && reported.unwrap_or_else(|| {
+        text.contains("[Showing lines")
+            || text.contains("[Showing last ")
+            || text.contains("[Output truncated")
+            || (text.contains("[Line 1 is ") && text.contains("Full output:"))
+    });
+    (details, truncated)
 }
 
 fn truncate_inline(value: &str, max_chars: usize) -> (String, bool) {
@@ -837,26 +863,9 @@ fn compact_tool_result_message(
             out.insert(key.into(), val.clone());
         }
     }
-    let exit_code = msg
-        .get("details")
-        .and_then(|d| d.get("exitCode"))
-        .and_then(Value::as_i64);
-    let details_truncated = msg
-        .get("details")
-        .and_then(|d| d.get("truncation"))
-        .and_then(|t| t.get("truncated"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let text = extract_result_text(msg.get("content"));
     let inline = projection == TranscriptProjection::CardShell && text.len() <= CARD_SHELL_INLINE_BYTES;
-
-    let mut details = Map::new();
-    if let Some(code) = exit_code {
-        details.insert("exitCode".into(), Value::Number(code.into()));
-    }
-    if details_truncated {
-        details.insert("truncation".into(), json!({ "truncated": true }));
-    }
+    let (mut details, truncated) = compact_result_details(msg.get("toolName"), msg.get("details"), &text);
     project_file_activity(msg, msg.get("details"), &mut out, &mut details);
     if !details.is_empty() {
         out.insert("details".into(), Value::Object(details));
@@ -872,7 +881,7 @@ fn compact_tool_result_message(
             "piNRawRange".into(),
             json!([raw_range[0] as u64, raw_range[1] as u64]),
         );
-        if detect_tool_truncated(Some(msg), &text) {
+        if truncated {
             out.insert("piNTruncated".into(), Value::Bool(true));
         }
         if detect_subcommand_warning(&text) {
@@ -1218,29 +1227,14 @@ fn compact_json_line(
                 }
             }
             let result_obj = obj.get("result").and_then(Value::as_object);
-            let exit_code = result_obj
-                .and_then(|r| r.get("details"))
-                .and_then(|d| d.get("exitCode"))
-                .and_then(Value::as_i64);
-            let details_truncated = result_obj
-                .and_then(|r| r.get("details"))
-                .and_then(|d| d.get("truncation"))
-                .and_then(|t| t.get("truncated"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             let text = extract_result_text(result_obj.and_then(|r| r.get("content")));
             let inline = projection == TranscriptProjection::CardShell
                 && text.len() <= CARD_SHELL_INLINE_BYTES;
 
             let mut result_out = Map::new();
-            let mut details = Map::new();
-            if let Some(code) = exit_code {
-                details.insert("exitCode".into(), Value::Number(code.into()));
-            }
-            if details_truncated {
-                details.insert("truncation".into(), json!({ "truncated": true }));
-            }
-            project_file_activity(obj, result_obj.and_then(|r| r.get("details")), &mut out, &mut details);
+            let source_details = result_obj.and_then(|r| r.get("details"));
+            let (mut details, truncated) = compact_result_details(obj.get("toolName"), source_details, &text);
+            project_file_activity(obj, source_details, &mut out, &mut details);
             if !details.is_empty() {
                 result_out.insert("details".into(), Value::Object(details));
             }
@@ -1260,7 +1254,7 @@ fn compact_json_line(
                     "piNRawRange".into(),
                     json!([raw_line_start as u64, raw_line_end as u64]),
                 );
-                if detect_tool_truncated(result_obj, &text) {
+                if truncated {
                     out.insert("piNTruncated".into(), Value::Bool(true));
                 }
                 if detect_subcommand_warning(&text) {
@@ -1988,6 +1982,40 @@ pub fn hydrate_raw_slice(raw: &str, base_offset: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_bash_receipt_and_final_result_keep_distinct_statuses() {
+        let receipt = json!([{"type":"text","text":"Started background bash job abc.\nFull output: /log"}]);
+        let events = [
+            json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"a",
+                "result":{"details":{"jobId":"abc"}, "content":receipt}}),
+            json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"a",
+                "isError":true, "durationMs":1010, "result":{"details":{"backgroundStatus":"failed",
+                    "exitCode":7, "truncation":{"truncated":false}}, "content":[{"type":"text","text":"Full output: /log"}]}}),
+            json!({"type":"message", "message":{"role":"toolResult","toolName":"bash","toolCallId":"old",
+                "content":receipt}}),
+            json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"inline",
+                "result":{"content":[{"type":"text","text":"[Output truncated; showing tail]\nend\nFull output: /log"}]}}),
+        ];
+        let raw = events.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n";
+        for projection in [TranscriptProjection::Summary, TranscriptProjection::CardShell] {
+            let compacted = compact_transcript_chunk_with_options(&raw, 0, false, projection, true);
+            let rows: Vec<Value> = compacted.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            assert_eq!(rows.len(), 4);
+            assert_eq!(rows[0]["result"]["details"]["backgroundStatus"], "launched");
+            assert_eq!(rows[1]["result"]["details"]["backgroundStatus"], "failed");
+            assert_eq!(rows[1]["result"]["details"]["exitCode"], 7);
+            assert_eq!(rows[1]["durationMs"], 1010);
+            assert_eq!(rows[2]["message"]["details"]["backgroundStatus"], "launched");
+            assert!(rows[0]["piNTruncated"].is_null());
+            assert!(rows[1]["piNTruncated"].is_null());
+            assert!(rows[2]["message"]["piNTruncated"].is_null());
+            if projection == TranscriptProjection::Summary {
+                assert_eq!(rows[3]["piNTruncated"], true);
+                assert!(!compacted.contains("/log"));
+            }
+        }
+    }
 
     #[test]
     fn strips_tool_results_thinking_and_updates_while_keeping_text_and_metadata() {

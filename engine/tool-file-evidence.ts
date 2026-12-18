@@ -34,6 +34,9 @@ export function registerToolFileEvidence(pi: ExtensionAPI) {
   });
   pi.on('tool_result', async (event, ctx) => {
     if (ctx.mode !== 'rpc' || !pending.delete(event.toolCallId)) return;
+    // A launch receipt precedes the write. The RPC owner closes the same
+    // observation when it receives the completion or stop notification.
+    if (event.toolName === 'bash' && (event.details as { piNBackgroundPending?: boolean } | undefined)?.piNBackgroundPending) return;
     const request = JSON.stringify({ phase: 'finish', id: event.toolCallId });
     if (!await observe(ctx.ui, request)) discard(ctx.ui, event.toolCallId);
   });

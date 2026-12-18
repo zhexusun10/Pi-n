@@ -23,6 +23,15 @@ impl EvidenceBridge {
             return;
         }
         if let Some(id) = event["toolCallId"].as_str() {
+            if event["toolName"] == "bash" {
+                let details = &event["result"]["details"];
+                if details["piNBackgroundPending"] == true {
+                    return;
+                }
+                if details["backgroundStatus"].is_string() {
+                    self.evidence.finish(&self.root, id);
+                }
+            }
             // Failed Bash calls can still have completed earlier commands in
             // the same invocation. Failed write/edit calls stay uncommitted.
             let failed = event["isError"] == true || event["result"]["isError"] == true;
@@ -97,6 +106,56 @@ mod tests {
         parse_jsonl_file_changes,
     };
     use std::{fs, sync::mpsc};
+
+    #[test]
+    fn background_bash_measures_late_writes_on_exit_failure_and_stop() {
+        for (status, exit, early) in [
+            ("completed", Some(0), false),
+            ("failed", Some(7), false),
+            ("stopped", None, false),
+            ("completed", Some(0), true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().to_str().unwrap();
+            let mut bridge = EvidenceBridge::new(dir.path().to_owned());
+            let mut jobs = super::super::host::BackgroundBash::default();
+            let args = json!({"command":"sleep 1; echo OK > late.txt", "background":true});
+            bridge.evidence.begin(dir.path(), "call", "bash", &args);
+            let start = json!({"type":"tool_execution_start","toolName":"bash","toolCallId":"call","args":args});
+            let details = json!({"jobId":"job", "piNBackgroundPending":true});
+            let mut receipt = json!({"type":"tool_execution_end","toolName":"bash","toolCallId":"call",
+                "result":{"details":details}});
+            let echo = json!({"type":"message_end","message":{"role":"toolResult","toolName":"bash",
+                "toolCallId":"call","details":details}});
+            let mut done = json!({"type":"pi_n_bash_finished","jobId":"job","status":status,
+                "exitCode":exit,"durationMs":1050,"text":"job output"});
+            let mut log = format!("{start}\n");
+            if !early {
+                assert!(jobs.project(&mut receipt));
+                bridge.insert_result(&mut receipt);
+                assert!(receipt.get(FIELD).is_none());
+                log.push_str(&format!("{receipt}\n{echo}\n"));
+            }
+            fs::write(dir.path().join("late.txt"), "OK\n").unwrap();
+            if early {
+                assert!(!jobs.project(&mut done));
+                done = receipt;
+            }
+            assert!(jobs.project(&mut done));
+            bridge.insert_result(&mut done);
+            assert_eq!(done["result"]["details"]["backgroundStatus"], status);
+            assert_eq!(done["isError"], status == "failed");
+            log.push_str(&format!("{done}\n"));
+            if early {
+                log.push_str(&format!("{echo}\n"));
+            }
+            fs::write(dir.path().join("late.txt"), "unrelated later edit\n").unwrap();
+            let summary = parse_jsonl_file_changes(&log, "task", "exec", root, root, false);
+            assert_eq!((summary.total_files, summary.total_additions), (1, 1), "{log}");
+            let diff = compute_transcript_file_diff(&log, "late.txt", root, root, false, 100).unwrap();
+            assert!(diff.lines.iter().any(|line| line.kind == DiffLineKind::Added && line.text == "OK"));
+        }
+    }
 
     #[test]
     fn tool_file_evidence_drives_summary_and_diff_with_delayed_tool_events() {

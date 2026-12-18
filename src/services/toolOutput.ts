@@ -1,6 +1,36 @@
+import type { TranscriptItem } from "../types";
+
 /** Display-only limit. Agent tool results and saved Pi sessions are not trimmed. */
 export const TOOL_OUTPUT_PREVIEW_BYTES = 100 * 1024;
 const ELLIPSIS = "\n...";
+
+interface ResultDetails {
+  truncation?: { truncated?: boolean };
+  backgroundStatus?: unknown;
+  jobId?: unknown;
+}
+
+/** A log path alone also appears in background receipts and complete results. */
+export function toolResultTruncated(details: ResultDetails | undefined, text: string): boolean {
+  return details?.truncation?.truncated ??
+    (text.includes("[Showing lines") || text.includes("[Showing last ") || text.includes("[Output truncated") ||
+      (text.includes("[Line 1 is ") && text.includes("Full output:")));
+}
+
+/** Legacy sessions may only have the plugin's original launch receipt text. */
+export function toolResultStatus(
+  toolName: string, details: ResultDetails | undefined, text: string, failed: boolean,
+): NonNullable<TranscriptItem["status"]> {
+  if (toolName === "bash") {
+    if (details?.backgroundStatus === "stopped") return "interrupted";
+    if (details?.backgroundStatus === "failed") return "error";
+    const receipt = details?.backgroundStatus === "launched" ||
+      (typeof details?.jobId === "string" && details.jobId.length > 0) ||
+      (!details?.backgroundStatus && text.startsWith("Started background bash job ") && text.includes("\nFull output: "));
+    if (!failed && receipt) return "background";
+  }
+  return failed ? "error" : "success";
+}
 
 /** Scan only the bounded prefix, without encoding/copying a giant whole string. */
 export function truncateToolText(text: string): { text: string; truncated: boolean } {

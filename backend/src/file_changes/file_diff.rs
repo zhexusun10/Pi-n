@@ -969,6 +969,9 @@ impl TranscriptDiffAccumulator {
             let Some(event_type) = event["type"].as_str() else {
                 continue;
             };
+            if super::operations::is_background_receipt(&event) {
+                continue;
+            }
             self.track_bash_coverage(&event, worktree, repository);
 
             match event_type {
@@ -1156,6 +1159,9 @@ impl TranscriptDiffAccumulator {
         let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
             return;
         };
+        if super::operations::is_background_receipt(&event) {
+            return;
+        }
         self.track_bash_coverage(&event, worktree, repository);
         if event["type"] != "tool_execution_end" {
             return;

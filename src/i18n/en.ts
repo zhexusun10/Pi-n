@@ -520,6 +520,7 @@ export const en: Record<string, string> = {
   "执行中...": "Running...",
   "完成": "Completed",
   "完成（已截断）": "Completed (Truncated)",
+  "已转后台": "Started in background",
   "包含警告/错误": "Contains warnings/errors",
   "失败 (Exit {0})": "Failed (Exit {0})",
   "复制调用参数与结果": "Copy arguments and results",

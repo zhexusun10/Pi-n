@@ -83,9 +83,11 @@ test('standalone command discovery loads user extensions, bundled commands and M
   const timeoutResult = await poll(host, timeoutCmd, state => state.status === 'complete');
   assert.ok(timeoutResult.events.some((event: any) => /90s/.test(event.message ?? '')));
   assert.equal(JSON.parse(readFileSync(join(paths.own, 'pi-timeout.json'), 'utf8')).defaultTimeoutSeconds, 90);
+  const disableBg = await start(host, '', '/bg off');
+  await poll(host, disableBg, state => state.status === 'complete');
   const bgCmd = await start(host, '', '/bg');
   const bgResult = await poll(host, bgCmd, state => state.status === 'complete');
-  assert.match(dialog(bgResult, 'notify').message, /No running background bash jobs/);
+  assert.equal(dialog(bgResult, 'notify').message, 'Background jobs for new sessions: off');
   const nodeCatalog: any = await host.dispatch({ operation: 'catalog', repository: paths.a, nodeScope: true });
   assert.ok(!nodeCatalog.commands.some((item: any) => item.name === 'bg'));
   const timeout = { repository: paths.a, instance: host.instance, commandId: randomUUID() };

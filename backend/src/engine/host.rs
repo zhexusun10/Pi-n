@@ -129,9 +129,58 @@ pub(super) struct BackgroundBash {
     pub(super) active: bool,
     pub(super) waking: bool,
     notice: Option<crate::activity::ActivityGuard>,
+    calls: HashMap<String, String>,
+    early: HashMap<String, Value>,
 }
 
 impl BackgroundBash {
+    // The extension may finish while Pi is still running asynchronous tool_result
+    // hooks. In that case replace the delayed receipt instead of ending the card
+    // before it has been launched. This projection never goes back to Pi.
+    pub(super) fn project(&mut self, event: &mut Value) -> bool {
+        let (id, mut result) = match event["type"].as_str() {
+            Some("pi_n_bash_finished") => {
+                let Some(job) = event["jobId"].as_str() else { return false };
+                let Some(id) = self.calls.remove(job) else {
+                    self.early.insert(job.to_owned(), event.take());
+                    return false;
+                };
+                (id, event.take())
+            }
+            Some("tool_execution_end") if event["toolName"] == "bash"
+                && event["result"]["details"]["piNBackgroundPending"] == true =>
+            {
+                let (Some(job), Some(id)) = (
+                    event["result"]["details"]["jobId"].as_str(),
+                    event["toolCallId"].as_str(),
+                ) else { return true };
+                let Some(result) = self.early.remove(job) else {
+                    self.calls.insert(job.to_owned(), id.to_owned());
+                    return true;
+                };
+                (id.to_owned(), result)
+            }
+            Some("agent_settled") => {
+                // Nested tools may have no top-level card to update.
+                self.early.clear();
+                return true;
+            }
+            _ => return true,
+        };
+        *event = serde_json::json!({
+            "type": "tool_execution_end", "toolName": "bash", "toolCallId": id,
+            "isError": result["status"] == "failed", "durationMs": result["durationMs"],
+            "result": {
+                "content": [{"type": "text", "text": result["text"].take()}],
+                "details": {
+                    "backgroundStatus": result["status"], "exitCode": result["exitCode"],
+                    "truncation": {"truncated": result["truncated"] == true},
+                }
+            }
+        });
+        true
+    }
+
     pub(super) fn holds_rpc(&self, failed: bool) -> bool {
         // Failed turns shut down remaining commands, but never detach in the
         // middle of an already requested wake, even if the prior turn failed.

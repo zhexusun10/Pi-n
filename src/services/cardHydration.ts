@@ -1,5 +1,5 @@
 import type { TranscriptItem } from "../types";
-import { toolOutputPreview, truncateToolArgs } from "./toolOutput";
+import { toolOutputPreview, toolResultTruncated, truncateToolArgs } from "./toolOutput";
 
 /** Threshold below which expanding an `ActivitySummaryRow` eagerly hydrates all
  * omitted children in parallel with its 260ms open animation; larger groups
@@ -26,6 +26,9 @@ export interface HydratedCardPatch {
 export function hydrationKeyForItem(item: TranscriptItem): string | null {
   const sourcePrefix = item.source ? `${item.source}:` : "";
   if (item.type === "tool_call") {
+    // The launch receipt and final result share a call ID but have distinct
+    // bodies. An in-flight receipt fetch must never overwrite the final one.
+    if (item.toolCallId && item.status === "background") return `${sourcePrefix}receipt:${item.toolCallId}`;
     if (item.toolCallId) return `${sourcePrefix}tool:${item.toolCallId}`;
     const range = item.rawResultRange ?? item.rawArgsRange;
     if (range) return `${sourcePrefix}tool_range:${range[0]}:${range[1]}`;
@@ -147,8 +150,7 @@ function mergeToolResultPatch(
     ...prev,
     result: preview.text,
     exitCode: effectiveExitCode,
-    truncated: !!(result?.details?.truncation?.truncated ||
-      preview.text.includes("[Showing lines") || preview.text.includes("Full output:")),
+    truncated: toolResultTruncated(result?.details, preview.text),
     isError: !!failed,
     durationMs: typeof durationMs === "number" ? durationMs : prev.durationMs,
     resultOmitted: false,
@@ -299,7 +301,7 @@ export function applyHydratedCardPatches(
       ...(patch?.exitCode !== undefined ? { exitCode: patch.exitCode } : {}),
       ...(patch?.truncated !== undefined ? { truncated: item.truncated || patch.truncated } : {}),
       ...(patch?.isError !== undefined ? { isError: patch.isError } : {}),
-      ...(patch?.durationMs !== undefined ? { durationMs: patch.durationMs } : {}),
+      ...(item.status !== "background" && patch?.durationMs !== undefined ? { durationMs: patch.durationMs } : {}),
       argsOmitted: argsOmitted || undefined,
       resultOmitted: resultOmitted || undefined,
       bodyOmitted: bodyOmitted || undefined,

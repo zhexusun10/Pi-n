@@ -2117,6 +2117,9 @@ fn run_turn(
                 // outbound display log is projected; Pi's session/tool context
                 // is untouched and old persisted byte ranges are not rewritten.
                 if let Some(event) = event.as_mut() {
+                    if allow_background && !background.project(event) {
+                        continue;
+                    }
                     if let Some(object) = event.as_object_mut() {
                         object.remove(crate::file_changes::operations::FIELD);
                         object.remove(crate::file_changes::operations::INCOMPLETE);

@@ -17,6 +17,7 @@ import {
   CheckCircle2,
   AlertCircle,
   AlertTriangle,
+  ArrowUpRight,
   Loader2,
   Copy,
   Check,
@@ -24,7 +25,7 @@ import {
 import { TranscriptItem } from "../types";
 import { formatToolDuration } from "../utils/toolTiming";
 import { copyTextToClipboard } from "../services/externalLink";
-import { truncateToolText } from "../services/toolOutput";
+import { toolResultTruncated, truncateToolText } from "../services/toolOutput";
 import { syncOverscrollContainment } from "../services/transcriptScroll";
 import { observeElementResize } from "../services/sharedResizeObserver";
 
@@ -142,10 +143,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
     // Only the tool's own result truncation matters here. Bounded previews for
     // display (the 100 KiB result/argument cap) are an implementation detail and
     // must not present the tool call as truncated.
-    const isTruncated = useMemo(() => {
-      return !!(item.truncated ||
-        resultText.includes("[Showing lines") || resultText.includes("Full output:"));
-    }, [item.truncated, resultText]);
+    const isTruncated = item.truncated ?? toolResultTruncated(undefined, resultText);
 
     // Detect masked subcommand step errors or real test failures (avoiding false positives from mere word FAIL)
     const hasSubcommandWarning = useMemo(() => {
@@ -303,13 +301,19 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
                   <span>{t("已中断")}</span>
                 </span>
               )}
-              {status !== "running" && status !== "interrupted" && !isError && !hasSubcommandWarning && (
+              {status === "background" && (
+                <span className="tool-status background">
+                  <ArrowUpRight size={13} />
+                  <span>{t("已转后台")}</span>
+                </span>
+              )}
+              {status === "success" && !isError && !hasSubcommandWarning && (
                 <span className="tool-status success">
                   <CheckCircle2 size={13} />
                   <span>{isTruncated ? t("完成（已截断）") : t("完成")}</span>
                 </span>
               )}
-              {status !== "running" && status !== "interrupted" && !isError && hasSubcommandWarning && (
+              {status === "success" && !isError && hasSubcommandWarning && (
                 <span className="tool-status warning">
                   <AlertTriangle size={13} />
                   <span>{t("包含警告/错误")}</span>
@@ -340,7 +344,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
 
           <CollapsibleCardBody expanded={isExpanded}>{() => (
             <div className="tool-call-body">
-              {toolName === "bash" && (
+              {toolName === "bash" && status !== "background" && (
                 <div className="tool-meta-bar">
                   {exitCode !== null && (
                     <div className="tool-meta-item">

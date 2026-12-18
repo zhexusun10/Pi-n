@@ -12,7 +12,7 @@ import {
   resetNoticeCacheTracking,
   type NoticeTrackerState,
 } from "./transcriptNotices";
-import { toolOutputPreview, truncateToolArgs } from "./toolOutput";
+import { toolOutputPreview, toolResultStatus, toolResultTruncated, truncateToolArgs } from "./toolOutput";
 import { findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
 import { settleInterruptedItems } from "./transcriptSettle";
@@ -282,8 +282,13 @@ export function parseTranscriptChunkLines(
     const exitCode = typeof rawExitCode === "number" ? rawExitCode : null;
     const failed = Boolean(isError || result?.isError || (exitCode !== null && exitCode !== 0));
     const resolvedToolName = toolNameUpdate(matched.toolName, toolName);
+    const status = toolResultStatus(resolvedToolName, result?.details, resultText, failed);
+    // Prepending older pages can encounter a launch receipt after the final
+    // result is already in the retained tail. Never rewind that card.
+    if (inTail && status === "background" && matched.result !== undefined) return;
     const resultOmitted = Boolean(resultMeta?.resultOmitted && !resultText);
-    const rawResultRange = resultOmitted ? (matched.rawResultRange ?? resultMeta?.rawResultRange) : undefined;
+    const previousRange = matched.status === "background" ? undefined : matched.rawResultRange;
+    const rawResultRange = resultOmitted ? (previousRange ?? resultMeta?.rawResultRange) : undefined;
     const bodyOmitted = Boolean(matched.argsOmitted || resultOmitted);
     const updated = {
       ...matched,
@@ -295,13 +300,12 @@ export function parseTranscriptChunkLines(
       // belongs here. A bounded UI/log preview and the projection's
       // `details.truncated` marker must not imply the tool result itself was
       // truncated.
-      truncated: !!(resultMeta?.truncated || result?.details?.truncation?.truncated ||
-        resultText.includes("[Showing lines") || resultText.includes("Full output:")),
-      isError: !!failed,
-      status: failed ? "error" as const : "success" as const,
-      durationMs: typeof durationMs === "number" ? durationMs : matched.durationMs,
+      truncated: status !== "background" && !!(resultMeta?.truncated || toolResultTruncated(result?.details, resultText)),
+      isError: status === "error",
+      status,
+      durationMs: status === "background" ? undefined : typeof durationMs === "number" ? durationMs : matched.durationMs,
       ...(state.source ? { source: state.source } : {}),
-      ...(rawResultRange ? { rawResultRange } : {}),
+      rawResultRange,
       ...(resultOmitted ? { resultOmitted: true } : { resultOmitted: undefined }),
       ...(bodyOmitted ? { bodyOmitted: true } : { bodyOmitted: undefined }),
       ...(resultMeta?.subcommandWarning ? { subcommandWarning: true } : {}),

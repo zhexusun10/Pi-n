@@ -2,6 +2,7 @@ import type { PlanStreamEvent, PlannerAgentEvent, Snapshot } from "../../../type
 import { PlannerGraphEditQueue, plannerEdgeEdits, plannerNodeEdits } from "../../../lib/plannerGraphEdits";
 import { closeThinkingItems, finishThinkingTags, visitThinkingTagDelta, type ThinkingTagState } from "../../../services/thinkingTranscript";
 import { plannerContentSteerId } from "../../../services/plannerText";
+import { toolResultTruncated } from "../../../services/toolOutput";
 import {
   applyPlannerAssistantMessageEnd, applyPlannerCompaction, applyPlannerEntryAppended, applyPlannerExtensionError,
   applyPlannerGraphEditsToState, applyPlannerTextDelta, applyPlannerThinkingUpdate, applyPlannerToolCallUpdate,
@@ -111,7 +112,7 @@ export function createPlannerTurn() {
         const text = (result?.content ?? []).filter(part => part.type === "text").map(part => part.text).join("\n");
         const exitCode = typeof result?.details?.exitCode === "number" ? result.details.exitCode : null;
         const isError = !!(event.isError || result?.isError || (exitCode !== null && exitCode !== 0));
-        const truncated = !!(result?.details?.truncation?.truncated || text.includes("[Showing lines") || text.includes("Full output:"));
+        const truncated = toolResultTruncated(result?.details, text);
         const key = toolKey(toolCallId, toolName);
         const args = event.args ?? pending.get(key) ?? {};
         pending.delete(key);

@@ -916,6 +916,45 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
   }
 });
 
+test('a reused Direct session reads a standalone timeout change before its next request and keeps its background choice', { timeout: 10_000 }, async t => {
+  const { createHarness, getMessageText, getToolResult } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage, fauxToolCall, getCurrentTools } = await import('../pi/packages/ai/src/index.ts');
+  const previous = process.env.PI_TIMEOUT_SETTINGS;
+  const dir = mkdtempSync(join(tmpdir(), 'pi-n-resident-timeout-'));
+  const file = join(dir, 'timeout.json');
+  process.env.PI_TIMEOUT_SETTINGS = file;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_TIMEOUT_SETTINGS; else process.env.PI_TIMEOUT_SETTINGS = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const harness = await createHarness({ extensionFactories: [
+    { path: bundledSimpleTimeout, factory: await loadBundledSimpleTimeout(createBashTimeoutBridge('direct')) },
+  ] });
+  t.after(() => harness.cleanup());
+  const { session } = harness;
+  await session.bindExtensions({ mode: 'rpc' });
+  harness.setResponses([fauxAssistantMessage('ready'),
+    fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 1' })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage('done'), fauxAssistantMessage('reset')]);
+  const parameters = () => {
+    const bash = getCurrentTools(session.messages).find(tool => tool.name === 'bash')!;
+    return (bash.parameters as { properties: { timeout: { description: string }; background?: object } }).properties;
+  };
+  await session.prompt('first');
+  assert.match(parameters().timeout.description, /default 120s/);
+  const saved = JSON.stringify({ version: 1, defaultTimeoutSeconds: 0.1, backgroundEnabled: false });
+  writeFileSync(file, saved);
+  await session.prompt('second');
+  assert.match(parameters().timeout.description, /default 0\.1s/);
+  assert.ok(parameters().background);
+  assert.match(getMessageText(getToolResult(harness, 'bash')), /Default timeout: Command timed out after 0\.1/);
+  assert.equal(readFileSync(file, 'utf8'), saved, 'refresh must not write settings back');
+  writeFileSync(file, JSON.stringify({ version: 1, defaultTimeoutSeconds: null, backgroundEnabled: false }));
+  await session.prompt('third');
+  assert.match(parameters().timeout.description, /no default timeout/);
+  assert.ok(parameters().background);
+});
+
 test('background Bash waits for compaction and the end of settlement before waking the original session', { timeout: 10_000 }, async t => {
   const { createHarness } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
   const { fauxAssistantMessage } = await import('../pi/packages/ai/src/index.ts');

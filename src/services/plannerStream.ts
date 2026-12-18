@@ -14,6 +14,7 @@ import {
 import { settleInterruptedItems } from "./transcriptSettle";
 import { upsertToolCall, toolNameUpdate } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
+import { toolResultStatus } from "./toolOutput";
 import { appendItemDelta, backfillAssistantText, markAssistantReply, markFirstText } from "./transcriptUpdates";
 import { extensionErrorText } from "./extensionErrors";
 
@@ -325,16 +326,17 @@ export function applyPlannerToolExecutionEnd(
 ): PlannerStreamState {
   const updateTool = (t: TranscriptItem): TranscriptItem => {
     const toolName = toolNameUpdate(t.toolName, pEvent.toolName);
+    const status = toolResultStatus(toolName, pEvent.result?.details, resText, isErr);
     return {
       ...t,
       toolName,
       ...settledFileActivity(t, toolName, pEvent, pEvent.result?.details?.piNCreatedFile, isErr),
       result: resText,
       exitCode,
-      truncated,
-      durationMs: typeof pEvent.durationMs === "number" ? pEvent.durationMs : t.durationMs,
-      isError: isErr,
-      status: isErr ? "error" : "success",
+      truncated: status !== "background" && truncated,
+      durationMs: status === "background" ? undefined : typeof pEvent.durationMs === "number" ? pEvent.durationMs : t.durationMs,
+      isError: status === "error",
+      status,
     };
   };
 

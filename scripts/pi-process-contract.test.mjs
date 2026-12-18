@@ -404,13 +404,14 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
   const agent = join(directory, 'agent');
   mkdirSync(agent);
   const requests = [];
+  let delayedCommand;
   const server = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     requests.push(JSON.parse(Buffer.concat(chunks).toString()).messages);
     const first = requests.length === 1;
     const delta = first ? { role: 'assistant', tool_calls: [
-      'printf inline-done', 'until test -f finish; do sleep 0.05; done; printf job-done', 'exec sleep 30',
+      'printf inline-done', `until test -f finish; do sleep 0.05; done; ${delayedCommand}`, 'exec sleep 30',
     ].map((command, index) => ({ index, id: `job-${index}`, type: 'function',
       function: { name: 'bash', arguments: JSON.stringify({ command, background: true, timeout: 15 }) } })) }
       : { role: 'assistant', content: requests.length === 2 ? 'waiting' : 'resumed' };
@@ -427,6 +428,7 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
     } } }));
     for (const role of ['node', 'planner']) {
       requests.length = 0;
+      delayedCommand = role === 'node' ? 'printf "job-done<&>"; exit 7' : 'printf "%030000d" 1; printf "job-done<&>"';
       rmSync(join(directory, 'finish'), { force: true });
       const child = spawn(process.execPath, [join(root, 'engine/entrypoint.mjs'), '--mode', 'rpc', '--no-session',
         '--no-context-files', '--no-skills', '--no-prompt-templates', '--model', 'background-audit/local'], {
@@ -442,6 +444,9 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
       createInterface({ input: child.stdout }).on('line', line => {
         const event = JSON.parse(line);
         events.push(event);
+        if (event.type === 'extension_ui_request' && event.title === 'pi-n:tool-file-evidence:v1') {
+          child.stdin.write(`${JSON.stringify({ type: 'extension_ui_response', id: event.id, confirmed: true })}\n`);
+        }
         if (event.type === 'agent_settled') {
           if (++settled === 1) prompt('list', '/bg');
           else settleRpc(child, role);
@@ -457,6 +462,22 @@ test('background Bash keeps /bg in the original RPC session and wakes idle Pi ex
       const code = await new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
       const jobs = events.filter(event => event.type === 'pi_n_bash_jobs');
       assert.equal(code, 0, `${role}: ${stderr} ${JSON.stringify(jobs)}`);
+      const receipts = events.filter(e => e.type === 'tool_execution_end' && e.result?.details?.piNBackgroundPending);
+      const finished = events.filter(e => e.type === 'pi_n_bash_finished');
+      assert.equal(receipts.length, 2);
+      assert.equal(finished.length, 2);
+      assert.equal(finished[0].status, 'stopped');
+      assert.equal(finished[1].status, role === 'node' ? 'failed' : 'completed');
+      assert.equal(finished[1].exitCode, role === 'node' ? 7 : 0);
+      assert.equal(finished[1].truncated, role === 'planner');
+      assert.match(finished[1].text, /job-done<&>/);
+      assert.deepEqual(finished.map(e => e.jobId).sort(), receipts.map(e => e.result.details.jobId).sort());
+      assert.ok(events.indexOf(finished[1]) < events.indexOf(jobs.at(-2)));
+      if (role === 'node') {
+        const samples = events.filter(e => e.title === 'pi-n:tool-file-evidence:v1').map(e => JSON.parse(e.message));
+        assert.equal(samples.filter(e => e.phase === 'begin').length, 3);
+        assert.equal(samples.filter(e => e.phase === 'finish').length, 1, 'only the inline command finishes on tool_result');
+      }
       assert.deepEqual(jobs.map(event => [event.pending, event.waking]), [[1, false], [2, false], [1, false], [0, true], [0, false]]);
       assert.ok(events.indexOf(jobs.at(-2)) < events.findLastIndex(event => event.type === 'agent_start'),
         'the wake reservation must precede the new turn');

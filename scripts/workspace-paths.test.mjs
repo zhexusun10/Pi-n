@@ -127,8 +127,13 @@ test('literal shell mapping preserves quoting, external paths and opaque content
     const alias = join(root, 'alias');
     const fancy = createWorkspacePaths(workspace, fancySource, alias);
     const escaped = fancySource.replaceAll(' ', '\\ ');
+    writeFileSync(join(fancySource, 'marker'), 'SOURCE');
+    writeFileSync(join(workspace, '[x] file.txt'), 'NODE');
+    writeFileSync(join(workspace, 'x file.txt'), 'OTHER');
     for (const command of [
       `cat ${escaped}/marker`,
+      `cat ${escaped}/mark*`,
+      `cat ${escaped}/'[x]'\\ *.txt`,
       `cat ${quote(fancySource + '/marker')}`,
       `ROOT=${escaped}; cat "$ROOT/marker"`,
       `cat ${alias}/marker`,
@@ -402,6 +407,7 @@ test('macOS system aliases select the private workspace without probing the sour
       assert.equal(paths.physical(url), expected);
       assert.equal(paths.command(`cat '${input}'`), `cat '${expected}'`);
       assert.equal(paths.command(`cat ${operand}/*.txt`), `cat '${workspace}'/*.txt`);
+      assert.equal(paths.command(`cat ${operand.normalize('NFD')}/*.txt`), `cat '${workspace}'/*.txt`);
       assert.equal(paths.command(`echo ${url}`), `echo ${pathToFileURL(expected).href}`);
       assert.equal(paths.visible(input), `./${suffix}`);
       assert.equal(paths.visible(join(temp, 'private node', suffix)), `./${suffix}`);

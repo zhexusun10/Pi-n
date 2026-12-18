@@ -289,7 +289,8 @@ button.transcript-error-toggle {
   transition: transform 0.15s ease;
 }
 
-.tool-status.running {
+.tool-status.running,
+.tool-status.background {
   color: var(--running-status-color);
 }
 
