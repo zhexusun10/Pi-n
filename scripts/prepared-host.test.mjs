@@ -350,7 +350,21 @@ test('prepared Planner and Node roles bind real isolated sessions; paths, extens
     const bashSources = join(directory, 'bash-sources.jsonl');
     for (const path of [source, other, agent, join(global, 'extensions')]) await mkdir(path, { recursive: true });
     const probePath = join(global, 'extensions/probe.ts');
-    await writeFile(probePath, `import { appendFileSync } from 'node:fs';\nexport default function(pi) { appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ role: process.env.PI_N_MODE, agentKind: process.env.PI_N_AGENT_KIND, run: process.env.PI_N_ACTIVE_RUN_ID, execution: process.env.PI_N_NODE_EXECUTION_ID, nodeName: process.env.PI_N_NODE_NAME, graph: process.env.PI_N_GRAPH_PATH, continuation: process.env.PI_N_CONTINUE_INTERRUPTED, feedback: process.env.PI_N_FEEDBACK_SOURCE, unremovableNodes: process.env.PI_N_UNREMOVABLE_NODES }) + '\\n'); pi.on('session_start', () => appendFileSync(${JSON.stringify(bashSources)}, JSON.stringify({ role: process.env.PI_N_MODE, agentKind: process.env.PI_N_AGENT_KIND, bash: pi.getAllTools().find(tool => tool.name === 'bash')?.sourceInfo }) + '\\n')); }`);
+    // The timeout plugin binds during session_start, after external extensions.
+    // Inspect the final tool selection once per prompt, before the first model request.
+    await writeFile(probePath, `import { appendFileSync } from 'node:fs';
+export default function(pi) {
+  const env = process.env;
+  const identity = { role: env.PI_N_MODE, agentKind: env.PI_N_AGENT_KIND };
+  appendFileSync(${JSON.stringify(marker)}, JSON.stringify({
+    ...identity, run: env.PI_N_ACTIVE_RUN_ID, execution: env.PI_N_NODE_EXECUTION_ID,
+    nodeName: env.PI_N_NODE_NAME, graph: env.PI_N_GRAPH_PATH, continuation: env.PI_N_CONTINUE_INTERRUPTED,
+    feedback: env.PI_N_FEEDBACK_SOURCE, unremovableNodes: env.PI_N_UNREMOVABLE_NODES,
+  }) + '\\n');
+  pi.on('agent_start', () => appendFileSync(${JSON.stringify(bashSources)}, JSON.stringify({
+    ...identity, bash: pi.getAllTools().find(tool => tool.name === 'bash')?.sourceInfo,
+  }) + '\\n'));
+}`);
     const { pathKey } = await import('../engine/path-identity.mjs');
     await writeFile(join(agent, 'extensions.json'), JSON.stringify({ overrides: { [pathKey(probePath)]: true } }));
     await new Promise(completed => server.listen(0, '127.0.0.1', completed));
@@ -361,6 +375,7 @@ test('prepared Planner and Node roles bind real isolated sessions; paths, extens
       models: ['planner', 'node'].map(model),
     } } }));
     const env = { ...process.env, PI_CODING_AGENT_DIR: agent, PI_N_GLOBAL_PI_AGENT_DIR: global,
+      PI_TIMEOUT_SETTINGS: join(agent, 'pi-timeout.json'),
       PI_N_ISOLATED_PI_MODELS: '1', PI_OFFLINE: '1', PI_N_ACTIVE_RUN_ID: 'outer-must-not-leak',
       PI_N_AGENT_KIND: 'outer-agent-kind-must-not-leak',
       PI_N_GRAPH_PATH: join(other, 'outer-graph.json'), PI_N_NODE_NAME: 'outer-node-must-not-leak',
@@ -377,6 +392,11 @@ test('prepared Planner and Node roles bind real isolated sessions; paths, extens
     assert.deepEqual(await readdir(source), [], 'process preparation must not snapshot or alter the project');
     await assert.rejects(readFile(marker), { code: 'ENOENT' }, 'extension factories must not run before binding');
     await assert.rejects(readFile(join(agent, 'sessions')), { code: 'ENOENT' });
+    const checkBash = (body, background) => {
+      const bash = body.tools.find(tool => tool.function.name === 'bash').function;
+      assert.match(bash.parameters.properties.timeout.description, /session/i);
+      assert.equal(Object.hasOwn(bash.parameters.properties, 'background'), background);
+    };
     const sessionIds = [];
     let plannerBinding;
     let nodeBinding;
@@ -434,6 +454,7 @@ test('prepared Planner and Node roles bind real isolated sessions; paths, extens
       assert.deepEqual(errors, []);
       assert.equal(requests.length, before + (role === 'planner' ? 3 : 1));
       const body = requests[before];
+      checkBash(body, true);
       const text = content => typeof content === 'string' ? content : (content ?? []).map(part => part.text ?? '').join('\n');
       assert.ok(body.messages.some(message => message.role === 'user' && text(message.content) === `SENTINEL-${role}`));
       const system = body.messages.filter(message => ['system', 'developer'].includes(message.role)).map(message => text(message.content)).join('\n');
@@ -557,6 +578,7 @@ test('prepared Planner and Node roles bind real isolated sessions; paths, extens
     assert.equal(sourceNodeState.success, true, sourceNode.diagnostics);
     sourceNode.child.stdin.write(`${JSON.stringify({ id: 'source-node-prompt', type: 'prompt', message: 'SENTINEL-source-direct-node' })}\n`);
     await sourceNode.wait(() => sourceNode.events.find(event => event.type === 'agent_settled'));
+    checkBash(requests.at(-1), false);
     const sourceNodeSystem = requests.at(-1).messages
       .filter(message => ['system', 'developer'].includes(message.role)).map(message => message.content).join('\n');
     assert.match(sourceNodeSystem, /Show file paths clearly when working with files/);
