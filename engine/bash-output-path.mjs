@@ -8,7 +8,7 @@ let sessionDirectory;
 
 // An RPC process belongs to one session. Prewarmed processes and home drafts
 // learn their persistent directory only when the backend binds the task.
-/** @param {import('../pi/packages/coding-agent/src/cli/args.ts').Args} args */
+/** @param {Pick<ReturnType<typeof import('./pi-compat.ts').parsePiArgs>, 'mode' | 'sessionDir' | 'noSession'>} args */
 export function bindBashOutputDirectory({ mode, sessionDir, noSession }) {
   sessionDirectory = mode === 'rpc' && !noSession && sessionDir && isAbsolute(sessionDir)
     ? sessionDir : undefined;
