@@ -292,6 +292,7 @@ pub(super) fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::ChildReaper;
 
     struct Cleanup;
     impl Drop for Cleanup {
@@ -368,6 +369,7 @@ mod tests {
             // Concurrent native SDK imports can be slow on hosted Windows.
             schedule(&config, role, false, Duration::from_secs(90)).unwrap();
         }
+        let mut hosts = Vec::new();
         for role in [PiRole::Planner, PiRole::NodeAgent] {
             // Include command construction, spawn, handshake and pool teardown;
             // racing an outer wait against the same RPC deadline hides errors.
@@ -386,9 +388,30 @@ mod tests {
             })
             .unwrap_or_else(|| panic!("{} was not ready with a late-selected model", role.name()));
             assert!(claim_source(&config, role, &repository, false).is_none());
-            let (mut child, _stdout, _stderr, _tree, _, _) = process.commit();
+            let (mut child, stdout, stderr, tree, _, _) = process.commit();
+            // Signal EOF to both hosts before waiting for either. A sibling
+            // holding a pipe writer can otherwise keep the first host alive.
             drop(child.stdin.take());
-            assert!(child.wait().unwrap().success());
+            hosts.push((role, ChildReaper::new(child, tree), stdout, stderr));
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        for (role, mut host, _stdout, _stderr) in hosts {
+            // Keep the reaper armed for both hosts if the test fails or times out.
+            let child = host.as_mut();
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{} prewarm host (pid {}) did not exit after stdin EOF",
+                    role.name(),
+                    child.id(),
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            host.tree.mark_reaped_if_empty();
+            assert!(status.success(), "{} prewarm host exited with {status}", role.name());
         }
         assert_eq!(std::fs::read_dir(&repository).unwrap().count(), 0);
     }
