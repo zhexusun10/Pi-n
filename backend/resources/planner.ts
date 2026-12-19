@@ -390,6 +390,30 @@ export default function piNPlanner(pi: ExtensionAPI) {
       };
     }
   };
+
+  // Planner's custom preamble replaces Pi's generated rules. Restore Code Mode's
+  // guidance after tool activation (including MCP auto-activation), for requests only.
+  pi.on("context_with_system", ({ messages }) => {
+    if (!pi.getActiveTools().includes("codemode")) return;
+    const guidelines = pi.getAllTools().find(tool => tool.name === "codemode")?.promptGuidelines;
+    if (!guidelines?.length) return;
+    let changed = false;
+    const projected = messages.map(message => {
+      if (message.role !== "system" || !message.sections?.preamble) return message;
+      const { preamble, rules } = message.sections;
+      const missing = guidelines.filter(rule => !preamble.includes(rule) && !rules?.includes(rule));
+      if (!missing.length) return message;
+      const bullets = missing.map(rule => `- ${rule}`).join("\n");
+      const end = preamble.lastIndexOf("</rules>");
+      const updated = end < 0
+        ? `${preamble}\n\n<rules>\n${bullets}\n</rules>`
+        : `${preamble.slice(0, end).trimEnd()}\n${bullets}\n${preamble.slice(end)}`;
+      changed = true;
+      return { ...message, sections: { ...message.sections, preamble: updated } };
+    });
+    return changed ? { messages: projected } : undefined;
+  });
+
   // Pi reports finalized calls even when argument validation prevented execute().
   // Remember only identifiable node targets within this assistant turn. Never
   // infer a dependency on the last error, parse compiler prose, or retain tasks.

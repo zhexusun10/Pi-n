@@ -192,28 +192,79 @@ pub(super) fn open_regular_file_limited(
     Ok(file)
 }
 
+fn preview_name(relative: &Path) -> ApiResult<String> {
+    let name = crate::file_changes::file_diff::validate_relative_diff_path(
+        relative.to_str().ok_or("Invalid workspace path")?,
+    )?;
+    if name.contains(':') || name.chars().any(char::is_control) {
+        return Err("Invalid workspace path".into());
+    }
+    Ok(name)
+}
+
+// Only the read-only sidebar accepts external paths. Walk from the local
+// volume root so a model-supplied parent directory cannot hide a symlink.
+fn external_preview_target(path: &Path) -> ApiResult<(String, PathBuf)> {
+    #[cfg(windows)]
+    if !matches!(path.components().next(), Some(std::path::Component::Prefix(p))
+        if matches!(p.kind(), std::path::Prefix::Disk(_)))
+    {
+        return Err("Invalid workspace path".into());
+    }
+    #[cfg(target_os = "linux")]
+    if path.starts_with("/proc") || path.starts_with("/sys") || path.starts_with("/dev") {
+        return Err("Invalid workspace path".into());
+    }
+    let root = path.ancestors().last().ok_or("Invalid workspace path")?;
+    // macOS exposes these system directories as aliases under /private.
+    #[cfg(target_os = "macos")]
+    let root = ["/tmp", "/var", "/etc"]
+        .into_iter()
+        .map(Path::new)
+        .find(|alias| path.starts_with(alias))
+        .unwrap_or(root);
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| "Invalid workspace path")?;
+    preview_name(relative)?;
+    let target = crate::path_safety::real_child_path(root, path, true)
+        .ok()
+        .flatten()
+        .ok_or_else(|| ApiError::missing("文件不存在或无法读取。"))?;
+    let display = path.to_str().ok_or("Invalid workspace path")?;
+    Ok((display.replace(std::path::MAIN_SEPARATOR, "/"), target))
+}
+
 fn preview_target(roots: &[PathBuf], raw: &str) -> ApiResult<(String, PathBuf)> {
-    use crate::file_changes::file_diff::validate_relative_diff_path;
-    // An absolute Markdown destination is only a spelling of a path inside
-    // this Run. Strip a trusted prefix, never canonicalize a supplied child.
-    let path = Path::new(raw);
+    if raw.starts_with("//") || raw.starts_with('\\') {
+        return Err("Invalid workspace path".into());
+    }
+    let path = if let Some(rest) = raw.strip_prefix("~/") {
+        let home = crate::native::home_dir()
+            .filter(|home| home.is_absolute())
+            .ok_or("Home directory unavailable")?;
+        home.join(preview_name(Path::new(rest))?)
+    } else {
+        PathBuf::from(raw)
+    };
     let relative = if path.is_absolute() {
-        roots
+        // Keep execution precedence for absolute references inside the Run.
+        let relative = roots
             .iter()
             .filter_map(|root| {
                 path.strip_prefix(root)
                     .ok()
                     .or_else(|| path.strip_prefix(root.canonicalize().ok()?).ok())
             })
-            .min_by_key(|rel| rel.as_os_str().len())
-            .ok_or_else(|| ApiError::missing(FILE_MISSING))?
+            .min_by_key(|rel| rel.as_os_str().len());
+        let Some(relative) = relative else {
+            return external_preview_target(&path);
+        };
+        relative
     } else {
-        path.strip_prefix(".").unwrap_or(path)
+        path.strip_prefix(".").unwrap_or(&path)
     };
-    let mut name = validate_relative_diff_path(relative.to_str().ok_or("Invalid workspace path")?)?;
-    if name.contains(':') || name.chars().any(char::is_control) {
-        return Err("Invalid workspace path".into());
-    }
+    let mut name = preview_name(relative)?;
     let target = match resolve_open_file_target(roots, &name) {
         Ok(target) => target,
         Err(missing) if raw == name && !name.contains('/') => {
@@ -239,7 +290,7 @@ fn preview_target(roots: &[PathBuf], raw: &str) -> ApiResult<(String, PathBuf)> 
             if matches.next().is_some() {
                 return Err("工作区中有多个同名文件，请使用完整路径。".into());
             }
-            name = validate_relative_diff_path(&found)?;
+            name = preview_name(Path::new(&found))?;
             resolve_open_file_target(std::slice::from_ref(root), &name)?
         }
         Err(error) => return Err(error),

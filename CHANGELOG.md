@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Click a local file path in an assistant reply to preview files outside the workspace in the **File changes** sidebar, including reports saved to `/tmp` or `~/Desktop`.
+
 ### Fixed
 
+- Planner now receives Pi’s guidance to batch independent tool calls, chain operations, and filter large results when Code Mode is active.
+- Direct and Compile sessions keep their initial Code Mode across reloads and restarts. Changing the default or connecting an MCP server later no longer switches the session’s tool declarations between script and direct calls.
+- Fixed flickering file icons in Markdown replies on macOS and preserved transparent backgrounds on icons such as `CHANGELOG.md`.
 - Fixed a white flash when resizing the desktop window in dark mode on macOS and Windows.
 
 ## [2.8.2] - 2026-12-18

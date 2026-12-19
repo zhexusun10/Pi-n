@@ -15,7 +15,7 @@ In **Settings → Compile mode settings**, **Enable Feedback** defaults off; the
 
 ## Code Mode
 
-Choose a default for new Direct and Compile sessions in **Settings → Harness**. The Merger keeps its fixed tool set.
+Choose a default for new Direct and Compile sessions in **Settings → Harness**. Each session keeps the mode used for its first model request, including after a reload or restart. In Auto, MCP discovery can enable Code Mode before that request, but not later. Start a new session to use a different mode. The Merger keeps its fixed tool set.
 
 | Mode | How the model calls tools |
 |---|---|
@@ -30,7 +30,7 @@ A previously enabled MCP switch maps to Auto. A disabled switch maps to Off. The
 
 Code Mode keeps Pi’s native Bash output and limits. With `pi-simple-timeout` enabled, each Bash call uses the session timeout (initially 120 seconds), including calls inside a background script. Set `/timeout 5m` to change the limit for subsequent commands or `/timeout off` to remove it. An explicit `timeout` in seconds takes precedence for that command. Disabling the plugin removes the default timeout.
 
-In Direct and Planner, scripts start in the foreground by default. When you steer, each running script moves to the background so the agent can handle your instruction without waiting for it to finish. The script continues where it left off, including any Bash calls it’s waiting for. This works even with the Bash plugin disabled. Code Mode disables the Bash `background` parameter and `/bg on|off`. A Bash job started before switching modes can still finish.
+In Direct and Planner, scripts start in the foreground by default. When you steer, each running script moves to the background so the agent can handle your instruction without waiting for it to finish. The script continues where it left off, including any Bash calls it’s waiting for. This works even with the Bash plugin disabled. Code Mode disables the Bash `background` parameter and `/bg on|off`.
 
 To start a script in the background, put `// @options: {"background":true}` on the first line. There is no default script timeout. An optional `timeout_ms` limits the whole script, including time spent in the foreground. For example, this script has a 30-second deadline.
 
@@ -175,6 +175,7 @@ For Compile runs with **Auto Approve** off, inspect tasks and dependencies, then
 | Pause Compile node work | Use the topology's **Pause**; it interrupts active node processes and stops new dispatches for that Run. Pause/Continue is disabled while the Planner is working; use the Planner conversation's **Stop** for that turn. Wait for node pausing to finish before **Continue**. Continuing user-paused work does not count as another attempt. Other Runs are unaffected. |
 | Stop just one conversation | Use that node conversation's **Stop** to interrupt only that node. The Planner conversation's **Stop** cancels only its current Planner turn and leaves running node agents untouched. A run-wide Stop/cancel also cancels planning. |
 | Inspect a changed file and inline diff | Open the **File changes** pane and click any row to expand its **syntax-highlighted inline diff**. Click the row's external-link icon to open the file in your system default application from its execution workspace, Planner workspace, or source repository. Deleted files remain listed with a deleted-file notice and cannot be opened. |
+| Preview a file mentioned in a reply | Click a file reference to read the current file in the **File changes** pane. Relative paths stay within the workspace. For files saved elsewhere, use a local absolute path such as `/tmp/report.md` or a home-relative path such as `~/Desktop/report.md`. A line number jumps to the highlighted line. |
 | Inspect context compaction | When Pi compacts context (manually via `/compact` or automatically on threshold/overflow), a collapsible **Compacted** card appears in the transcript showing token reduction, trigger badge, copyable summary, and tracked modified/read file chips. |
 | Read older execution records | The newest output loads first. Earlier failed or stopped attempts start collapsed; expand their headers to load them. Successful earlier turns stay expanded and load when reached or through **Load history**. Your expand/collapse choices survive new attempts. A slow or failed older read does not hide newer replies; retry is local to that record. |
 

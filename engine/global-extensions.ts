@@ -10,7 +10,7 @@ import { bundledGoalRail } from './goal.ts';
 import {
   parsePiArgs, DefaultPackageManager, SettingsManager, createBashTimeoutBridge,
   createCodemodeExtension, createMcpExtension, composerCommandsExtension, loadBundledSimpleTimeout, loadBundledWebSearch,
-  onNextLoadout, timeoutStartupContext,
+  onNextLoadout, pinCodeMode, restoreCodeMode, timeoutStartupContext,
   type BashTimeoutBridge, type ExtensionAPI, type ExtensionContext, type InlineExtension, type SessionStartEvent,
 } from './pi-compat.ts';
 import { fastId, readExtensionPreferences } from './extension-preferences.mjs';
@@ -365,26 +365,47 @@ export type PreparedExtensions = Awaited<ReturnType<typeof prepareHostExtensions
 // Pi lists Code Mode namespaces before MCP so MCP can skip duplicate listings.
 // MCP then waits for direct servers, which may add tools or activate Code Mode.
 // Keep Pi's own section and its hidden-declaration set in sync for this prompt.
-function discoveryExtensions(mode: CodeMode, directory: string, bridge: BashTimeoutBridge, shared: boolean) {
+function discoveryExtensions(preference: CodeMode, directory: string, bridge: BashTimeoutBridge, shared: boolean) {
+  let mode = preference;
   let startJobs: ((ctx: ExtensionContext) => Promise<void>) | undefined;
   const refresh = new WeakMap<object, () => void>();
   let registration = 0;
   const codemode = (pi: ExtensionAPI) => {
-    if (mode === 'off') return;
-    if (mode !== 'auto') {
-      const activate = () => {
-        const active = pi.getActiveTools();
-        if (!active.includes('codemode')) pi.setActiveTools([...active, 'codemode']);
-      };
-      pi.on('session_start', activate);
-      pi.on('before_agent_start', activate);
-    }
-    const install = createCodemodeExtension(mode === 'auto' ? {} : { mode });
+    const activate = () => {
+      const active = pi.getActiveTools();
+      if (mode !== 'auto' && active.includes('codemode') !== (mode !== 'off')) {
+        pi.setActiveTools(mode === 'off' ? active.filter(name => name !== 'codemode') : [...active, 'codemode']);
+      }
+    };
+    let register: (() => void) | undefined;
+    pi.on('session_start', (_, ctx) => {
+      mode = restoreCodeMode(ctx.sessionManager) ?? preference;
+      if (mode !== 'off') register?.();
+      activate();
+    });
+    pi.on('before_agent_start', activate);
+    // agent_start is after all before_agent_start hooks (including MCP's
+    // first direct-server wait) but before the first provider request.
+    pi.on('agent_start', (_, ctx) => {
+      mode = pinCodeMode(pi, ctx.sessionManager, mode);
+    });
+    const install = createCodemodeExtension({
+      get mode() { return mode === 'auto' || mode === 'off' ? undefined : mode; },
+    });
     if (!shared && bridge.allowBackground) startJobs = ctx => enableScriptJobs(pi, bridge, ctx);
     let next: (() => Promise<void>) | undefined;
+    // Auto needs early registration for Pi's defaultTools and --tools.
+    // For explicit defaults wait for the branch: Off can resume an enabled
+    // session, and an enabled default must not register scripts in an Off one.
+    const api: ExtensionAPI = {
+      ...pi,
+      registerTool(tool) {
+        if (preference === 'auto') pi.registerTool(tool);
+        else register = () => pi.registerTool(tool);
+      },
+    };
     return install({
-      // Keep the script job lifecycle out of the section refresh below.
-      ...withBackgroundCodemode(pi, bridge, shared),
+      ...withBackgroundCodemode(api, bridge, shared),
       on: new Proxy(pi.on, {
         apply(register, _, [name, handler]) {
           if (name !== 'before_agent_start') return Reflect.apply(register, pi, [name, handler]);
@@ -461,7 +482,6 @@ export async function executionResources(args: string[], directory: string, role
   const state = preferences.overrides;
   // The Merger has a fixed allowlist and never mounts Pi's Code Mode or MCP extensions.
   const codeMode = role === 'planner' || role === 'node' ? resolveCodeMode(preferences) : 'auto';
-  const forceCodeMode = codeMode === 'on' || codeMode === 'only';
   const discoverExtensions = !args.includes('--no-extensions') && !args.includes('-ne');
   const discoverSkills = !args.includes('--no-skills') && !args.includes('-ns');
   const simpleTimeoutAllowed = role === 'planner' || role === 'node' || role === 'merger';
@@ -587,7 +607,7 @@ export async function executionResources(args: string[], directory: string, role
       extensionFactories.push({ name: 'codemode', builtin: true, replaceable: true, factory: discovery.codemode });
     } else if (discoverExtensions && codeMode !== 'auto') {
       if (index >= 0) extensions.splice(index, 1);
-      if (forceCodeMode) extensionFactories.push({ name: 'pi-n-codemode', factory: discovery.codemode });
+      extensionFactories.push({ name: 'pi-n-codemode', factory: discovery.codemode });
     }
     if (extensions.includes('builtin:mcp')) {
       extensions.splice(extensions.indexOf('builtin:mcp'), 1);
@@ -611,7 +631,6 @@ export async function executionResources(args: string[], directory: string, role
   // Pi applies the last --exclude-tools. Keep caller exclusions (including
   // Planner write restrictions) and filter the registry used by nested calls.
   const excluded = new Set([...(parsePiArgs(args).excludeTools ?? []), 'grep', 'find', 'ls']);
-  if (codeMode === 'off') excluded.add('codemode');
   const separator = args.indexOf('--');
   const optionsEnd = separator === -1 ? args.length : separator;
   return {

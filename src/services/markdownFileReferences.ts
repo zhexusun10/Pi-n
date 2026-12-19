@@ -27,8 +27,8 @@ export function fileReference(source: string, explicit = false): FileReference |
   }
   const suffix = fileLocation(value);
   const path = value.slice(0, suffix?.index).trimEnd().replace(/\\/g, "/").replace(/^\.\//, "");
-  const relative = path.replace(/^(?:[a-z]:)?\//i, "");
-  if (!relative || /[\x00-\x1f\x7f:?#<>"|*`]/.test(relative) || path.startsWith("~/") ||
+  const relative = path.replace(/^(?:[a-z]:|~)?\//i, "");
+  if (!relative || /[\x00-\x1f\x7f:?#<>"|*`]/.test(relative) ||
       relative.split("/").some(part => !part || /^(?:\.{1,2}|\.git|\.pi-n.*)$/i.test(part))) return;
   const name = path.slice(path.lastIndexOf("/") + 1);
   if (explicit) {
@@ -46,7 +46,7 @@ export function fileReference(source: string, explicit = false): FileReference |
 
 // Consume a whole candidate once. In particular, never restart halfway
 // through a rejected URL or traversal and turn its last segment into a link.
-const proseCandidate = /(?:^|[\s(（【「，。：；、\p{Script=Han}])([a-z0-9_./@+\\:#-]+(?:[ \t]*[(（](?:line\s+|第\s*)\d+(?:\s*行)?[)）])?)(?=$|[\s)）】」，。：；、,;!?\p{Script=Han}]|\.(?:\s|$))/giu;
+const proseCandidate = /(?:^|[\s(（【「，。：；、\p{Script=Han}])((?:~\/)?[a-z0-9_./@+\\:#-]+(?:[ \t]*[(（](?:line\s+|第\s*)\d+(?:\s*行)?[)）])?)(?=$|[\s)）】」，。：；、,;!?\p{Script=Han}]|\.(?:\s|$))/giu;
 
 export function* proseFileReferences(text: string) {
   if (!/\.|Dockerfile|Makefile|Gemfile|Rakefile|LICENSE|README|CHANGELOG/.test(text)) return;

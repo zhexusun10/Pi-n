@@ -221,11 +221,15 @@ test("assistant file previews retain inert targets, including streamed table row
   assert.doesNotMatch(live, /href=/);
   assert.equal(sanitizeHtml('<span data-file-ref="secret.ts">forged</span>'), '<span>forged</span>');
   for (const target of ["//server/x.ts", "file://server/x.ts", "javascript:foo.ts", "..%2Fx.ts", "src/.git/config.ts",
-    "src/.pi-n/state.json", "src/app.ts#L0", "a%00b.ts", "https://example.org/a.ts", "shot.png"]) {
+    "src/.pi-n/state.json", "~/../secret.md", "~//tmp/report.md", "src/app.ts#L0", "a%00b.ts", "https://example.org/a.ts", "shot.png"]) {
     assert.doesNotMatch(cache.render(`[link](${target})`, false), /<span data-file-ref=/, target);
   }
   assert.deepEqual(fileReference("file:///C:/work/src/app.ts#L538C1-L541", true), { path: "C:/work/src/app.ts", line: 538 });
   assert.deepEqual(fileReference("docs/%E4%B8%AD%E6%96%87%20guide.md:42:3", true), { path: "docs/中文 guide.md", line: 42 });
+  assert.match(cache.render("[报告](file:///tmp/report.md#L2)", false), /data-file-ref="file:\/\/\/tmp\/report.md#L2"/);
+  assert.deepEqual(fileReference("~/Desktop/report.md:42"), { path: "~/Desktop/report.md", line: 42 });
+  assert.deepEqual([...proseFileReferences("输出：/tmp/result.log、~/Desktop/report.md")].map(match => match.reference),
+    [{ path: "/tmp/result.log" }, { path: "~/Desktop/report.md" }]);
   const text = "参考：src/foo.rs:7、App.tsx (line 538)，见 README.md。Node.js v1.2.3 https://a.test/b.ts ../foo.ts";
   assert.deepEqual([...proseFileReferences(text)].map(match => match.reference), [
     { path: "src/foo.rs", line: 7 }, { path: "App.tsx", line: 538 }, { path: "README.md" },

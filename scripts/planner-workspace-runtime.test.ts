@@ -36,6 +36,40 @@ test.afterEach(() => {
   Object.assign(process.env, previous);
 });
 
+test('Planner includes the Code Mode guideline once in its own rules only while active', async () => {
+  const { createHarness } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { createCodemodeExtension } = await import('../engine/pi-compat.ts');
+  const { fauxAssistantMessage, getCurrentSystemPrompt } = await import('../pi/packages/ai/src/index.ts');
+  const { default: planner } = await import('../backend/resources/planner.ts');
+  const rule = 'Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.';
+  const base = 'Planner.\n<rules>\n- Existing rule.\n</rules>';
+  const enabled = base.replace('</rules>', `- ${rule}\n</rules>`);
+  let customPrompt = base;
+  const harness = await createHarness({
+    initialActiveToolNames: ['read'],
+    extensionFactories: [planner, createCodemodeExtension(), pi => {
+      pi.on('before_agent_start', event => { event.systemPromptOptions.customPrompt = customPrompt; });
+    }],
+  });
+  try {
+    for (const [mode, promptText] of [
+      ['off', base], ['on', base], ['only', base], ['only', enabled], ['off', base],
+    ] as const) {
+      customPrompt = promptText;
+      harness.settingsManager.applyOverrides({ codemode: { mode: mode === 'only' ? 'only' : 'on' } });
+      harness.session.setActiveToolsByName(mode === 'off' ? ['read'] : ['read', 'codemode']);
+      let prompt = '';
+      harness.setResponses([context => {
+        prompt = getCurrentSystemPrompt(context.messages);
+        return fauxAssistantMessage('done');
+      }]);
+      await harness.session.prompt('probe');
+      assert.ok(prompt.startsWith(mode === 'off' ? base : enabled), prompt);
+      assert.equal(prompt.split(rule).length - 1, mode === 'off' ? 0 : 1);
+    }
+  } finally { harness.cleanup(); }
+});
+
 test('Planner keeps one source binding and never mounts a workspace switch', async () => {
   process.env.PI_N_PLANNER_WRITE_TOOLS = 'true';
   // Even a stale launch environment must not make a private target available.

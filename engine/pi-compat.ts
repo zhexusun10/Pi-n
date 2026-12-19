@@ -13,7 +13,7 @@ export {
 export type { AgentSession, AgentSessionEvent, ExtensionAPI, BashOperations, ExtensionContext, SessionStartEvent, ToolDefinition, AgentToolResult, CodemodeToolDetails } from '../pi/packages/coding-agent/src/index.ts';
 
 export { obj, str } from '../pi/packages/schema/src/index.ts';
-import { contentText, getPromptCacheTtlMs } from '../pi/packages/ai/src/index.ts';
+import { contentText, getCurrentSystemMessage, getPromptCacheTtlMs } from '../pi/packages/ai/src/index.ts';
 export { contentText };
 import type { ScriptJob } from './codemode-background.ts';
 import { writeRawStdout } from '../pi/packages/coding-agent/src/core/output-guard.ts';
@@ -253,6 +253,64 @@ export function sessionForeground(jobs: SessionJobRegistry, manager: object | un
 function steerForeground(session: AgentSession) {
   jobsBySession.get(session)?.foreground.steer(session.agent.state.pendingToolCalls);
 }
+
+type SessionCodeMode = 'off' | 'on' | 'only';
+const codeModeEntry = 'pi-n:code-mode';
+const pinnedCodeModes = new WeakMap<object, SessionCodeMode>();
+type CodeModeSession = Pick<ExtensionContext['sessionManager'], 'getHeader' | 'getBranch'>;
+
+// Pi can reuse a manager when switching files, but each session has its own header.
+const codeModeKey = (manager: CodeModeSession) => manager.getHeader() ?? manager;
+
+export function restoreCodeMode(manager: CodeModeSession) {
+  const branch = manager.getBranch();
+  const saved = branch.find(entry => entry.type === 'custom' && entry.customType === codeModeEntry);
+  let mode: SessionCodeMode | undefined;
+  if (saved?.type === 'custom' && (saved.data === 'off' || saved.data === 'on' || saved.data === 'only')) {
+    mode = saved.data;
+  } else {
+    // Older sessions have only Pi's loadout deltas. In Only, Pi records direct
+    // tools too, but inlines their declarations in the Code Mode section.
+    const system = getCurrentSystemMessage(branch.flatMap(entry => {
+      if (entry.type === 'compaction') return entry.systemMessage ? [entry.systemMessage] : [];
+      return entry.type === 'message' && entry.message.role === 'system' ? [entry.message] : [];
+    }));
+    if (system?.toolsAdded?.length) {
+      const section = system.sections?.codemode ?? '';
+      mode = !system.toolsAdded.some(tool => tool.name === 'codemode') ? 'off'
+        : system.toolsAdded.some(tool => section.includes('### `' + tool.name + '`\n')) ? 'only' : 'on';
+    }
+  }
+  const key = codeModeKey(manager);
+  if (mode) pinnedCodeModes.set(key, mode);
+  else pinnedCodeModes.delete(key);
+  return mode;
+}
+
+export function pinCodeMode(pi: ExtensionAPI, manager: CodeModeSession, preference: SessionCodeMode | 'auto') {
+  const key = codeModeKey(manager);
+  const saved = pinnedCodeModes.get(key);
+  if (saved) return saved;
+  // Store the actual provider surface, not Auto or the current global default.
+  const only = preference === 'only' || (preference === 'auto' && pi.getSettings().codemode?.mode === 'only');
+  const mode = !pi.getActiveTools().includes('codemode') ? 'off' : only ? 'only' : 'on';
+  pi.appendEntry(codeModeEntry, mode);
+  pinnedCodeModes.set(key, mode);
+  return mode;
+}
+
+// Pi applies selectedTools edits, registry refreshes and setActiveTools() here.
+// Keep the existing tool in place (including its order) rather than removing
+// and re-adding it just before a request. Never bypass Pi's registry filters.
+const loadouts = AgentSession.prototype as unknown as { _applyToolLoadout(names: string[]): unknown };
+const applyLoadout = loadouts._applyToolLoadout;
+loadouts._applyToolLoadout = function (this: AgentSession, names) {
+  const mode = pinnedCodeModes.get(codeModeKey(this.sessionManager));
+  if (mode && names.includes('codemode') !== (mode !== 'off')) {
+    names = mode === 'off' ? names.filter(name => name !== 'codemode') : [...names, 'codemode'];
+  }
+  return applyLoadout.call(this, names);
+};
 
 // Pi copies run options on every continuation. Refresh its current section
 // before Pi snapshots the next tool loadout, not the first prompt's stale copy.
@@ -1116,8 +1174,8 @@ export function installQueueIdentity() {
   const createLoopConfig = loop.createLoopConfig;
   loop.createLoopConfig = function (this: Agent, options) {
     const config = createLoopConfig.call(this, options);
-    // The loop captures tool hooks once. Auto may start a script registry
-    // later in this same loop, so bind the hooks here rather than at launch.
+    // The loop captures tool hooks once. Bind to this run's tools after
+    // session startup and first-prompt discovery, not at host launch.
     steerTools.set(this, bindSteerTools(config));
     const prepare = config.prepareNextTurn;
     if (prepare) config.prepareNextTurn = async turn => {

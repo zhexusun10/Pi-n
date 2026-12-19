@@ -937,6 +937,7 @@ export const en: Record<string, string> = {
   "调整文件预览面板宽度": "Resize file preview panel",
   "正在读取文件…": "Reading file…",
   "无法预览文件": "Unable to preview file",
+  "文件不存在或无法读取。": "The file is missing or unreadable.",
   "文件为空": "Empty file",
   "文件太大，无法预览。": "This file is too large to preview.",
   "工作区中有多个同名文件，请使用完整路径。": "Multiple files have this name. Use the full workspace path.",

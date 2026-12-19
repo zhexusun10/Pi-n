@@ -605,7 +605,7 @@ fn open_workspace_file_rejects_missing_files_and_unknown_executions_without_laun
 }
 
 #[test]
-fn workspace_file_preview_reads_scoped_text_without_opening_or_escaping_the_run() {
+fn workspace_file_preview_keeps_relative_paths_scoped_and_reads_external_absolute_paths() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source");
     let worktree = temp.path().join("worktree");
@@ -616,7 +616,8 @@ fn workspace_file_preview_reads_scoped_text_without_opening_or_escaping_the_run(
     write_open_file(&worktree, "src/file.bin", "\0data");
     write_open_file(&worktree, ".git/config", "secret");
     write_open_file(&worktree, ".pi-n/state", "secret");
-    write_open_file(&outside, "secret.txt", "secret");
+    let report = write_open_file(&outside, "report.md", "external report");
+    write_open_file(&worktree, "report.md", "local report");
     fs::File::create(worktree.join("large.txt"))
         .unwrap()
         .set_len(2 * 1024 * 1024 + 1)
@@ -660,10 +661,42 @@ fn workspace_file_preview_reads_scoped_text_without_opening_or_escaping_the_run(
     assert_eq!(read("README").unwrap()["content"], "exact");
     write_open_file(&worktree, "CHANGELOG.md", "changes");
     assert_eq!(read("CHANGELOG").unwrap()["path"], "CHANGELOG.md");
-    for missing in ["docs/README", outside.join("secret.txt").to_str().unwrap()] {
-        let error = read(missing).unwrap_err();
-        assert_eq!(error.code, crate::api_contract::ErrorCode::NotFound);
-        assert_eq!(error.message, "文件或许已不在当前的工作区或仓库中。");
+    let error = read("docs/README").unwrap_err();
+    assert_eq!(error.code, crate::api_contract::ErrorCode::NotFound);
+    assert_eq!(error.message, "文件或许已不在当前的工作区或仓库中。");
+
+    let report_path = report.to_str().unwrap().replace('\\', "/");
+    assert_eq!(
+        read(&report_path).unwrap(),
+        serde_json::json!({"path": report_path, "content": "external report"})
+    );
+    assert_eq!(read("report.md").unwrap()["content"], "local report");
+    #[cfg(unix)]
+    {
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let output = write_open_file(tmp.path(), "输出 file.txt", "temporary output");
+        assert_eq!(
+            read(output.to_str().unwrap()).unwrap()["content"],
+            "temporary output"
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            read(output.canonicalize().unwrap().to_str().unwrap()).unwrap()["content"],
+            "temporary output"
+        );
+    }
+    write_open_file(&outside, ".git/config", "secret");
+    write_open_file(&outside, ".pi-n/state", "secret");
+    crate::path_safety::directory_link(&source, &outside.join("linked"));
+    for path in [
+        outside.clone(),
+        outside.join("missing.md"),
+        outside.join(".git/config"),
+        outside.join(".pi-n/state"),
+        outside.join("linked/src/lib.rs"),
+        outside.join("../worktree/report.md"),
+    ] {
+        assert!(read(path.to_str().unwrap()).is_err(), "{}", path.display());
     }
     assert_eq!(read("src/中文 guide.md").unwrap()["content"], "hello");
     assert!(read("src/file.bin").unwrap()["content"].is_null());
@@ -671,14 +704,15 @@ fn workspace_file_preview_reads_scoped_text_without_opening_or_escaping_the_run(
     assert!(read("lib.rs").is_err());
     crate::path_safety::directory_link(&outside, &worktree.join("linked"));
     for path in [
-        "../outside/secret.txt", "src/../src/lib.rs", ".git/config", ".pi-n/state",
-        "linked/secret.txt", "large.txt", "missing/file.ts", outside.join("secret.txt").to_str().unwrap(),
+        "../outside/report.md", "src/../src/lib.rs", ".git/config", ".pi-n/state",
+        "linked/report.md", "large.txt", "missing/file.ts", "//server/share/report.md",
+        "~/../report.md", "~//tmp/report.md",
     ] {
         assert!(read(path).is_err(), "{path}");
     }
     for body in [
-        serde_json::json!({"runId":"wrong", "path":"src/lib.rs"}),
-        serde_json::json!({"runId":"preview-run", "executionId":"unknown", "path":"src/lib.rs"}),
+        serde_json::json!({"runId":"wrong", "path":report_path}),
+        serde_json::json!({"runId":"preview-run", "executionId":"unknown", "path":report_path}),
         serde_json::json!({"runId":"preview-run", "executionId":"second", "path":"src/中文 guide.md"}),
     ] {
         assert!(get_workspace_file_preview(&body, &service).is_err());

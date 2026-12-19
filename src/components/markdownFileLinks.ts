@@ -1,4 +1,5 @@
 import { createContext } from "react";
+import { fileLinkIcon } from "./markdownFileIcons";
 import { t } from "../i18n";
 import { fileLocation, fileReference, proseFileReferences, type FileReference } from "../services/markdownFileReferences";
 
@@ -13,8 +14,8 @@ function makeLink(element: HTMLElement, { path, line }: FileReference) {
   element.setAttribute("role", "link");
   element.tabIndex = 0;
   element.dataset.filePath = path;
-  // Icon selectors match the destination, not the label or line suffix.
-  element.dataset.fileName = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  // Match the destination, not the label or line suffix.
+  element.prepend(fileLinkIcon(path.slice(path.lastIndexOf("/") + 1).toLowerCase()));
   if (line) element.dataset.fileLine = String(line);
   element.title = line ? `${path}:${line}` : path;
 }
@@ -57,8 +58,8 @@ export function decorateFileLinks(fragment: DocumentFragment) {
     for (const { reference, value, index } of proseFileReferences(text.data)) {
       replacement ??= document.createDocumentFragment();
       const link = document.createElement("span");
-      makeLink(link, reference);
       link.textContent = value;
+      makeLink(link, reference);
       replacement.append(text.data.slice(start, index), link);
       start = index + value.length;
     }

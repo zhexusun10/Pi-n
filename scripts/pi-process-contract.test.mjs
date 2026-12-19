@@ -483,6 +483,34 @@ test('Direct and Compile expose web search up front while MCP uses Code Mode or 
   });
 });
 
+test('Code Mode stays with the session across process restarts and Harness changes', { timeout: 60000 }, async () => {
+  await withProviderAudit('mode-audit', () => ({ content: 'done' }), async ({ directory, agent, run, requests }) => {
+    const open = async (id, codeMode, prompt) => {
+      writeFileSync(join(agent, 'extensions.json'), JSON.stringify({ codeMode, overrides: {} }));
+      const before = requests.length;
+      const args = ['--session-dir', join(directory, 'sessions'), '--session-id', id];
+      if (codeMode === 'auto') args.push('--tools', '+codemode');
+      await run('node', args, prompt, 'serial');
+      assert.equal(requests.length, before + 1);
+      return requests[before];
+    };
+    const scripts = '6816076a-c027-4f14-aa58-17f22416754c';
+    const direct = '6816076a-c027-4f14-aa58-17f22416754d';
+    const automatic = '6816076a-c027-4f14-aa58-17f22416754e';
+    const only = await open(scripts, 'only', 'First script request');
+    const off = await open(direct, 'off', 'First direct request');
+    const both = await open(automatic, 'auto', 'First mixed request');
+    assert.deepEqual(only.tools.map(t => t.function.name), ['codemode']);
+    assert.ok(!off.tools.some(t => t.function.name === 'codemode'));
+    assert.ok(both.tools.some(t => t.function.name === 'codemode') && both.tools.some(t => t.function.name === 'bash'));
+    for (const [id, preference, first] of [[scripts, 'off', only], [direct, 'only', off], [automatic, 'only', both]]) {
+      const resumed = await open(id, preference, 'Follow up');
+      assert.deepEqual(resumed.tools, first.tools);
+      assert.deepEqual(resumed.messages.slice(0, first.messages.length), first.messages);
+    }
+  });
+});
+
 function readSessionEntries(sessionDir) {
   const session = readdirSync(sessionDir).find(name => name.endsWith('.jsonl'));
   return readFileSync(join(sessionDir, session), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));

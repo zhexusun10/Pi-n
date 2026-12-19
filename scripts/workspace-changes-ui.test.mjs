@@ -64,23 +64,35 @@ test("Markdown links use destination icons and hover underlines even with a blac
   try {
     await page.evaluate(() => {
       document.documentElement.dataset.accentColor = "black";
-      window.changesAudit.setPlannerItems([{ id: "links", type: "text", role: "assistant", status: "success",
-        content: "[Source](src/main.RS#L42) lib.rs `docs/guide.md:7` README README.md Button.tsx [Other](logo.unknown)\n\n" +
-          "[**Repository**](https://GitHub.com/example/project) [Gist](https://gist.github.com/example) " +
-          "[GitHub](https://github.com.example.org/) [Docs](https://example.org/github.com)",
-      }]);
+      window.changesAudit.setPlannerItems([
+        { id: "question", type: "text", role: "user", status: "success", content: "Show files" },
+        { id: "links", type: "text", role: "assistant", status: "success",
+          content: "[Source](src/main.RS#L42) lib.rs `docs/guide.md:7` README README.md Button.tsx [Other](logo.unknown) CHANGELOG.md\n\n" +
+            "[**Repository**](https://GitHub.com/example/project) [Gist](https://gist.github.com/example) " +
+            "[GitHub](https://github.com.example.org/) [Docs](https://example.org/github.com)",
+        },
+      ]);
     });
     const links = page.locator(".markdown-content [role=link], .markdown-content a");
-    await expect(links).toHaveCount(11);
+    await expect(links).toHaveCount(12);
     const fileIcons = () => page.locator(".markdown-file-link").evaluateAll(links => links.map(link => {
-      const style = getComputedStyle(link, "::before");
-      return { mask: style.maskImage, image: style.backgroundImage, color: style.backgroundColor };
+      const svg = link.querySelector('[aria-hidden="true"] > svg');
+      return { shape: svg.innerHTML, color: getComputedStyle(svg.querySelector("path[fill]")).fill };
     }));
     const icons = await fileIcons();
-    assert.equal(icons[0].mask, icons[1].mask, "Rust icon comes from the target, ignoring case and line number");
+    assert.equal(icons[0].shape, icons[1].shape, "Rust icon comes from the target, ignoring case and line number");
     assert.deepEqual(icons.slice(3, 5), [icons[2], icons[2]], "README and README.md use the Markdown icon");
-    assert.equal(new Set(icons.map(icon => icon.mask)).size, 4, "Rust, Markdown, TSX and fallback have distinct icons");
-    assert.ok(icons.every(icon => icon.mask.startsWith("url(") && icon.image === "none" && icon.color === "rgb(114, 114, 114)"));
+    assert.equal(new Set(icons.map(icon => icon.shape)).size, 5, "CHANGELOG.md uses its own icon, not Markdown");
+    const changelog = page.getByRole("link", { name: "CHANGELOG.md", exact: true });
+    await expect(changelog.locator("svg path").first()).toHaveCSS("fill", "none", { timeout: 1000 });
+    assert.ok(icons.every(icon => icon.color === "rgb(114, 114, 114)"));
+    const firstIcon = links.first().locator("svg");
+    const before = await firstIcon.screenshot();
+    await page.getByText("Show files", { exact: true }).hover();
+    assert.deepEqual(await firstIcon.screenshot(), before, "hovering a user message preserves the painted icon");
+    await page.evaluate(() => document.documentElement.classList.add("dark"));
+    await expect(firstIcon.locator("path").first()).toHaveCSS("fill", "rgb(182, 182, 190)");
+    await page.evaluate(() => document.documentElement.classList.remove("dark"));
     const webIcons = await page.locator(".markdown-content a").evaluateAll(links => links.map(link => getComputedStyle(link, "::before").backgroundImage));
     assert.ok(webIcons[0].startsWith("url("));
     assert.equal(webIcons[0], webIcons[1], "GitHub subdomains share the GitHub mark");

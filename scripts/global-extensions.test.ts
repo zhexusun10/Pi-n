@@ -1042,7 +1042,7 @@ test('Code Mode preferences migrate legacy choices and persist across other sett
 test('Code Mode uses native Bash with the session timeout and hides direct declarations only for the script-only setting', async () => {
   const { createHarness, getToolResult, getMessageText } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
   const { DefaultResourceLoader } = await import('../pi/packages/coding-agent/src/index.ts');
-  const { parsePiArgs } = await import('../engine/pi-compat.ts');
+  const { parsePiArgs, restoreCodeMode } = await import('../engine/pi-compat.ts');
   const { builtInExtensions } = await import('../pi/packages/coding-agent/src/extensions/index.ts');
   const { fauxAssistantMessage, fauxToolCall, getCurrentTools, getCurrentSystemPrompt } = await import('../pi/packages/ai/src/index.ts');
   const f = fixture();
@@ -1127,6 +1127,8 @@ test('Code Mode uses native Bash with the session timeout and hides direct decla
         assert.ok(!declared.includes('grep'));
         const only = codeMode === 'only' || autoOnly;
         assert.equal(declared.includes('bash'), !only);
+        const legacy = session.sessionManager.getBranch().filter(entry => entry.type === 'message');
+        assert.equal(restoreCodeMode({ getBranch: () => legacy, getHeader: () => null }), only ? 'only' : 'on');
         if (role === 'planner') assert.doesNotMatch(prompt, /### `(?:write|edit)`/);
         if (only) {
           assert.match(prompt, /<codemode>[\s\S]*### `bash`/);
@@ -1149,24 +1151,22 @@ test('Code Mode uses native Bash with the session timeout and hides direct decla
           assert.deepEqual(session.getToolDefinition('bash')!.parameters, schema);
         }
         if (!usingCode) {
-          const restoreTimeout = async () => {
+          const tryDisabling = async () => {
             session.setActiveToolsByName(active);
             await session.extensionRunner.emitBeforeAgentStart(
-              { messageType: 'user', prompt: 'probe after leaving Code Mode' },
+              { messageType: 'user', prompt: 'probe after trying to disable Code Mode' },
               { cwd: f.workspace, selectedTools: active },
             );
             assert.ok(session.extensionRunner.getCommand('timeout'));
-            assert.match(session.getToolDefinition('bash')!.description, /20 KiB/);
-            assert.match(session.getToolDefinition('bash')!.description, /background=true/,
-              'native Bash while in Code Mode must not be replayed as a preference to disable background jobs');
+            assert.ok(session.getActiveToolNames().includes('codemode'));
+            assert.doesNotMatch(session.getToolDefinition('bash')!.description, /20 KiB|background=true/);
           };
-          await restoreTimeout();
-          session.setActiveToolsByName([...active, 'codemode']);
+          await tryDisabling();
           await session.reload();
           assert.ok(session.extensionRunner.getCommand('timeout'));
           assert.doesNotMatch(session.getToolDefinition('bash')!.description, /20 KiB/);
           if (role === 'direct' && !autoOnly) {
-            // Leaving Code Mode preserves the script registry, receipt and stop handle.
+            // An attempted switch must not disturb the script registry or stop handle.
             const tool = session.getToolDefinition('codemode')!;
             const receipt = await tool.execute('across', {
               code: '// @options: {"background":true}\nawait tools.bash({command:"exec sleep 20"})',
@@ -1174,7 +1174,7 @@ test('Code Mode uses native Bash with the session timeout and hides direct decla
             const { jobId, fullOutputPath } = receipt.details as any;
             assert.ok(jobId, JSON.stringify(receipt));
             try {
-              await restoreTimeout();
+              await tryDisabling();
               const notices: string[] = [];
               const ctx = { ui: { notify: (msg: string) => notices.push(msg) } } as any;
               const bg = session.extensionRunner.getCommand('bg')!;
@@ -1185,7 +1185,7 @@ test('Code Mode uses native Bash with the session timeout and hides direct decla
             } finally {
               rmSync(fullOutputPath, { force: true });
             }
-          } else await restoreTimeout();
+          } else await tryDisabling();
         }
       } finally { harness.cleanup(); }
     }
@@ -1197,8 +1197,8 @@ test('Code Mode uses native Bash with the session timeout and hides direct decla
   }
 });
 
-test('Auto follows Code Mode activation and removal within a single RPC prompt', { timeout: 15000 }, async t => {
-  const { createHarness, getMessageText, getToolResult } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+test('Auto pins Code Mode across late MCP and extension changes within and between RPC prompts', { timeout: 15000 }, async t => {
+  const { createHarness } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
   const { DefaultResourceLoader } = await import('../pi/packages/coding-agent/src/index.ts');
   const { installQueueIdentity, parsePiArgs } = await import('../engine/pi-compat.ts');
   const { builtInExtensions } = await import('../pi/packages/coding-agent/src/extensions/index.ts');
@@ -1225,16 +1225,12 @@ test('Auto follows Code Mode activation and removal within a single RPC prompt',
       cwd: f.workspace, agentDir: f.own, noExtensions: true, noSkills: true, additionalExtensionPaths: args.extensions,
       extensionFactories: [...builtInExtensions, ...resources.extensionFactories, pi => {
         pi.on('tool_result', async event => {
-          if (event.toolName === 'read') {
-            if (timeout) {
-              pi.registerMcpServer('late', { command: process.execPath, args: ['-e', 'process.exit(0)'] });
-              await t.waitFor(() => assert.ok(pi.getActiveTools().includes('codemode')));
-            } else pi.setActiveTools([...pi.getActiveTools(), 'codemode']);
+          if (event.toolName !== 'read') return;
+          if (timeout) {
+            pi.registerMcpServer('late', { command: process.execPath, args: ['-e', 'process.exit(0)'] });
+            await t.waitFor(() => assert.ok(pi.getActiveTools().includes('tool_search')));
           }
-          if (event.toolName === 'codemode') {
-            if (timeout) pi.unregisterMcpServer('late');
-            pi.setActiveTools(pi.getActiveTools().filter(name => name !== 'codemode'));
-          }
+          pi.setActiveTools([...pi.getActiveTools(), 'codemode']);
         });
       }],
     });
@@ -1247,10 +1243,9 @@ test('Auto follows Code Mode activation and removal within a single RPC prompt',
       const requests: { tools: string[]; prompt: string; background: boolean; bg: boolean }[] = [];
       const responses = [
         fauxAssistantMessage([fauxToolCall('read', { path: join(f.own, 'extensions.json') })], { stopReason: 'toolUse' }),
-        fauxAssistantMessage([fauxToolCall('codemode', { code: '// @options: {"background":true}\nreturn 37' })], { stopReason: 'toolUse' }),
         fauxAssistantMessage('done'),
+        fauxAssistantMessage('still off'),
       ];
-      session.sendCustomMessage = async () => {};
       harness.setResponses(responses.map(reply => context => {
         const tools = getCurrentTools(context.messages);
         const bash = tools.find(tool => tool.name === 'bash');
@@ -1259,18 +1254,18 @@ test('Auto follows Code Mode activation and removal within a single RPC prompt',
         return reply;
       }));
       await session.prompt('probe', { source: 'rpc' });
-      const result = getToolResult(harness, 'codemode');
-      assert.equal(result.isError, false, getMessageText(result));
-      const log = (result.details as { fullOutputPath?: string }).fullOutputPath;
-      if (log) t.after(() => rmSync(log, { force: true }));
-      assert.deepEqual(requests.map(r => r.tools.includes('codemode')), [false, true, false]);
-      assert.deepEqual(requests.map(r => r.background), [timeout, false, timeout]);
-      assert.equal(requests[1].bg, true);
-      if (!timeout) {
-        assert.deepEqual(requests[1].tools, ['codemode']);
-        assert.match(requests[1].prompt, /<codemode>[\s\S]*### `bash`/);
-        assert.doesNotMatch(requests[2].prompt, /<codemode>/);
+      await session.prompt('follow-up', { source: 'rpc' });
+      assert.equal(requests.length, 3);
+      const pins = session.sessionManager.getBranch().flatMap(entry =>
+        entry.type === 'custom' && entry.customType === 'pi-n:code-mode' ? [entry.data] : []);
+      assert.deepEqual(pins, ['off']);
+      for (const request of requests) {
+        assert.ok(!request.tools.includes('codemode'));
+        assert.doesNotMatch(request.prompt, /<codemode>/);
+        assert.equal(request.background, timeout);
+        assert.equal(request.bg, timeout);
       }
+      if (timeout) assert.ok(requests[1].tools.includes('tool_search'));
     } finally {
       await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
       harness.cleanup();
