@@ -1801,13 +1801,16 @@ test('bundled pi-trim replaces Pi^n prompt trimming', async () => {
 test('pi-trim preserves Pi model identity, tool schemas, project context and stored messages across modes', async () => {
   const identity = 'You are a coding assistant running inside pi, a coding agent harness.';
   const environmentRule = '- You can inspect PI_* environment variables for current model and session details.';
+  const declaration = 'codemode tool declaration:\n```ts\ndeclare const tools: { bash(args: { command: string }): Promise<unknown>; };\n```';
+  const codemode = `### \`bash\`\nRun commands.\n${environmentRule}\n\n${declaration}`;
+  const trimmedCodemode = `<codemode>\n### \`bash\`\nRun commands.\n${declaration}\n</codemode>`;
   const projectText = `${identity}\n<docs>\nPi documentation (read only for this project)\n</docs>\n${environmentRule}`;
   const state = buildSystemPromptState({
     cwd: '/workspace', selectedTools: ['read', 'bash'], toolSnippets: { read: 'Read files', bash: 'Run commands' },
     promptGuidelines: [environmentRule.slice(2)], appendSystemPrompt: 'Preserve valid changes. Do not modify unrelated files.',
     model: { id: 'test-model', name: 'Test Model', provider: 'local' },
     contextFiles: [{ path: 'AGENTS.md', content: projectText }],
-    sections: { skills: projectText, mcp_servers: 'Keep MCP guidance intact' },
+    sections: { skills: projectText, mcp_servers: 'Keep MCP guidance intact', codemode },
   });
   const tool = { name: 'read', description: 'Read a file', parameters: { type: 'object', properties: {} } };
   const messages = [
@@ -1818,6 +1821,7 @@ test('pi-trim preserves Pi model identity, tool schemas, project context and sto
       sections: { docs: state.sections!.docs, rules: `<rules>\n${environmentRule}\n- Keep task instructions\n</rules>`, obsolete: null },
       toolsAdded: [tool], toolsRemoved: [{ name: 'bash' }] },
     { role: 'toolResult', toolCallId: 'read-1', toolName: 'read', content: [{ type: 'text', text: projectText }], timestamp: 5 },
+    { role: 'system', content: state.sections!.codemode, timestamp: 6 },
   ];
   const snapshot = structuredClone(messages);
   const trimAgentDir = mkdtempSync(join(tmpdir(), 'pi-n-pi-trim-agent-'));
@@ -1860,6 +1864,10 @@ test('pi-trim preserves Pi model identity, tool schemas, project context and sto
     assert.match(notices.at(-1) ?? '', /mode set to aggressive/);
     assert.deepEqual(persisted, [{ type: 'custom', customType: 'pi-trim-mode', data: { mode: 'aggressive' } }]);
     const aggressiveResult = await hook({ type: 'context_with_system', messages } as any, {} as any) as any;
+    for (const trimmed of [result, aggressiveResult]) {
+      assert.equal(trimmed.messages[0].sections.codemode, trimmedCodemode);
+      assert.equal(trimmed.messages[5].content, trimmedCodemode);
+    }
     assert.equal(aggressiveResult.messages[0].sections.model, state.sections!.model);
     assert.equal(aggressiveResult.messages[0].sections.tools, null);
     assert.equal(aggressiveResult.messages[0].sections.docs, null);

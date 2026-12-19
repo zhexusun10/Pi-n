@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Click a local file path in an assistant reply to preview files outside the workspace in the **File changes** sidebar, including reports saved to `/tmp` or `~/Desktop`.
 
+### Changed
+
+- Updated bundled `pi-trim` from 0.4.0 to 0.4.1. Both trim modes now remove the redundant `PI_*` environment variable hint from Code Mode prompts while keeping tool declarations intact.
+
 ### Fixed
 
 - Code Mode summary bars no longer show the nested call total. The count remains on the tool card.
