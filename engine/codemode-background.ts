@@ -85,8 +85,30 @@ function withBackground(tool: ScriptTool, bridge: BashTimeoutBridge): ScriptTool
 
       // Only explicit background launches have a 500 ms inline window.
       const launch = await jobs.start({ command }, signal, async (jobSignal, write) => {
-        const result = await execute(jobSignal).finally(context.drain);
-        write(Buffer.from(contentText(result.content)));
+        // Claim the original RPC hook before the launch timer can return a
+        // receipt. Even inline results must be filtered before writing the log,
+        // and Pi must not filter them a second time when execute returns.
+        const finalize = foreground?.promote?.(id);
+        let result: ScriptResult;
+        try {
+          result = await execute(jobSignal).finally(context.drain);
+        } catch (error) {
+          if (!finalize || jobSignal.aborted) throw error;
+          result = { content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
+            details: { calls: [] }, isError: true };
+        }
+        if (finalize && !jobSignal.aborted) {
+          try {
+            result = await finalize(result, jobSignal) as ScriptResult;
+          } catch {
+            // Keep metering, but never publish unfiltered text, images or details.
+            result = { content: [{ type: 'text', text: 'Could not process the background tool result.' }],
+              details: { calls: [] }, isError: true, usage: result.usage };
+          }
+          script.result = result;
+        }
+        // A cancelled launch still needs the resolved execution for metering.
+        if (!jobSignal.aborted) write(Buffer.from(contentText(result.content)));
         return { content: [], details: undefined, isError: result.isError };
       }, script).finally(() => { update = undefined; });
       const { jobId, fullOutputPath } = launch.details;

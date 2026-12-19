@@ -74,7 +74,7 @@ export class ForegroundJobs {
 
   private readonly launched: Launched;
   private readonly completed: Completed;
-  private readonly promote?: (callId: string) => Finalize;
+  readonly promote?: (callId: string) => Finalize;
   private readonly preparing = new Set<string>();
 
   constructor(launched: Launched, completed: Completed, promote?: (callId: string) => Finalize) {

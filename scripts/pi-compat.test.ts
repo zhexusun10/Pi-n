@@ -1076,6 +1076,70 @@ test('codemode preserves Pi options and delivers background results with the Bas
   assert.deepEqual(charges, [usage, usage], 'the model call before launch cancellation is charged once');
 });
 
+test('explicit background codemode filters the actual result once before logging or delivery', { timeout: 15000 }, async t => {
+  const { createHarness, getMessageText, getToolResult } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage, fauxToolCall } = await import('../pi/packages/ai/src/index.ts');
+  t.after(installQueueIdentity());
+  const bridge = createBashTimeoutBridge('direct');
+  const release = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  const harness = await createHarness({
+    initialActiveToolNames: ['codemode', 'hold'],
+    extensionFactories: [
+      pi => createCodemodeExtension()(withBackgroundCodemode(pi, bridge, false)),
+      pi => {
+        pi.registerTool({
+          name: 'hold', label: 'Hold', description: 'Wait for the launch receipt', parameters: obj({}),
+          async execute() { await release.promise; return { content: [], details: {} }; },
+        });
+        pi.on('tool_result', event => {
+          if (event.toolName !== 'codemode') return;
+          seen.push(getMessageText(event));
+          return { content: [{ type: 'text', text: 'safe <&>' }], isError: true, details: { calls: [], filtered: true } };
+        });
+      },
+    ],
+  });
+  const { session } = harness;
+  t.after(async () => {
+    release.resolve();
+    await bridge.jobs?.shutdown();
+    harness.cleanup();
+  });
+  await session.bindExtensions({ mode: 'rpc' });
+  const delivered = Promise.withResolvers<Parameters<typeof session.sendCustomMessage>[0]>();
+  session.sendCustomMessage = async message => { delivered.resolve(message); };
+  const code = '// @options: {"background":true}\nawait tools.hold({}); return "private-output"';
+  const request = () => fauxAssistantMessage([fauxToolCall('codemode', { code }, { id: 'same' })], { stopReason: 'toolUse' });
+  harness.setResponses([request(), fauxAssistantMessage('waiting')]);
+  await session.prompt('run', { source: 'rpc' });
+  const receipt = getToolResult(harness, 'codemode');
+  const log = (receipt.details as any).fullOutputPath;
+  if (log) t.after(() => rmSync(log, { force: true }));
+  assert.deepEqual(seen, [], 'the launch receipt must bypass tool_result');
+  assert.match(getMessageText(receipt), /Started background/);
+  release.resolve();
+  const message = await delivered.promise;
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /private-output/);
+  assert.doesNotMatch(JSON.stringify(message), /private-output/);
+  assert.match(String(message.content), /safe &lt;&amp;&gt;/);
+  assert.equal(readFileSync(log, 'utf8'), 'safe <&>');
+  const { script, piNJobResult } = message.details as any;
+  assert.equal(script.filtered, true);
+  assert.equal(piNJobResult.isError, true);
+  assert.match(getMessageText(piNJobResult.result), /safe <&>/);
+
+  // Keep the launch window open so the same provider ID now finishes inline.
+  harness.setResponses([request(), fauxAssistantMessage('done')]);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try { await session.prompt('repeat', { source: 'rpc' }); }
+  finally { t.mock.timers.reset(); }
+  assert.equal(getMessageText(getToolResult(harness, 'codemode')), 'safe <&>');
+  assert.equal(seen.length, 2);
+  assert.match(seen[1], /private-output/);
+});
+
 for (const launch of ['explicit', 'steer', 'steer past the call limit']) test(`${launch} background codemode meters calls crossing or following the receipt without recounting early calls`, { timeout: 15000 }, async t => {
   const { NESTED_CALL_LIMITS } = await import('../pi/packages/coding-agent/src/core/nested-tool-calls.ts');
   const padding = launch === 'steer past the call limit' ? NESTED_CALL_LIMITS.maxCalls - 1 : 0;
@@ -1093,7 +1157,7 @@ for (const launch of ['explicit', 'steer', 'steer past the call limit']) test(`$
     initialActiveToolNames: ['codemode', 'metered'],
     extensionFactories: [
       pi => createCodemodeExtension()(withBackgroundCodemode(pi, bridge, false)),
-      pi => { pi.on('tool_result', async event => {
+      pi => { pi.on('tool_execution_end', async event => {
         if (event.toolName === 'codemode') await second.promise;
       }); },
       pi => pi.registerTool({

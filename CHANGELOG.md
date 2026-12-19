@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Code Mode scripts started with `"background":true` now apply Pi’s `tool_result` extensions once to the actual result before logging it or sending it to the model. The launch receipt stays unchanged.
+
 ## [2.8.3] - 2026-12-19
 
 ### Added
