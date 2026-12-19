@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.3] - 2026-12-19
+
 ### Added
 
 - Click a local file path in an assistant reply to preview files outside the workspace in the **File changes** sidebar, including reports saved to `/tmp` or `~/Desktop`.
@@ -2479,7 +2481,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.8.2...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.8.3...HEAD
+[2.8.3]: https://github.com/zhexusun10/pi-n/compare/v2.8.2...v2.8.3
 [2.8.2]: https://github.com/zhexusun10/pi-n/compare/v2.8.1...v2.8.2
 [2.8.1]: https://github.com/zhexusun10/pi-n/compare/v2.8.0...v2.8.1
 [2.8.0]: https://github.com/zhexusun10/pi-n/compare/v2.7.3...v2.8.0
