@@ -152,8 +152,9 @@ export class RunSnapshotStore {
       const result = shard.version === read.version && shard.activityRevision > since
         ? { ...read, activity: shard.activity } : read;
       if (this.publish(snapshot, { since, view: "select" }, { result })) {
-        // Only an accepted read may install its cursor. A push that raced the
-        // navigation is still pending and will be checked against this version.
+        // The superseded poll may already have seen more output without
+        // an event or a push. Recheck the accepted cursor once in that case.
+        if (shard.ticket) shard.pending ??= {};
         shard.ticket = null;
         shard.version = result.version;
         shard.watchdogBase = performance.now();
@@ -207,7 +208,10 @@ export class RunSnapshotStore {
       // A conversation index read can update status without acknowledging a snapshot.
       if (shard.failedPolls || shard.busyPolls) continue;
       shard.version = null;
-      if (shard.writer || runHasLiveWork(shard.phase)) this.push(summary.runId);
+      // The index has no workspace choices. Check a Compile follow-up once
+      // to distinguish pending write-back from a settled legacy conversation.
+      if (shard.writer || runHasLiveWork(shard.phase) ||
+          (summary.phase === "followup" && summary.planType === "graph")) this.push(summary.runId);
     }
     this.indicators.seed(accepted);
   }

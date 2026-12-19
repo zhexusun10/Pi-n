@@ -57,11 +57,11 @@ async function newPage(handler) {
 
 /** One Run whose Planner follow-up commits `new-plan` and streams an answer.
  * `firstRead` simulates a transcript read that raced the writer. */
-async function openFollowUp({ repository, firstRead = "ready" }) {
+async function openFollowUp({ repository, firstRead = "ready", receipt }) {
   const config = { repository, model: "test/model", thinkingLevel: "medium", maxParallel: 2, maxFeedback: 3, autoApprove: true };
   const empty = { runId: "", config: null, graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {},
     plan: null, executions: [], events: [], approved: false, paused: false, phase: "draft", base: "", feedbackCounts: {} };
-  const running = { ...empty, runId: "handoff-run", config, planType: "graph", phase: "running", approved: true, planningId: "old-plan",
+  let running = { ...empty, runId: "handoff-run", config, planType: "graph", phase: "running", approved: true, planningId: "old-plan",
     graph: { originalGoal: "Original goal", nodes: [{ id: "worker", task: "Task" }], edges: [] },
     nodes: { worker: { status: "completed", revision: 1, instruction: "", error: null } },
     executions: [{ id: "done-execution", node: "worker", status: "completed", revision: 1, attempt: 1,
@@ -73,6 +73,7 @@ async function openFollowUp({ repository, firstRead = "ready" }) {
       planning: { planningId: "new-plan", status: "success", createdAt: 2 } }] };
   const outputs = { "old-plan": assistant("OLD TURN ANSWER"), "new-plan": assistant("NEW ANSWER MARKER") };
   let newPlanReads = 0;
+  let submitted = false;
   let closed = false;
   let releaseOutput;
   const outputGate = new Promise(resolve => { releaseOutput = resolve; });
@@ -80,6 +81,11 @@ async function openFollowUp({ repository, firstRead = "ready" }) {
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
     res.write(`event: run_started\ndata: ${JSON.stringify({ runId: running.runId })}\n\n`);
     res.write(`event: planner\ndata: ${JSON.stringify({ event: { type: "message_start", message: { role: "assistant", content: [] } } })}\n\n`);
+    if (receipt === "success") {
+      // Simulate EOF with only the beginning of a reply visible.
+      res.end(`event: planner\ndata: ${JSON.stringify({ event: { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "NEW ANSWER" } } })}\n\n`);
+      return;
+    }
     res.write(`event: planner\ndata: ${JSON.stringify({ event: { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "NEW ANSWER MARKER" } } })}\n\n`);
     res.write(`event: planner\ndata: ${JSON.stringify({ event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "NEW ANSWER MARKER" }] } } })}\n\n`);
     res.write(`event: complete\ndata: ${JSON.stringify({ snapshot: completed })}\n\n`);
@@ -87,13 +93,29 @@ async function openFollowUp({ repository, firstRead = "ready" }) {
   };
   const { context, page, errors } = await newPage(async route => {
     const command = new URL(route.request().url()).pathname.slice(5), body = route.request().postDataJSON();
-    if (command === "plan_goal_stream") return route.continue();
+    if (command === "plan_goal_stream") {
+      submitted = true;
+      if (receipt !== "failed") return route.continue();
+      // No live frame reached the browser before this revision failed.
+      const planning = { planningId: "new-plan", runId: running.runId, repository, planType: "graph",
+        status: "failed", createdAt: 2, error: "Planner failed after writing an answer", roles: { planner: {} } };
+      running = { ...running, planningId: planning.planningId, planning,
+        events: [...running.events, { type: "planner_turn_aborted", sequence: 2, timestamp: 2, planning }] };
+      return route.abort();
+    }
     let result;
     switch (command) {
+      case "operation_status":
+        result = { operationId: body.operationId, state: "completed", ...(receipt === "success"
+          ? { outcome: { status: 200, runId: running.runId, planningId: completed.planningId, projection: "planner" } }
+          : { response: { status: 409, body: { error: running.planning.error, summary: running.planning, planningId: running.planningId } } }) };
+        break;
       case "bootstrap": result = { config, snapshot: empty, runs: [running.runId], conversations: fixtureSummaries([running]), repositoryInfo: { path: config.repository, name: "Handoff", branch: "main", head: "", clean: true }, dataPath: "/mock" }; break;
       case "get_file_changes": result = fixtureFileChanges(body); break;
       case "extension_command": result = { instance: "standalone", commands: [] }; break;
-      case "load_run": case "snapshot": case "history": result = running; break;
+      case "load_run": case "snapshot": case "history":
+        if (submitted && receipt === "success" && command === "snapshot") return route.abort();
+        result = running; break;
       case "snapshot_if_changed": result = { version: "handoff", snapshot: running }; break;
       case "repository_status": result = { repository: config.repository, valid: true, error: null }; break;
       case "list_plannings": result = []; break;
@@ -103,6 +125,7 @@ async function openFollowUp({ repository, firstRead = "ready" }) {
       case "get_planning_output": {
         if (body.planningId === "new-plan") {
           newPlanReads += 1;
+          if (receipt === "success" && newPlanReads === 1) return route.abort();
           if (firstRead === "held") await outputGate;
         }
         // A race with the writer can return an empty page that still claims to be
@@ -118,7 +141,7 @@ async function openFollowUp({ repository, firstRead = "ready" }) {
         startOffset: body.offset ?? 0, nextOffset: 0, totalBytes: 0, complete: true, status: "completed" }; break;
       default: result = {};
     }
-    return route.fulfill({ json: { result } });
+    return route.fulfill({ json: { result }, headers: receipt ? { "x-pi-n-instance": "11111111-2222-4333-8444-555555555555" } : {} });
   });
   await page.goto(origin, { waitUntil: "networkidle" });
   await page.locator('[data-run-id="handoff-run"]').click();
@@ -447,6 +470,29 @@ test("a completed Planner follow-up keeps its answer when the live stream hands 
       "the completed turn must be replayed exactly once from its durable log");
     assert.equal(await session.page.getByText("OLD TURN ANSWER", { exact: true }).count(), 1,
       "earlier revisions stay in the conversation");
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
+
+test("a failed Planner receipt replays the saved output even when no live frames arrived", { timeout: 30_000 }, async () => {
+  const session = await openFollowUp({ repository: "/mock/handoff-lost", receipt: "failed" });
+  try {
+    await expect(session.page.getByText("NEW ANSWER MARKER", { exact: true })).toHaveCount(1);
+    await expect(session.page.getByText("OLD TURN ANSWER", { exact: true })).toHaveCount(1);
+    await expect(session.page.locator(".chat-bubble-user", { hasText: "ASK DURING RUN" })).toHaveCount(1);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
+
+test("a successful Planner receipt keeps partial output until its log loads despite a failed snapshot refresh", { timeout: 30_000 }, async () => {
+  const session = await openFollowUp({ repository: "/mock/handoff-partial", receipt: "success", firstRead: "held" });
+  try {
+    await expect.poll(session.transcriptReads).toBeGreaterThan(1);
+    await expect(session.page.getByText("NEW ANSWER", { exact: true })).toBeVisible();
+    session.releaseOutput();
+    await expect(session.page.getByText("NEW ANSWER MARKER", { exact: true })).toBeVisible();
+    await expect(session.page.getByText("NEW ANSWER", { exact: true })).toHaveCount(0);
+    await expect(session.page.getByText("OLD TURN ANSWER", { exact: true })).toHaveCount(1);
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });

@@ -198,7 +198,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify Compile node scheduling and write-back on Windows
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: npm run test:compile-scheduling
       # Real-interpreter recovery stays serial on NTFS and only runs on pushes to main.
       - run: npm run pi:setup

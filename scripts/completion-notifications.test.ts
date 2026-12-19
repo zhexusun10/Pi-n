@@ -108,6 +108,41 @@ test('only a new durable successful turn changes the notification marker', () =>
   assert.equal(store.indicators.get()[id].completion, completed, 'exposing an older success cannot announce it again');
 });
 
+test('Compile follow-ups stay live until settlement and notify only after write-back', () => {
+  for (const isolatedWorkspace of [true, false]) {
+    const past = makeSnapshot({ planType: 'graph', approved: true,
+      graph: { originalGoal: 'First task', nodes: [{ id: 'task', task: 'Work', isolatedWorkspace }], edges: [] },
+      events: [{ type: 'finished', sequence: 1, timestamp: 1, execution_id: 'old' }] });
+    const store = new RunSnapshotStore(past);
+    const indicator = () => store.indicators.get()[past.runId];
+    const next = { ...past, phase: 'followup',
+      events: [...past.events, { type: 'invalidated', sequence: 2, timestamp: 2, target: 'task', human: true }] };
+    store.commit(next);
+    assert.equal(indicator().working, true, 'a follow-up can be preparing without a running worker');
+    const finished = { ...next, events: [...next.events, { type: 'finished', sequence: 3, timestamp: 3, execution_id: 'next' }] };
+    store.commit(finished);
+    assert.equal(indicator().completion, undefined, 'the worker can finish before its files reach source');
+    assert.equal(indicator().working, true);
+    const published = isolatedWorkspace ? [{ type: 'publication_completed', sequence: 4, timestamp: 4 }] : [];
+    store.commit({ ...finished, phase: 'completed',
+      events: [...finished.events, ...published, { type: 'settled', sequence: 5, timestamp: 5 }] });
+    assert.equal(indicator().working, false);
+    assert.equal(indicator().completion, isolatedWorkspace ? 'event:4' : 'event:3');
+  }
+});
+
+test('a writer-free Compile follow-up in the sidebar gets one scheduling check', () => {
+  const store = new RunSnapshotStore(emptySnapshot);
+  const summary = { title: 'Question', runId: 'legacy', repository: '/repo', phase: 'followup', planType: 'graph' };
+  store.seedSummaries([summary, { ...summary, runId: 'direct', planType: 'serial' }], store.capture());
+  assert.ok(store.status('legacy').pending);
+  assert.equal(store.status('direct').pending, null);
+  const snapshot = makeSnapshot({ runId: 'legacy', planType: 'graph', phase: 'followup' });
+  store.finishPoll(store.beginPoll('legacy')!, { version: 'v1', snapshot, activity: [] });
+  assert.equal(store.status('legacy').pending, null);
+  assert.equal(store.indicators.get().legacy.working, false);
+});
+
 test('a fast local retry announces its first successful result after failure', () => {
   const failed = { type: 'failed', sequence: 2, timestamp: 2, execution_id: 'failed' };
   const past = makeSnapshot({ phase: 'needs_attention', events: [failed] });

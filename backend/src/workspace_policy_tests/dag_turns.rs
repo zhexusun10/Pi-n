@@ -11,6 +11,79 @@ fn reviewed(private: &[&str]) -> Graph {
 }
 
 #[test]
+fn dag_turn_editing_reviewer_withdraws_pending_repair_before_writeback() {
+    check_edited_reviewer(false);
+    check_edited_reviewer(true);
+}
+
+fn check_edited_reviewer(private: bool) {
+    let plan = reviewed(if private {
+        &["owner", "review"]
+    } else {
+        &["review"]
+    });
+    let (_temp, source, mut rt) = adaptive(false, plan, true, 1);
+    let mut owner = rt.jobs().unwrap().remove(0);
+    if private {
+        prepare_private(&mut rt, &mut owner);
+        finish_private(&mut rt, &owner, "owner.txt", "");
+    } else {
+        finish_shared(&mut rt, &owner, "");
+    }
+    let mut review = rt.jobs().unwrap().remove(0);
+    prepare_private(&mut rt, &mut review);
+    feedback_workspace::history(&rt, &review, &review.task);
+    finish_private(&mut rt, &review, "obsolete.txt", "obsolete\n<FEEDBACK>");
+    rt.drain_feedback().unwrap();
+    assert_eq!(rt.state.nodes["owner"].feedback_inputs.len(), 1);
+
+    rt.edit_node_message(
+        "review",
+        &review.execution.id,
+        &review.task,
+        "review again",
+        None,
+    )
+    .unwrap();
+    let replay = rt.store.load(&rt.state.run_id).unwrap();
+    for state in [&rt.state, &replay] {
+        assert_eq!(state.nodes["owner"].status, "completed");
+        assert!(state.nodes["owner"].feedback_inputs.is_empty());
+        assert!(state.feedback_counts.is_empty());
+    }
+    let mut fresh = rt.jobs().unwrap().remove(0);
+    assert_eq!(fresh.task, "review again");
+    assert!(fresh.feedback_source);
+    prepare_private(&mut rt, &mut fresh);
+    finish_private(&mut rt, &fresh, "new.txt", "new request\n<FEEDBACK>");
+    if !private {
+        assert!(rt.jobs().unwrap().is_empty());
+        deliver_batch(&mut rt);
+    }
+    let mut repair = rt.jobs().unwrap().remove(0);
+    assert_eq!(repair.task, "Feedback:\nnew request");
+    if private {
+        prepare_private(&mut rt, &mut repair);
+    }
+    let path = Path::new(&repair.execution.worktree);
+    assert!(path.join("new.txt").exists() && !path.join("obsolete.txt").exists());
+    assert!(!source.join("obsolete.txt").exists());
+    // The repair now owns the updated verdict. A second edit cannot
+    // abandon its inputs while this worker is still running.
+    let error = rt
+        .edit_node_message(
+            "review",
+            &fresh.execution.id,
+            &fresh.task,
+            "another edit",
+            None,
+        )
+        .unwrap_err();
+    assert!(error.contains("repairs"));
+    assert_eq!(rt.state.nodes["owner"].status, "running");
+}
+
+#[test]
 fn dag_turn_revision_withdraws_obsolete_reviewer_before_delivery() {
     for (private, replace) in [(false, false), (false, true), (true, false)] {
         let graph = reviewed(if private {

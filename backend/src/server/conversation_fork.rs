@@ -234,6 +234,9 @@ fn import(
         // One atomic import, not a live dispatch: do not replay tool side effects,
         // baseline captures, notifications or Ambient Hook delivery for old turns.
         writer.commit_events(&mut fork, events, |_| {})?;
+        // The usual Created observer is intentionally skipped above. Sample
+        // the new conversation's Fast default once, after the import commits.
+        crate::pi_extensions::initialize_run_speed(&fork.run_id);
         Ok(fork)
     })();
     if result.is_err() {

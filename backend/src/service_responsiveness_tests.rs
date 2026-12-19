@@ -294,6 +294,60 @@ fn historical_queries_navigation_prefetch_and_transcripts_leave_no_live_service(
 }
 
 #[test]
+fn cold_dag_followup_recovers_between_workers_without_replaying_finished_turns() {
+    use serde_json::json;
+    let data = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let service = primary(data.path());
+    for (isolated_workspace, finished) in [(Some(false), false), (Some(false), true), (None, true)] {
+        let mut rt = service.runtime.lock().unwrap().open_run("").unwrap();
+        let graph = Graph {
+            original_goal: "work".into(),
+            nodes: vec![Node { isolated_workspace, id: "task".into(), task: "work".into() }],
+            edges: vec![],
+        };
+        let config = serde_json::from_value(json!({
+            "repository": project.path(), "model": "mock/model", "isolateParallelNodes": false
+        })).unwrap();
+        rt.create(graph, config).unwrap();
+        rt.set_route("graph").unwrap();
+        rt.approve().unwrap();
+        let initial = rt.jobs().unwrap().remove(0);
+        rt.finish(&initial.execution, Ok((String::new(), "done".into()))).unwrap();
+        assert!(rt.jobs().unwrap().is_empty());
+        rt.intervene("task", "question").unwrap();
+        if finished {
+            let followup = rt.jobs().unwrap().remove(0);
+            rt.finish(&followup.execution, Ok((String::new(), "answer".into()))).unwrap();
+        }
+        // Simulate a shutdown before Started or between Finished and Settled.
+        assert!(!rt.active() && rt.state.phase == "followup");
+        let body = json!({"runId":rt.state.run_id, "detail":"metadata", "withVersion":true});
+        drop(rt);
+        let read = run_queries::cold_snapshot(&service, false, &body).unwrap().unwrap();
+        if isolated_workspace.is_none() {
+            assert!(read["version"].is_string(), "legacy follow-ups can remain settled");
+            continue;
+        }
+        assert_eq!(read["phase"], "followup");
+        assert!(read["version"].is_null(), "navigation must leave recovery to the poll");
+        assert!(run_queries::cold_snapshot(&service, true, &body).unwrap().is_none());
+        let owner = api_service(&service, "snapshot_if_changed", &body).unwrap();
+        let mut recovered = owner.runtime.lock().unwrap();
+        assert!(recovered.state.paused);
+        recovered.pause(false).unwrap();
+        let jobs = recovered.jobs().unwrap();
+        if finished {
+            assert!(jobs.is_empty());
+            assert_eq!(recovered.state.phase, "completed");
+        } else {
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0].task, "question");
+        }
+    }
+}
+
+#[test]
 fn transcript_reads_fall_back_to_durable_metadata_while_a_run_is_busy() {
     let temp = tempfile::tempdir().unwrap();
     let service = primary(temp.path());

@@ -9,7 +9,7 @@ import { RequestTimeoutError, withRequestTimeout } from './requestTimeout';
 export class ReadTransportError extends Error {}
 
 /** A successful write stays confirmed even if its result cannot be reloaded. */
-class CompletedWithoutResultError extends Error {
+export class CompletedWithoutResultError extends Error {
   constructor(cause?: unknown) { super(t('操作已完成，但无法恢复返回内容。请刷新查看结果，不要重复提交。'), { cause }); }
 }
 
@@ -185,9 +185,9 @@ export async function jsonRequest<T>(command: ApiCommand, body: Record<string, u
     const envelope = data as Record<string, unknown>;
     if (!response.ok || envelope.error) throw responseError(data, response.status, requestId, operationId);
     if (!Object.hasOwn(envelope, 'result')) throw new Error('Invalid API response envelope');
+    confirmedWrite = !read;
     const result = options.validate ? options.validate(envelope.result) : envelope.result as T;
     if (response.headers.get('x-pi-n-replayed') === '1' && options.revalidateReplay) {
-      confirmedWrite = !read;
       return options.revalidateReplay(result, signal);
     }
     return result;
@@ -198,9 +198,9 @@ export async function jsonRequest<T>(command: ApiCommand, body: Record<string, u
     return timeoutMs === null ? await work(options.signal) : await withRequestTimeout(work, timeoutMs,
       options.timeoutMessage ?? (read ? t('后端响应超时，请稍后重试。') : t('操作请求超时，请刷新确认结果后再重试。')), options.signal);
   } catch (cause) {
-    // The outer deadline may expire during the read-back. Retrying the write
-    // in response to a transient read failure could duplicate a user action.
-    const error = confirmedWrite && !options.signal?.aborted && isTransientReadError(cause)
+    // A deadline, a truncated response or an invalid projection during
+    // read-back cannot undo the write. Preserve explicit caller cancellation.
+    const error = confirmedWrite && !options.signal?.aborted && !(cause instanceof CompletedWithoutResultError)
       ? new CompletedWithoutResultError(cause) : cause;
     if (error instanceof Error && Object.isExtensible(error)) Object.assign(error, {
       ...(error instanceof ApiRequestError ? {} : { requestId, operationId }),

@@ -113,6 +113,27 @@ test("an overlapping poll and navigation with different cursors at the same sequ
   assert.equal(store.status(runId).pending, null);
 });
 
+test("navigation finishing first cannot discard a concurrent output poll without rechecking its cursor", () => {
+  const runId = "streaming";
+  const store = new RunSnapshotStore(emptySnapshot);
+  const read = (version: string, outputBytes: number) => ({ version, activity: [],
+    snapshot: { ...snapshot(runId), phase: "running",
+      executions: [{ id: "task", status: "running", outputBytes } as Snapshot["executions"][number]] } });
+  store.finishPoll(store.beginPoll(runId)!, read("first", 10));
+  const since = store.capture();
+  // The watchdog read can observe more bytes than the navigation it overlaps.
+  // Ordinary transcript chunks need not send a snapshot_changed hint.
+  const watchdog = store.beginPoll(runId)!;
+  store.selectRead(read("first", 10), since, () => true);
+  store.finishPoll(watchdog, read("second", 20));
+  const refresh = store.beginPoll(runId)!;
+  assert.ok(refresh.pending, "retiring a live read must leave a conditional refresh pending");
+  assert.equal(refresh.base?.version, "first");
+  store.finishPoll(refresh, read("second", 20));
+  assert.equal(store.getView().executions[0].outputBytes, 20);
+  assert.equal(store.status(runId).pending, null);
+});
+
 test("releasing a draft without a cached projection forces a full read", () => {
   const store = new RunSnapshotStore(emptySnapshot);
   const runId = "evicted";

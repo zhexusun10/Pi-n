@@ -439,6 +439,9 @@ impl Runtime {
         // Rank before selecting publication inputs. Resource filtering below
         // preserves this order, including for lower-ranked backfill candidates.
         scheduler::prioritize(&self.state, &mut decision.ready, decision.slots);
+        if decision.slots > 0 && decision.ready.len() > decision.slots {
+            slot.prioritize_reserved(&self.state, &mut decision.ready);
+        }
         let (demands, consumers) = self.publication_demand(&decision, &private, &repository, mode);
         if !slot.capturing()
             && !publishing

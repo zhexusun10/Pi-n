@@ -818,6 +818,13 @@ fn interrupted_fan_in_merger_handoff_continues_and_resolves_after_restart() {
     drop(runtime);
     let mut runtime = Runtime::open(&root).unwrap();
     assert_eq!(runtime.state.nodes["join"].status, "blocked");
+    let replay = runtime.store.load(&runtime.state.run_id).unwrap();
+    for state in [&runtime.state, &replay] {
+        assert_eq!(
+            state.nodes["join"].failure(),
+            Some(FailureKind::HostInterrupted)
+        );
+    }
     assert!(
         runtime.state.can_resume_interrupted(),
         "an interrupted node-composition Merger must be resumable as interrupted work"

@@ -124,7 +124,7 @@ export interface MainConversationViewProps {
   setPlannerHistoryLoading: (loading: boolean) => void;
   setReadySavedPlannerKey: (key: string) => void;
   setReadySavedPlannerViewKey: (key: string) => void;
-  setSavedPlannerRecord: React.Dispatch<React.SetStateAction<{ key: string; text: string }>>;
+  setSavedPlannerRecord: React.Dispatch<React.SetStateAction<{ key: string; text: string; hasLatestOutput: boolean }>>;
   plannerEdits: PlannerEdit[];
   renderLivePlanner: boolean;
   livePlannerItems: TranscriptItem[];
@@ -520,8 +520,9 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                     setReadySavedPlannerKey(savedPlannerKey);
                     setReadySavedPlannerViewKey(savedPlannerViewKey);
                   }}
-                  onOutputChange={(text) => setSavedPlannerRecord(previous =>
-                    previous.key === savedPlannerKey && previous.text === text ? previous : { key: savedPlannerKey, text })}
+                  onOutputChange={(text, hasLatestOutput) => setSavedPlannerRecord(previous =>
+                    previous.key === savedPlannerKey && previous.text === text && previous.hasLatestOutput === hasLatestOutput
+                      ? previous : { key: savedPlannerKey, text, hasLatestOutput })}
                   onUserResize={handleExpandableContentChange}
                   cardsCollapsed={effectiveCardsCollapsed}
                   cardsTransition={useSavedPlanner ? cardsTransition : "idle"}

@@ -163,6 +163,71 @@ fn compile_transfer_keeps_the_selected_history_without_importing_a_worker() {
 }
 
 #[test]
+fn new_branches_sample_global_fast_independently_of_the_source() {
+    // Run in a separate process so other tests never see this agent profile.
+    const PROFILE: &str = "PI_N_FORK_SPEED_TEST_PROFILE";
+    let Some(directory) = std::env::var_os(PROFILE) else {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join("extensions.json"),
+            r#"{"overrides":{"pi-n:fast":true},"fastScope":"global"}"#,
+        )
+        .unwrap();
+        let name = "server::conversation_fork::tests::new_branches_sample_global_fast_independently_of_the_source";
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(PROFILE, temp.path())
+            .env("PI_CODING_AGENT_DIR", temp.path())
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    };
+    let (_temp, runtime, _) = source();
+    let path = |id: &str| {
+        PathBuf::from(&directory)
+            .join("fast-sessions")
+            .join(format!("{id}.json"))
+    };
+    let original = path(&runtime.state.run_id);
+    let manual = r#"{"mode":"off","revision":"manual"}"#;
+    fs::write(&original, manual).unwrap();
+    for mode in ["graph", "serial"] {
+        let fork = import(&runtime, None, mode).unwrap();
+        let saved = fs::read(path(&fork.run_id)).expect("new conversation has its own speed");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&saved).unwrap()["mode"],
+            "fast"
+        );
+    }
+    assert_eq!(fs::read_to_string(original).unwrap(), manual);
+}
+
+#[test]
+fn compile_transfer_keeps_dependency_scheduling_on_first_manual_edit() {
+    let (_temp, runtime, _) = source();
+    let fork = import(&runtime, None, "graph").unwrap();
+    let mut child = runtime.open_run(&fork.run_id).unwrap();
+    let mut graph = child.state.graph.clone();
+    let mut config = child.state.config.clone().unwrap();
+    config.max_parallel = 4;
+    for name in ["a", "b", "c", "d"] {
+        graph.nodes.push(Node {
+            id: name.into(),
+            task: name.into(),
+            isolated_workspace: None,
+        });
+    }
+    child.edit_draft_graph(graph, config).unwrap();
+    let mut reopened = runtime.open_run(&fork.run_id).unwrap();
+    assert!(reopened.state.planner_workspaces());
+    reopened.approve().unwrap();
+    let jobs = reopened.jobs().unwrap();
+    assert_eq!(jobs.len(), 4);
+    assert!(jobs.iter().all(|job| job.source_direct));
+}
+
+#[test]
 fn compile_transfer_resets_direct_prompts_and_tools_including_compaction_snapshots() {
     let (_temp, runtime, path) = source();
     let policy = json!({"role":"system", "content":"DIRECT_ONLY", "timestamp":1,
@@ -500,8 +565,34 @@ fn fork_background_scripts_keep_stops_and_caught_errors_without_private_payloads
             ]}}}),
         )
         + &reply("a4", "finished", 40, "Done");
-    fs::write(path, records).unwrap();
+    fs::write(&path, &records).unwrap();
     let fork = import(&runtime, None, "serial").unwrap();
+    let transfer = import(&runtime, None, "graph").unwrap();
+    for branch in [&fork, &transfer] {
+        let (file, _) = session_export::main_session_file(&runtime.root, branch)
+            .unwrap()
+            .unwrap();
+        let saved = fs::read_to_string(file).unwrap();
+        let stop = saved
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|row| row["customType"] == "pi-n:background-stop")
+            .unwrap();
+        assert_eq!(stop["id"], "stop");
+        assert_eq!(stop["data"]["jobId"], "two");
+        assert_eq!(
+            stop["data"]["piNJobResult"]["result"]["details"]["calls"],
+            json!([
+                {"name":"read","id":"two/1","status":"ok"},
+                {"name":"bash","id":"two/2","status":"cancelled","durationMs":34}
+            ])
+        );
+        assert!(
+            saved.contains("private-image"),
+            "keep delivered messages intact"
+        );
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), records);
     let child = runtime.open_run(&fork.run_id).unwrap();
     let page = runtime
         .store

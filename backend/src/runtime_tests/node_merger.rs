@@ -250,6 +250,10 @@ fn failed_node_merger_marks_posterior_node_blocked_and_descendants_recover_on_no
         .unwrap();
 
     assert_eq!(runtime.state.nodes["join"].status, "blocked");
+    assert_eq!(
+        runtime.state.nodes["join"].failure(),
+        Some(FailureKind::WorkspaceConflict)
+    );
     assert!(runtime.state.nodes["join"]
         .error
         .as_deref()

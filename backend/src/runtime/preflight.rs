@@ -262,6 +262,30 @@ impl BatchPreflight {
             .any(|request| request.initializes_environment())
     }
 
+    /// A newly ready branch can outrank every node in an earlier probe.
+    /// Keep that probe's selected nodes in the slot window through the pass
+    /// that consumes its result. Alternatives never held a reservation.
+    pub(super) fn prioritize_reserved(&self, state: &Snapshot, ready: &mut [Node]) {
+        let completed = match &self.stage {
+            Stage::Prepared(request, _) => Some(request),
+            _ => None,
+        };
+        if self.active.is_empty() && completed.is_none() {
+            return;
+        }
+        let generation = preflight_generation(state, true);
+        let current = self.active.iter().chain(completed).filter(|request| {
+            request.run == state.run_id
+                && request.planning_id == state.planning_id
+                && request.sequence == generation
+        });
+        ready.sort_by_cached_key(|node| {
+            !current
+                .clone()
+                .any(|request| request.inputs.selected(&node.id))
+        });
+    }
+
     pub(super) fn filter_private(
         &self,
         ready: &mut Vec<Node>,

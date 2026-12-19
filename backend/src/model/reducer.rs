@@ -354,7 +354,10 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             .into();
             // Planning identity and conversation history stay with this Run.
         }
-        EventKind::ConversationBranched { lineage, base_title, .. } => {
+        EventKind::ConversationBranched { lineage, base_title, planner_history_bytes, .. } => {
+            // A transfer creates a new Compile draft before it has either
+            // a Planner attempt or a node to carry its workspace choice.
+            state.dependency_scheduling |= planner_history_bytes.is_some();
             let prefix: String = lineage.iter().map(|p| format!("({})", p.ordinal)).collect();
             state.title = Some(format!("{prefix} {base_title}"));
         }
@@ -1171,6 +1174,10 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                     node.baseline_head = None;
                 }
             }
+            // Editing a reviewer's own conversation retires its verdict
+            // just like a Planner edit. Its repair target is upstream and
+            // therefore outside the edited node's invalidation scope.
+            state.reconcile_feedback_inputs();
             state.phase = if state.paused {
                 "paused"
             } else if *source_direct && (!state.planner_workspaces() || state.only_standalone_work()) {
@@ -1384,8 +1391,12 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             if let Some((target_name, revision)) = failed_target {
                 if let Some(node) = state.nodes.get_mut(&target_name) {
                     if (revision == 0 || node.revision == revision) && node.status != "completed" {
+                        // On restart the node fails before its in-flight Merger.
+                        // Keep the interruption so Continue retries the original input.
+                        if !node.is_user_paused() {
+                            node.failure_kind = Some(FailureKind::WorkspaceConflict);
+                        }
                         node.status = "blocked".into();
-                        node.failure_kind = Some(FailureKind::WorkspaceConflict);
                         node.error = Some(format!(
                             "Workspace composition blocked: Merger failed: {error}"
                         ));

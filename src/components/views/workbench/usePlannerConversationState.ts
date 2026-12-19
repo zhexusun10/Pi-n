@@ -62,9 +62,12 @@ export function usePlannerConversationState({
     event.type === "planner_review_started" && event.planning?.planningId === state.planningId);
   const showLivePlanner = Boolean(!backgroundReview && !recoveredPlanningId && (isPlanning ||
     ((plannerStream.runId === state.runId || (provisionalRunIdRef.current && (plannerStream.runId === provisionalRunIdRef.current || state.runId === provisionalRunIdRef.current))) && plannerStream.items?.length > 0)));
+  // The terminal receipt may identify a turn before the snapshot refresh
+  // succeeds. Keep replaying that log until the Run catches up.
+  const receiptPlanningId = plannerStream.stage === "error" ? followingLog : undefined;
   const savedPlannerId = recoveredPlanningId || (failedPlanning
     ? (failedPlanning.roles?.planner ? failedPlanning.planningId : undefined)
-    : (routeType === "graph" ? state.planningId : undefined));
+    : (routeType === "graph" ? receiptPlanningId ?? state.planningId : undefined));
   // Keep the session's first start aligned with the accumulated `time took`:
   // Planner follow-ups resume one Pi session instead of starting a new clock.
   const plannerTurnHistory = useMemo(() => mergePlannerTurns(
@@ -102,7 +105,7 @@ export function usePlannerConversationState({
   const savedPlannerKey = savedPlannerIds.join(":");
   const [readySavedPlannerKey, setReadySavedPlannerKey] = useState("");
   const [readySavedPlannerViewKey, setReadySavedPlannerViewKey] = useState("");
-  const [savedPlannerRecord, setSavedPlannerRecord] = useState({ key: "", text: "" });
+  const [savedPlannerRecord, setSavedPlannerRecord] = useState({ key: "", text: "", hasLatestOutput: false });
   const savedPlannerOutput = savedPlannerRecord.key === savedPlannerKey ? savedPlannerRecord.text
     : cachedPlanningOutput(transcriptRunId, savedPlannerIds);
   const plannerMessages = useMemo(() => effectiveMessages.filter((msg) => !msg.node || msg.node === "planner"), [effectiveMessages]);
@@ -177,8 +180,12 @@ export function usePlannerConversationState({
     (!showLivePlanner || savedPlannerReady || extendsReadyPlannerHistory || Boolean(plannerStream.isContinuation)));
   // A failure (or a stop) leaves the live rows as the only complete record of
   // the turn, so the durable replay must not replace them until the next turn.
+  // A failed history read can make the retry UI ready while the only
+  // available reply is still the partial stream from before disconnection.
+  const awaitingReceiptLog = !!receiptPlanningId && savedPlannerIds.at(-1) === receiptPlanningId &&
+    (savedPlannerRecord.key !== savedPlannerKey || !savedPlannerRecord.hasLatestOutput);
   const renderLivePlanner = showLivePlanner &&
-    (isPlanning || Boolean(interruptedLivePlanningId) || !savedPlannerReady);
+    (isPlanning || Boolean(interruptedLivePlanningId) || !savedPlannerReady || awaitingReceiptLog);
   // A saved transcript only replaces optimistic user turns while it actually
   // renders user rows; hiding a message the transcript suppresses would lose it.
   const savedPlannerShowsUserTurns = !isPlanning || backgroundReview || !!recoveredPlanningId

@@ -2,6 +2,31 @@
 //! stops to earlier receipts without copying private entries to the UI.
 use super::*;
 
+// A stop is bookkeeping, not a delivered tool result. Older Pi sessions
+// stored whole child records here. Apply the same allowlist as live stops
+// to the saved branch itself, including when a stop precedes its receipt.
+pub(super) fn inherited_stop(raw: &str) -> Result<String, String> {
+    let mut entry: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    if let Some(details) = entry.pointer_mut("/data/piNJobResult/result/details") {
+        for path in ["/calls", "/piNCalls/issues"] {
+            if let Some(rows) = details.pointer_mut(path).and_then(Value::as_array_mut) {
+                for row in rows {
+                    if let Some(fields) = row.as_object_mut() {
+                        fields.retain(|key, value| match key.as_str() {
+                            "id" | "name" | "status" => value.is_string(),
+                            "durationMs" | "index" => value.is_number(),
+                            _ => false,
+                        });
+                    } else {
+                        *row = Value::Null;
+                    }
+                }
+            }
+        }
+    }
+    Ok(entry.to_string())
+}
+
 struct Launch {
     call: String,
     display: String,

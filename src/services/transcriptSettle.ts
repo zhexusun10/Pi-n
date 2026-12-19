@@ -2,8 +2,10 @@ import type { TranscriptItem } from "../types";
 import { codeModeOwners, isActiveCodeModeScript } from "./codeModeOwners";
 
 export function isExecutingBackgroundBash(item: TranscriptItem): boolean {
+  // A fast command can finish inline despite background: true. Only a
+  // launch receipt or a background event proves that a settled call detached.
   return item.toolName === "bash" && (item.toolPhase === "backgrounded" ||
-    (item.toolPhase === "executing" && item.args?.background === true));
+    (item.status === "running" && item.toolPhase === "executing" && item.args?.background === true));
 }
 
 /**

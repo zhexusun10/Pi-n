@@ -2,7 +2,7 @@ import { locale, t } from "../i18n";
 import { isManagedAttachmentPath } from "../utils/attachmentPath";
 import { DesktopBackendError, fetchApi, getTauriInvoke, isCurrentApiResponse, isTauriDesktop, probeDesktopBackendError, resolveBackendBaseUrl } from "./apiBase";
 import { invalidateTranscriptCaches } from "./transcriptCache";
-import { ApiRequestError, requestPolicy, jsonRequest, observeApiResponse, requestHeaders, responseError, recoverOperationResponse, retryLookupRead } from "./apiClient";
+import { ApiRequestError, CompletedWithoutResultError, requestPolicy, jsonRequest, observeApiResponse, requestHeaders, responseError, recoverOperationResponse, retryLookupRead } from "./apiClient";
 import type { ApiCommand, ExecutionOutputPage, PlanningOutputPage, OperationOutcome, OperationStatus, ConversationSearchResponse, StorageUsage } from "./apiContract.generated";
 import { validateSnapshot } from "./snapshotDelta";
 import { createRunQueries } from "./runQueries";
@@ -233,20 +233,25 @@ export const runtimeService = {
       startedRunId = runId;
       onEvent({ type: "run_started", runId });
     };
+    const followLog = (runId: string, planningId: unknown) => {
+      if (followingLog || signal?.aborted || typeof planningId !== "string" || !planningId) return;
+      followingLog = true;
+      onEvent({ type: "planning_recovery", runId, planningId });
+    };
     const followPending = async (admittedRunId?: string) => {
       if (signal?.aborted) return;
       if (admittedRunId) confirmAdmission(receiptRun(admittedRunId));
-      if (!startedRunId || followingLog || signal?.aborted) return;
+      if (mode === "serial" || !startedRunId || followingLog || signal?.aborted) return;
       const snapshot = await runtimeService.snapshotForRun(startedRunId, signal).catch(() => null);
       const planning = snapshot?.planning;
       if (signal?.aborted || planning?.status !== "running" || !planning.planningId ||
           (planning.runId && planning.runId !== startedRunId) ||
           (snapshot?.planningId && snapshot.planningId !== planning.planningId)) return;
-      followingLog = true;
-      onEvent({ type: "planning_recovery", runId: startedRunId, planningId: planning.planningId });
+      followLog(startedRunId, planning.planningId);
     };
     const completeFromReceipt = async (receipt: Response | OperationOutcome): Promise<Snapshot> => {
       let runId: string;
+      let planningId: string | null | undefined;
       if (receipt instanceof Response) {
         const body = await receipt.json();
         if (signal?.aborted) throw signal.reason;
@@ -254,19 +259,30 @@ export const runtimeService = {
           // A turn may already have failed by the first lookup. Only an
           // admitted failure has a saved planning identity, unlike a rejection.
           const admitted = body?.summary?.runId ?? body?.runId;
-          if (admitted && body?.planningId) confirmAdmission(receiptRun(admitted));
+          if (admitted && body?.planningId) {
+            const id = receiptRun(admitted);
+            confirmAdmission(id);
+            // A failed first lookup can skip the pending phase altogether.
+            // Let the saved log supply output the interrupted stream missed.
+            if (mode === "graph") followLog(id, body.planningId);
+          }
           onEvent({ type: "error", error: body?.error, planningId: body?.planningId, summary: body?.summary });
           throw responseError(body, receipt.status, requestId, operationId);
         }
-        runId = receiptRun(normalizeSnapshot(body?.result?.snapshot).runId);
+        const snapshot = normalizeSnapshot(body?.result?.snapshot);
+        runId = receiptRun(snapshot.runId);
+        planningId = snapshot.planningId ?? snapshot.planning?.planningId;
       } else {
         runId = receiptRun(receipt.projection === "planner" ? receipt.runId : null);
+        planningId = receipt.planningId;
       }
       const fresh = await runtimeService.snapshotForRun(runId, signal).catch(error => {
         // A failed read cannot undo a confirmed write. Keep the conversation
         // available to the normal poller, but never resurrect a deleted Run.
-        if (!(error instanceof RunNotFoundError)) confirmAdmission(runId);
-        throw error;
+        if (signal?.aborted || error instanceof RunNotFoundError) throw error;
+        confirmAdmission(runId);
+        if (mode === "graph") followLog(runId, planningId);
+        throw Object.assign(new CompletedWithoutResultError(error), { requestId, operationId, outcomeUnknown: false });
       });
       if (signal?.aborted) throw signal.reason;
       historyRequests.clear();

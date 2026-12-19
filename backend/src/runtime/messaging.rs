@@ -727,16 +727,16 @@ impl Runtime {
         if self.state.executions.iter().any(|execution| {
             execution.status == "running"
                 && execution.node != node
-                && affected.contains(&execution.node)
+                && self.affected_writer(&execution.node, &affected)
         }) {
-            return Err("Steer a running node directly; wait for running downstream nodes before rerunning this node".into());
+            return Err("Wait for dependent nodes and feedback repairs to finish before updating this node".into());
         }
         if self.state.mergers.iter().any(|merger| {
             merger.status == "running"
                 && merger
                     .node
                     .strip_prefix("merge:")
-                    .is_some_and(|target| affected.contains(target))
+                    .is_some_and(|target| self.affected_writer(target, &affected))
         }) {
             return Err("Wait for running mergers in this branch before updating this node".into());
         }

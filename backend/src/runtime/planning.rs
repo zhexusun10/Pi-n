@@ -492,30 +492,33 @@ impl Runtime {
         Ok(RevisionDelta::between(&self.state.graph, graph).into_invalidated().into_iter().collect())
     }
 
+    /// A running repair also owns its applied reviewers' sealed inputs.
+    /// Their reverse edges are deliberately not graph dependencies.
+    pub(super) fn affected_writer(&self, name: &str, affected: &BTreeSet<String>) -> bool {
+        affected.contains(name)
+            || self.state.nodes.get(name).is_some_and(|node| {
+                !node.feedback_inputs.is_empty()
+                    && self.state.executions.iter().any(|sender| {
+                        node.feedback_inputs.contains_key(&sender.id)
+                            && affected.contains(&sender.node)
+                    })
+            })
+    }
+
     /// Use the same writer set when draining a revision and when committing it.
     pub(crate) fn revision_writers_active(&self, affected: &BTreeSet<String>) -> bool {
-        // A running repair also owns its applied reviewers' sealed inputs.
-        // Their reverse edges are deliberately not graph dependencies.
-        let affected_writer = |name: &str| {
-            affected.contains(name)
-                || self.state.nodes.get(name).is_some_and(|node| {
-                    !node.feedback_inputs.is_empty()
-                        && self.state.executions.iter().any(|sender| {
-                            node.feedback_inputs.contains_key(&sender.id)
-                                && affected.contains(&sender.node)
-                        })
-                })
-        };
         self.state
             .executions
             .iter()
-            .any(|execution| execution.status == "running" && affected_writer(&execution.node))
+            .any(|execution| {
+                execution.status == "running" && self.affected_writer(&execution.node, affected)
+            })
             || self.state.mergers.iter().any(|merger| {
                 merger.status == "running"
                     && merger
                         .node
                         .strip_prefix("merge:")
-                        .is_none_or(affected_writer)
+                        .is_none_or(|node| self.affected_writer(node, affected))
             })
     }
 

@@ -29,7 +29,7 @@ type Props = {
   runId?: string;
   planningIds: string[];
   onReady?: () => void;
-  onOutputChange?: (output: string) => void;
+  onOutputChange?: (output: string, hasLatestOutput: boolean) => void;
   onLoadingChange?: (loading: boolean) => void;
   showUserTurns?: boolean;
   skipFirstUser?: boolean;
@@ -157,7 +157,8 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
   const sectionRef = useRef<HTMLElement>(null);
   const lifetime = useTranscriptReader("planning", `${runId}:view`);
   const notifyReady = useStableCallback(() => onReady?.());
-  const notifyOutput = useStableCallback((text: string) => onOutputChange?.(text));
+  const notifyOutput = useStableCallback((text: string) =>
+    onOutputChange?.(text, !!segments.current.get(planningIds.at(-1)!)?.text));
   const notifyLoading = useStableCallback((loading: boolean) => onLoadingChange?.(loading));
   const editUser = useStableCallback((...args: Parameters<EditTranscriptUser>) => onEditUser?.(...args));
   const editKey = JSON.stringify(edits);

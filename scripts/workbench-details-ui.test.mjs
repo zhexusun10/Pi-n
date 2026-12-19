@@ -190,8 +190,9 @@ for (const [language, reducedMotion] of [["en", "no-preference"], ["zh-CN", "red
       await page.getByRole("button", { name: labels.cancel }).click();
       await page.locator('[data-run-id="details-followup"]').click();
       await graphSwitch.click();
+      await expect(page.locator(".approval-row")).toContainText(language === "en" ? "Handling a node follow-up" : "正在处理节点追问");
       await openMenu();
-      assert.equal(await create.isDisabled(), true, "direct-source follow-up cannot add graph nodes");
+      assert.equal(await create.isDisabled(), true, "a standalone follow-up cannot add graph nodes");
       await page.keyboard.press("Escape");
       await page.locator(".workbench-view-switcher button").first().click();
       await page.setViewportSize({ width: 500, height: 700 });

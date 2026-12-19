@@ -26,6 +26,8 @@ struct Entry<'a> {
     #[serde(rename = "type")]
     kind: &'a str,
     #[serde(borrow)]
+    custom_type: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow)]
     message: Option<Message<'a>>,
 }
 
@@ -195,6 +197,11 @@ impl Prefix<'_> {
         for (entry, raw) in &self.entries {
             let user = entry.message.as_ref().filter(|msg| msg.role == "user");
             let mut line = std::borrow::Cow::Borrowed(*raw);
+            if entry.kind == "custom"
+                && entry.custom_type.as_deref() == Some("pi-n:background-stop")
+            {
+                line = std::borrow::Cow::Owned(background::inherited_stop(raw)?);
+            }
             if matches!(destination, Destination::Planner) {
                 // Pi persists both the system prompt and tool declarations on
                 // the branch. Do not restore Direct's loadout in a new role.

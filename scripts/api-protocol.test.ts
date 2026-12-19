@@ -543,7 +543,7 @@ test('a failed refresh after a confirmed write never makes its outcome uncertain
   resetApiBaseForTest();
   context.mock.timers.enable({ apis: ['setTimeout'] });
   const runId = 'confirmed-write';
-  let operationId: string, compact = true, stalled = false;
+  let operationId: string, compact = true, stalled = false, truncated = false;
   const calls: string[] = [];
   context.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     const command = url.split('/').at(-1)!;
@@ -560,6 +560,7 @@ test('a failed refresh after a confirmed write never makes its outcome uncertain
     assert.equal(command, 'snapshot');
     if (calls.length === 1) return response(emptySnapshot, { 'x-pi-n-instance': '33333333-3333-4333-8333-333333333333' });
     if (stalled) return new Promise<Response>(() => {});
+    if (truncated) return new Response('{"result":');
     throw new TypeError('refresh failed');
   });
   try {
@@ -573,6 +574,19 @@ test('a failed refresh after a confirmed write never makes its outcome uncertain
       });
     }
     assert.deepEqual(calls, ['snapshot', 'control', 'operation_status', 'snapshot', 'control', 'operation_status', 'snapshot']);
+    // A truncated read-back is a parse error, not a retryable transport error.
+    // It must give the same advice against re-submitting the successful write.
+    truncated = true;
+    for (compact of [true, false]) {
+      await assert.rejects(runtimeService.control('pause', { runId }), error => {
+        const failure = error as Error & { operationId?: string; outcomeUnknown?: boolean };
+        assert.equal(failure.operationId, operationId);
+        assert.equal(failure.outcomeUnknown, false);
+        assert.match(failure.message, /不要重复提交|without submitting again/);
+        return failure.cause instanceof Error;
+      });
+    }
+    assert.equal(calls.filter(command => command === 'control').length, 4);
     // A bounded command can exhaust its original deadline during the refresh.
     compact = stalled = true;
     const rename = runtimeService.composerRename({ runId, title: 'New title' });
@@ -584,8 +598,8 @@ test('a failed refresh after a confirmed write never makes its outcome uncertain
   } finally { resetApiBaseForTest(); }
 });
 
-for (const failure of ['lost', 'stalled']) {
-  test(`Planner recovers a pending operation after ${failure} headers without resubmitting`, async context => {
+for (const [failure, mode] of [['lost', 'graph'], ['stalled', 'graph'], ['lost', 'serial']] as const) {
+  test(`${mode === 'graph' ? 'Planner' : 'Direct'} recovers a pending operation after ${failure} headers without resubmitting`, async context => {
     resetApiBaseForTest();
     context.mock.timers.enable({ apis: ['setTimeout'] });
     const tick = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -617,7 +631,7 @@ for (const failure of ['lost', 'stalled']) {
     });
     try {
       await runtimeService.snapshot();
-      const work = runtimeService.planGoalStream('hello', {} as never, event => events.push(event.type));
+      const work = runtimeService.planGoalStream('hello', {} as never, event => events.push(event.type), mode);
       await tick();
       if (failure === 'stalled') {
         context.mock.timers.tick(44_999);
@@ -630,9 +644,10 @@ for (const failure of ['lost', 'stalled']) {
       assert.equal(checks, 1);
       context.mock.timers.tick(1500);
       assert.equal((await work).runId, runId);
-      assert.deepEqual(events, failure === 'lost' ? ['run_started', 'planning_recovery', 'complete'] : ['complete']);
+      const followsPlanner = failure === 'lost' && mode === 'graph';
+      assert.deepEqual(events, [...(failure === 'lost' ? ['run_started'] : []), ...(followsPlanner ? ['planning_recovery'] : []), 'complete']);
       assert.deepEqual(calls, ['snapshot', 'plan_goal_stream', 'operation_status',
-        ...(failure === 'lost' ? ['snapshot'] : []), 'operation_status', 'snapshot']);
+        ...(followsPlanner ? ['snapshot'] : []), 'operation_status', 'snapshot']);
     } finally { resetApiBaseForTest(); }
   });
 }
@@ -667,7 +682,7 @@ test('a failed Planner receipt restores the admitted Run even if run_started nev
       { response: null, outcome: { status: 409, runId, planningId, projection: null, errorInfo } },
     ]) {
       await assert.rejects(send(), conflict);
-      assert.deepEqual(events.splice(0), [runId, 'error:' + planningId]);
+      assert.deepEqual(events.splice(0), [runId, 'planning_recovery', 'error:' + planningId]);
       await assert.rejects(send('different'), /Invalid planning receipt Run/);
       assert.deepEqual(events, []);
     }
@@ -739,11 +754,15 @@ test('a confirmed Planner receipt survives a failed snapshot read but cannot rev
   try {
     await runtimeService.snapshot();
     const events: unknown[] = [];
-    const send = () => runtimeService.planGoalStream('goal', {} as never, event => events.push(event));
-    await assert.rejects(send(), ReadTransportError);
-    assert.deepEqual(events.splice(0), [{ type: 'run_started', runId }]);
+    const send = (mode: 'graph' | 'serial') => runtimeService.planGoalStream('goal', {} as never, event => events.push(event), mode);
+    const confirmed = (error: unknown) => error instanceof Error && error.cause instanceof ReadTransportError &&
+      'outcomeUnknown' in error && error.outcomeUnknown === false;
+    await assert.rejects(send('graph'), confirmed);
+    assert.deepEqual(events.splice(0), [{ type: 'run_started', runId }, { type: 'planning_recovery', runId, planningId: 'turn' }]);
+    await assert.rejects(send('serial'), confirmed);
+    assert.deepEqual(events.splice(0), [{ type: 'run_started', runId }], 'Direct has no Planner log to replay');
     deleted = true;
-    await assert.rejects(send(), RunNotFoundError);
+    await assert.rejects(send('graph'), RunNotFoundError);
     assert.deepEqual(events, []);
   } finally { resetApiBaseForTest(); }
 });

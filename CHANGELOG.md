@@ -26,16 +26,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- If the app stops while Compile is merging a node’s inputs, **Continue** retries the original task in its existing workspace.
+- Editing a Compile reviewer's conversation withdraws its pending feedback and files. If a repair is already using them, the app asks you to wait for it to finish.
+- When a shared node unlocks several longer branches, a private node preparing its workspace keeps its slot and reuses the completed environment check.
+- Compile keeps node follow-ups active through workspace preparation and write-back. The graph now labels them as follow-ups, and completion notifications wait for delivery.
+- If the backend stops just before a Compile follow-up starts or just after its worker finishes, reopening the conversation lets you resume without rerunning a finished reply.
+- After **Switch to Compile**, adding nodes manually before the first Planner turn keeps dependency scheduling. New Direct and Compile branches also honor the global Fast default without changing the original conversation.
+- After reconnecting, Planner displays saved replies even if the turn failed before the first update arrived. If the turn succeeded but refreshing its snapshot failed, partial replies stay visible while the saved output loads.
+- Bash commands that finish within the launch window no longer show a **Background** label when they returned their result inline.
 - With Planners running in multiple projects, reopening a conversation uses its own project settings. A damaged Planner summary no longer hides other active turns.
 - A slow Git branch check no longer makes a valid workspace unavailable.
-- If a write succeeds but refreshing its result fails, the app keeps the confirmation and advises against submitting again.
+- If a write succeeds but refreshing its result fails, including when the response is truncated or malformed, the app keeps the confirmation and advises against submitting again.
 - Changing Fast between global and session scope no longer prevents sending a home draft or resets its manual speed choice.
 - Clearing and refilling a Compile draft preserves dependency scheduling, including when reopening an older draft. Runs that had already started in batches keep their original workspace assignments. A Planner edit that removes a shared reader or switches it to private no longer triggers an early write-back for that reader.
 - Compile keeps queued messages and attachments when feedback interrupts workspace preparation. Withdrawing the last review before a repair starts preserves completed work on unchanged branches. After a failed repair, withdrawing reviews one at a time still triggers the required downstream checks.
 - Ambient Hooks accept a leading UTF-8 byte order mark from Windows tools in `hook.json`, events, handler replies and legacy conditions.
 - Ambient Hook listeners and HTTP senders now reject blank event types and duplicate top-level event fields instead of silently ignoring an event or using the last value.
 - Planner requests now recover from missing response headers as well as interrupted streams without resubmitting. A confirmed conversation stays in the sidebar even if the turn fails before reconnection or its snapshot cannot be refreshed. Large snapshot results retain a lightweight completion receipt.
-- Opening a conversation no longer overwrites newer activity with a delayed response. If concurrent reads disagree about streamed output, the app checks for updates immediately. Closing a Planner preview reloads the saved graph if it has left the cache. The sidebar also checks for changes missed before the first live connection.
+- Opening a conversation no longer overwrites newer activity with a delayed response. If concurrent reads disagree about streamed output or opening the conversation cancels a pending poll, the app checks for updates immediately. Closing a Planner preview reloads the saved graph if it has left the cache. The sidebar also checks for changes missed before the first live connection.
 - If Compile cannot refresh the source snapshot, ready shared nodes and independent private nodes with existing inputs can still run, even with one worker slot. Manual conflict resolutions survive cleanup while another branch retries a write-back.
 - Compile follow-ups stay independent after pausing or reopening older runs, when editing a blocked question, and when another question is blocked before it starts. A failed follow-up on another node no longer prevents retrying a failed merge.
 - Revising a repair or its inputs preserves undelivered messages and attachments in order. Withdrawing a repair before it starts restores its feedback round, including when an upstream follow-up changes its inputs.
@@ -68,7 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Code Mode now describes `api()` as a tool discovery option rather than a step before first use.
 - Code Mode now shows the model a single `// @options:` line combining background execution, timeout, and output limits to avoid invalid two-line directives.
 - Code Mode scripts started with `"background":true` now apply Pi’s `tool_result` extensions once to the actual result before logging it or sending it to the model. The launch receipt stays unchanged.
-- Stopped background Code Mode scripts keep nested call counts and statuses in history and branches without copying argument previews or error text into the stop record. Branches created from older sessions also omit private error text from those records.
+- Stopped background Code Mode scripts keep nested call counts and statuses in history and branches. When branching from older sessions, both the visible history and the new Pi session file omit argument previews and error text from stop records.
 
 ## [2.8.3] - 2026-12-19
 

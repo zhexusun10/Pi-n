@@ -422,6 +422,41 @@ fn finishing_shared_work_does_not_restart_a_pending_private_baseline() {
 }
 
 #[test]
+fn shared_fanout_does_not_discard_an_in_progress_private_baseline() {
+    let plan = planned(
+        &["private", "source", "left", "right", "end"],
+        &["private"],
+        &[
+            ("source", "left"),
+            ("source", "right"),
+            ("left", "end"),
+            ("right", "end"),
+        ],
+    );
+    let (_tmp, _source, mut rt) = setup(true, plan);
+    rt.emit(EventKind::EnvironmentPolicyRequested).unwrap();
+    rt.approve().unwrap();
+    let mut probes = BatchPreflight::default();
+    assert!(dispatch(&mut rt, &mut probes).is_empty());
+    let capture = probes.take_background().unwrap();
+    probes.receive(capture.run_background());
+    let source = dispatch(&mut rt, &mut probes).remove(0);
+    let baseline = probes.take_background().unwrap();
+    finish_shared(&mut rt, &source, "");
+
+    // Both newly ready branches have more work left than the private node.
+    let shared = dispatch(&mut rt, &mut probes);
+    assert_eq!(shared.len(), 1, "one slot already belongs to private");
+    assert_eq!(shared[0].execution.node, "left");
+    probes.receive(baseline.run_background());
+    let private = dispatch(&mut rt, &mut probes);
+    assert_eq!(private.len(), 1);
+    assert_eq!(private[0].execution.node, "private");
+    assert!(rt.state.environment_baseline.is_some());
+    assert!(probes.take_background().is_none());
+}
+
+#[test]
 fn pending_baseline_only_reserves_slots_for_nodes_it_is_preparing() {
     let plan = planned(
         &["private", "source", "waiting", "shared"],

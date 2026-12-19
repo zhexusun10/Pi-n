@@ -529,7 +529,9 @@ for (const tool of ["Bash", "Code Mode"]) test(`background ${tool} launch receip
   }
   if (bash) {
     const done = { ...receipt, result: { details: { bashStatus: "completed" as const, exitCode: 0 } } };
-    for (const events of [[receipt, done], [done, receipt], [done]]) {
+    // A request for background execution can finish inside the launch
+    // window. Its arguments alone do not mean that it became a job.
+    for (const events of [[receipt, done], [done, receipt], [done], [start, done], [start, receipt, done]]) {
       for (const [item] of [parse(events), live(events)]) {
         const html = card(item);
         assert.equal(html.includes("tool-status background"), events.includes(receipt));
