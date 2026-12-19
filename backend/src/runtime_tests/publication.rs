@@ -4,7 +4,7 @@ use super::*;
 fn stop_during_batch_publication_holds_downstream_until_resume() {
     let mut graph = single();
     for name in ["left", "right"] {
-        graph.nodes.push(Node { id: name.into(), task: name.into() });
+        graph.nodes.push(Node { isolated_workspace: None, id: name.into(), task: name.into() });
         graph.edges.push(Edge { from: "task".into(), to: name.into(), feedback: false });
     }
     let (_temp, _source, mut runtime) = setup(false, graph);
@@ -95,6 +95,7 @@ fn plain_directory_post_review_publication_delivers_only_undelivered_heads() {
         nodes: ["task", "more"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: "self-contained task".into(),
             })
@@ -186,6 +187,7 @@ fn post_publication_revision_rebuilds_from_published_head_and_merges_new_termina
         nodes: ["root", "child"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -244,6 +246,7 @@ fn post_publication_revision_rebuilds_from_published_head_and_merges_new_termina
         .unwrap()
         .task = "root v2".into();
     revised.nodes.push(Node {
+        isolated_workspace: None,
         id: "extra".into(),
         task: "extra".into(),
     });
@@ -370,10 +373,12 @@ fn published_node_ids_excludes_unpublished_completed_private_nodes() {
         original_goal: "multi-batch publish".into(),
         nodes: vec![
             Node {
+                isolated_workspace: None,
                 id: "first".into(),
                 task: "first".into(),
             },
             Node {
+                isolated_workspace: None,
                 id: "second".into(),
                 task: "second".into(),
             },
@@ -412,6 +417,7 @@ fn published_node_ids_excludes_unpublished_completed_private_nodes() {
     let drop_second = Graph {
         original_goal: "multi-batch publish".into(),
         nodes: vec![Node {
+            isolated_workspace: None,
             id: "first".into(),
             task: "first".into(),
         }],
@@ -422,7 +428,7 @@ fn published_node_ids_excludes_unpublished_completed_private_nodes() {
         .unwrap();
     // A new input did not contribute to the old published execution of first.
     let mut revised = drop_second.clone();
-    revised.nodes.push(Node { id: "later".into(), task: "later".into() });
+    revised.nodes.push(Node { isolated_workspace: None, id: "later".into(), task: "later".into() });
     revised.edges.push(Edge { from: "later".into(), to: "first".into(), feedback: false });
     runtime.revise_graph(revised, PlanningSummary::default()).unwrap();
     let mut reopened = runtime.open_run(&runtime.state.run_id).unwrap();

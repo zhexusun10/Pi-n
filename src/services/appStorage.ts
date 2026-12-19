@@ -71,7 +71,7 @@ function config(value: unknown): Partial<Config> | null {
   for (const key of ["maxParallel", "maxFeedback"] as const) {
     if (typeof value[key] === "number" && Number.isFinite(value[key])) result[key] = value[key];
   }
-  for (const key of ["autoApprove", "postTaskReview", "plannerWriteTools", "isolateParallelNodes", "strictWorkspaceIsolation", "feedbackEnabled"] as const) {
+  for (const key of ["autoApprove", "postTaskReview", "plannerWriteTools", "feedbackEnabled"] as const) {
     if (typeof value[key] === "boolean") result[key] = value[key];
   }
   if (record(value.roleModels)) {

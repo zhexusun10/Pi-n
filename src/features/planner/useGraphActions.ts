@@ -8,7 +8,6 @@ import type { Graph, ManualNodeRequest, Snapshot } from "../../types";
 import { truncateRunLabel } from "../../utils/attachmentPath";
 import type { RunOperations } from "../conversation/useRunOperations";
 import type { PlannerSession } from "./usePlannerSession";
-import { withRunIsolation } from "./application/plannerPreflight";
 
 export function useGraphActions(state: Snapshot, planner: PlannerSession, operations: RunOperations) {
   const { config, run, foregroundGeneration, requireRepository, applyForegroundSnapshot, setModal,
@@ -51,8 +50,7 @@ export function useGraphActions(state: Snapshot, planner: PlannerSession, operat
       (state.phase === "rejected" || state.phase === "awaiting_approval"
         || (state.phase === "completed" && state.graph.nodes.length === 0)) && routeType === "graph"
       ? state.runId : undefined;
-    const graphConfig = draftRunId ? withRunIsolation(config, state.config) : config;
-    const snapshot = await runtimeService.saveGraph(graph, graphConfig, draftRunId);
+    const snapshot = await runtimeService.saveGraph(graph, config, draftRunId);
     if (!applyForegroundSnapshot(snapshot, generation)) return false;
     const deduced = deduceRouteType(snapshot);
     setRouteType(deduced);

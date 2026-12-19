@@ -1120,6 +1120,11 @@ impl Environments {
         current: Option<&CompositeResult>,
     ) -> Result<CompositeResult, String> {
         if !self.config.best_effort {
+            // Shared parents contribute source files, not private environments.
+            // Start like a root unless policy explicitly requires an authority.
+            if inputs.is_empty() && !self.config.authority.contains_key(node) {
+                return Ok(baseline.clone());
+            }
             return self.select(node, inputs);
         }
         self.validate_result_metadata(baseline)?;

@@ -146,6 +146,7 @@ fn single() -> Graph {
     Graph {
         original_goal: "test".into(),
         nodes: vec![Node {
+            isolated_workspace: None,
             id: "task".into(),
             task: "self-contained task".into(),
         }],

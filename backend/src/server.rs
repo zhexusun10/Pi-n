@@ -3,7 +3,7 @@ use crate::{
     compiler,
     engine::{run_pi, PiModelConfig, PiRequest, PiRole},
     model::*,
-    runtime::{perform_with_merger, Runtime},
+    runtime::{perform_with_merger, source_lock, Runtime},
     snapshot_view::snapshot_metadata,
 };
 use serde::Serialize;
@@ -104,24 +104,6 @@ pub struct Service {
     drive_signal: (Mutex<u64>, Condvar),
     planning: AtomicBool,
     extension: PathBuf,
-}
-
-static SOURCE_LOCKS: OnceLock<Mutex<std::collections::HashMap<PathBuf, Weak<Mutex<()>>>>> =
-    OnceLock::new();
-
-fn source_lock(repository: &std::path::Path) -> Result<Arc<Mutex<()>>, String> {
-    let key = std::path::PathBuf::from(crate::path_identity::path_key(repository));
-    let mut locks = SOURCE_LOCKS
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|e| e.to_string())?;
-    locks.retain(|_, weak| weak.strong_count() > 0);
-    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
-        return Ok(lock);
-    }
-    let lock = Arc::new(Mutex::new(()));
-    locks.insert(key, Arc::downgrade(&lock));
-    Ok(lock)
 }
 
 /// Resolve `before` for a settled publication-merger continuation. Reclaiming a
@@ -569,6 +551,7 @@ fn bootstrap_projection(
     // Settings are future-Run defaults, not an environment selection surface.
     // Historical Run/descriptor policies remain in their immutable projections.
     config.environment = None;
+    config.clear_legacy_workspace_settings();
     if config.repository.is_empty() {
         if let Some(ref repo) = detected_repo {
             config.repository = repo.path.clone();

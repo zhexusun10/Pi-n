@@ -52,7 +52,8 @@ function checkFields(value: unknown, incremental = false): asserts value is Snap
       !record(value.nodes) || !Array.isArray(value.executions) || !Array.isArray(value.events) ||
       typeof value.phase !== 'string') throw new Error('Invalid browser snapshot');
   if (!incremental || !verifiedGraphs.has(value.graph)) {
-    if (value.graph.nodes.some(node => !record(node) || typeof node.id !== 'string' || typeof node.task !== 'string') ||
+    if (value.graph.nodes.some(node => !record(node) || typeof node.id !== 'string' || typeof node.task !== 'string' ||
+        (node.isolatedWorkspace !== undefined && typeof node.isolatedWorkspace !== 'boolean')) ||
         value.graph.edges.some(edge => !record(edge) || typeof edge.from !== 'string' || typeof edge.to !== 'string')) {
       throw new Error('Invalid snapshot graph');
     }

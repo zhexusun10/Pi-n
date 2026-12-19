@@ -33,7 +33,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="readme-direct-zh-dark.webp">
-    <img src="readme-direct-zh.webp" width="100%" alt="Direct 对话中的编辑和测试卡片、并发测试和回归用例表。">
+    <img src="readme-direct-zh.webp" width="100%" alt="Direct 对话中的工具卡片、并发测试和回归用例表，表格下方显示「复制」「分支」和「转到 Compile」操作。">
   </picture>
 </p>
 
@@ -76,7 +76,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="readme-branches-zh-dark.webp">
-    <img src="readme-branches-zh.webp" width="500" alt="登录与会话分区里有原对话和编号分支，右键菜单选中创建分支。">
+    <img src="readme-branches-zh.webp" width="500" alt="「登录与会话」分区中的 Direct 原对话与编号分支。右键菜单中，「创建分支」下方的「转到 Compile」已高亮。">
   </picture>
 </p>
 

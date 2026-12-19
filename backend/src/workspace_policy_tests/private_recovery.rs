@@ -1008,7 +1008,7 @@ fn editing_completed_graph_node_branches_session_and_keeps_source_direct() {
     assert_eq!(Path::new(&followup.execution.worktree), source.as_path());
     assert_eq!(followup.task, "edited a");
     assert_eq!(followup.session_fork.as_ref().unwrap().id, exec_a.id);
-    assert!(runtime.execution_was_source_direct(&followup.execution));
+    assert!(runtime.state.is_standalone(&followup.execution));
     assert_eq!(runtime.state.phase, "followup");
     assert_eq!(runtime.state.nodes["a"].status, "running");
 
@@ -1082,7 +1082,7 @@ fn editing_completed_graph_node_branches_session_and_keeps_source_direct() {
     let followup2 = runtime.jobs().unwrap().remove(0);
     assert!(followup2.source_direct);
     assert_eq!(followup2.task, "edited third time");
-    assert!(runtime.execution_was_source_direct(&followup2.execution));
+    assert!(runtime.state.is_standalone(&followup2.execution));
     finish_shared(&mut runtime, &followup2, "updated");
     runtime.jobs().unwrap();
     assert_eq!(runtime.state.phase, "completed");

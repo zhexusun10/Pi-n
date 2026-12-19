@@ -149,10 +149,12 @@ fn saving_node_model_settings_targets_failed_and_unstarted_nodes_only_in_the_req
                     graph: Graph {
                         nodes: vec![
                             Node {
+                                isolated_workspace: None,
                                 id: "task".into(),
                                 task: "test".into(),
                             },
                             Node {
+                                isolated_workspace: None,
                                 id: "pending".into(),
                                 task: "wait for task".into(),
                             },
@@ -276,8 +278,9 @@ fn save_config_updates_bootstrap_and_persists() {
     assert!(initial.config.post_task_review);
     assert!(initial.config.planner_write_tools);
     assert!(!initial.config.feedback_enabled);
-    assert!(initial.config.isolate_parallel_nodes);
     let mut legacy = serde_json::to_value(&initial.config).unwrap();
+    assert!(legacy.get("isolateParallelNodes").is_none());
+    assert!(legacy.get("strictWorkspaceIsolation").is_none());
     legacy.as_object_mut().unwrap().remove("autoApprove");
     assert!(
         serde_json::from_value::<Config>(legacy)
@@ -291,8 +294,9 @@ fn save_config_updates_bootstrap_and_persists() {
         feedback_enabled: true,
         environment: None,
         repository: temp_dir.path().to_string_lossy().into(),
-        isolate_parallel_nodes: true,
-        strict_workspace_isolation: false,
+        // Saving from an older client cannot reintroduce global overrides.
+        isolate_parallel_nodes: false,
+        strict_workspace_isolation: true,
         model: "openai/gpt-4o".into(),
         role_models: Default::default(),
         thinking_level: "high".into(),
@@ -316,6 +320,7 @@ fn save_config_updates_bootstrap_and_persists() {
             .create(
                 Graph {
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "task".into(),
                         task: "test".into(),
                     }],
@@ -361,8 +366,10 @@ fn save_config_updates_bootstrap_and_persists() {
     // 3. Verify config.json file was written
     let config_file = temp_dir.path().join("config.json");
     assert!(config_file.exists());
-    let saved_disk: Config =
-        serde_json::from_str(&fs::read_to_string(&config_file).unwrap()).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&config_file).unwrap()).unwrap();
+    assert!(saved.get("isolateParallelNodes").is_none());
+    assert!(saved.get("strictWorkspaceIsolation").is_none());
+    let saved_disk: Config = serde_json::from_value(saved).unwrap();
     assert_eq!(saved_disk.model, "openai/gpt-4o");
     assert_eq!(saved_disk.thinking_level, "high");
     assert!(saved_disk.auto_approve);
@@ -453,6 +460,7 @@ fn pending_graph_run(
             .emit(EventKind::Created {
                 graph: Graph {
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "work".into(),
                         task: "work".into(),
                     }],
@@ -611,6 +619,7 @@ fn independent_role_settings_persist_and_invalid_levels_do_not_replace_saved_con
         .create(
             Graph {
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "test".into(),
                 }],

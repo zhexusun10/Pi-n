@@ -128,6 +128,7 @@ mod tests {
         );
         state.plan_type = Some("serial".into());
         state.graph.nodes.push(Node {
+            isolated_workspace: None,
             id: "task".into(),
             task: "go".into(),
         });

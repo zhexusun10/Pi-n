@@ -57,6 +57,7 @@ fn completed_graph_is_published_by_driver() {
                 nodes: ["first", "middle", "last", "extra"]
                     .into_iter()
                     .map(|name| Node {
+                        isolated_workspace: None,
                         id: name.into(),
                         task: name.into(),
                     })

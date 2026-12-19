@@ -522,10 +522,12 @@ fn editing_an_execution_opened_by_queued_node_messaged_replaces_that_claimed_eve
             original_goal: "queued opening".into(),
             nodes: vec![
                 Node {
+                    isolated_workspace: None,
                     id: "upstream".into(),
                     task: "u".into(),
                 },
                 Node {
+                    isolated_workspace: None,
                     id: "worker".into(),
                     task: "w".into(),
                 },
@@ -769,6 +771,7 @@ fn editing_graph_node_uses_earlier_checkpoint_and_propagates_change() {
         nodes: ["parent", "child"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })

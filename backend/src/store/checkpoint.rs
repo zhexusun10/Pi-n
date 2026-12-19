@@ -12,6 +12,7 @@ pub(super) fn encode(state: &Snapshot) -> Option<(String, images::Blobs)> {
             || node
                 .pending_messages
                 .iter()
+                .chain(&node.feedback_claims)
                 .any(|message| message.images.is_some())
             || node
                 .feedback_continuation
@@ -42,7 +43,12 @@ pub(super) fn encode(state: &Snapshot) -> Option<(String, images::Blobs)> {
 }
 
 pub(super) fn decode(mut payload: String, source: Option<(&Connection, &str)>) -> Option<Snapshot> {
-    // v1 writers append the checksum last. Older tools may instead have
+    // Early DAG projections lack turn intent, user claims and feedback origins.
+    // Replay their events once. Historical batch and Direct checkpoints stay valid.
+    let compatible = |state: Snapshot, version: u64| {
+        (version == 2 || !state.planner_workspaces()).then_some(state)
+    };
+    // Streamed writers append the checksum last. Older tools may instead have
     // inserted it into a sorted JSON map; keep their canonical verification.
     let tail = payload
         .strip_suffix("\"}")
@@ -56,8 +62,13 @@ pub(super) fn decode(mut payload: String, source: Option<(&Connection, &str)>) -
         if Oid::hash_object(ObjectType::Blob, payload.as_bytes()).ok()? != expected {
             return None;
         }
-        if payload.starts_with("{\"formatVersion\":1,") && !payload.contains(images::REF) {
-            return serde_json::from_str(&payload).ok();
+        if !payload.contains(images::REF) {
+            if payload.starts_with("{\"formatVersion\":2,") {
+                return serde_json::from_str(&payload).ok();
+            }
+            if payload.starts_with("{\"formatVersion\":1,") {
+                return compatible(serde_json::from_str(&payload).ok()?, 1);
+            }
         }
         serde_json::from_str::<serde_json::Value>(&payload).ok()?
     } else {
@@ -70,16 +81,40 @@ pub(super) fn decode(mut payload: String, source: Option<(&Connection, &str)>) -
         }
         value
     };
-    if value["formatVersion"] != 1 {
+    let version = value["formatVersion"].as_u64()?;
+    if !matches!(version, 1 | 2) {
         return None;
     }
     images::restore(&mut value, source).ok()?;
-    serde_json::from_value(value).ok()
+    compatible(serde_json::from_value(value).ok()?, version)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_dag_checkpoints_require_replay_but_batch_checkpoints_still_load() {
+        let mut state = Snapshot::default();
+        state.graph.nodes.push(crate::model::Node {
+            id: "task".into(),
+            task: "task".into(),
+            isolated_workspace: None,
+        });
+        let (batch, _) = encode(&state).unwrap();
+        assert!(decode(batch, None).is_some());
+        state.graph.nodes[0].isolated_workspace = Some(false);
+        let (dag, _) = encode(&state).unwrap();
+        assert!(decode(dag.clone(), None).is_some());
+
+        let (prefix, _) = dag.rsplit_once(",\"checksum\":").unwrap();
+        let mut old = prefix.replacen("\"formatVersion\":2", "\"formatVersion\":1", 1);
+        old.push('}');
+        let checksum = Oid::hash_object(ObjectType::Blob, old.as_bytes()).unwrap();
+        old.pop();
+        old.push_str(&format!(",\"checksum\":\"{checksum}\"}}"));
+        assert!(decode(old, None).is_none());
+    }
 
     #[test]
     fn streamed_checkpoint_and_legacy_sorted_checksum_both_require_valid_bytes() {

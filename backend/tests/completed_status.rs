@@ -46,6 +46,7 @@ fn corrupt_checkpoint_replays_current_completion_without_rewriting_evidence() {
             EventKind::Created {
                 graph: Graph {
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "task".into(),
                         task: "test".into(),
                     }],

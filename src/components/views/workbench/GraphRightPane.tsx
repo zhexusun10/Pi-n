@@ -70,6 +70,7 @@ type GraphRightPaneProps = {
     canContinue: boolean;
     controlPending: "pause" | "resume" | null;
     onReject: () => void;
+    canRetryPublication: boolean;
     onRetryPublication: () => boolean | void | Promise<boolean | void>;
     onOpenApproval: () => void;
     onToggleExecution: () => void;
@@ -98,7 +99,7 @@ export function GraphRightPane({
     completed, activityStatus, publicationWorking, publicationMerging,
     publicationFailedNow, locked, isPlanning, publishing, publicationFailed, publicationErrorText, publicationTarget,
     graphPhase, footerStatusKey, footerControlKey, resumingPausedWork, hasOtherFailures, canContinue, controlPending,
-    onReject, onRetryPublication, onOpenApproval, onToggleExecution,
+    onReject, canRetryPublication, onRetryPublication, onOpenApproval, onToggleExecution,
   } = footer;
   const diskWarning = (state.paused ? diskPauseText(state.events) : undefined)
     ?? (hasOtherFailures && !publicationFailedNow ? checkoutSpaceErrorText(state.nodes) : undefined);
@@ -239,7 +240,7 @@ export function GraphRightPane({
                           </FooterStatusLabel>
                           <FooterControlsGroup token={footerControlKey} disabled={reduceMotion}>
                             {publicationFailedNow ? (
-                              <button key="retry-publication-btn" type="button" className="primary" disabled={locked || controlPending !== null} onClick={onRetryPublication}>
+                              <button key="retry-publication-btn" type="button" className="primary" disabled={locked || !canRetryPublication} onClick={onRetryPublication}>
                                 {t("重试回写")}
                               </button>
                             ) : graphPhase === "awaiting_approval" ? (

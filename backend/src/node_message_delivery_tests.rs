@@ -15,6 +15,7 @@ fn node_message_delivery_waiting_input_only_queues_even_during_planning() {
             graph: Graph {
                 original_goal: "original".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "original".into(),
                 }],
@@ -154,6 +155,7 @@ fn node_message_delivery_followup_retries_keep_identity_before_and_after_dispatc
                 graph: Graph {
                     original_goal: "original".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "task".into(),
                         task: "original".into(),
                     }],
@@ -282,6 +284,7 @@ sys.stdin.read()
             graph: Graph {
                 original_goal: "original".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "original".into(),
                 }],

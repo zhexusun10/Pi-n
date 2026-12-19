@@ -1,10 +1,6 @@
 //! Planner prompts, session continuation and graph previews.
 use super::*;
 
-// "Isolated workspace" is a planning abstraction, not a guarantee of physical
-// isolation. The Planner should reason about each node's inputs (the source
-// snapshot plus completed upstream work), not when the runtime shares the
-// source directory, creates private workspaces or reuses them.
 pub(super) const PLANNER_PROMPT: &str = include_str!("../../resources/prompts/planner.md");
 pub(super) const PLANNER_REVIEW_RULE: &str =
     "Once all nodes you assigned have completed, the harness will resume your session.";
@@ -433,25 +429,20 @@ pub(super) fn planner_session_directory_for_workspace(
         }
         Err(error.unwrap_or_else(|| "Invalid Planner session".into()))
     };
-    let committed_planner_attempt = snapshot.events.iter().any(|event| {
-        matches!(
-            &event.kind,
-            EventKind::Created {
-                planning_id: Some(_),
-                ..
-            } | EventKind::Created {
-                planning: Some(_),
-                ..
-            } | EventKind::GraphRevised { .. }
-        )
-    });
     let session = root.join("planner-sessions").join(&snapshot.run_id);
     if let Some(id) = stored(&session, workspace, &snapshot.run_id)? {
         return Ok((session, id));
     }
-    // A committed Planner turn with a missing session cannot safely start a
-    // new conversation. Fixtures do not persist Pi session files.
-    if committed_planner_attempt && !cfg!(feature = "fixture") {
+    // A transfer already owns a session before the first Planner turn.
+    // Fixtures may omit sessions for simulated turns, but not for transfers.
+    let requires_session = snapshot.events.iter().any(|event| match &event.kind {
+        EventKind::ConversationBranched { planner_history_bytes: Some(_), .. } => true,
+        EventKind::Created { planning_id: Some(_), .. }
+        | EventKind::Created { planning: Some(_), .. }
+        | EventKind::GraphRevised { .. } => !cfg!(feature = "fixture"),
+        _ => false,
+    });
+    if requires_session {
         return Err("Planner conversation is missing; cannot silently start a new session".into());
     }
     Ok((session, snapshot.run_id.clone()))

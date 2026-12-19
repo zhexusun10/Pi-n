@@ -9,6 +9,7 @@ fn configured(shared: bool) -> (TempDir, PathBuf, Runtime) {
         nodes: ["owner", "review", "related", "later", "unrelated"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: format!("ORIGINAL {name}"),
             })

@@ -3,7 +3,7 @@ import { emptySnapshot, type ChatMessage, type FileAttachment, type ImageAttachm
 import type { ConversationSession } from "../features/conversation/useConversationSession";
 import type { RunOperations } from "../features/conversation/useRunOperations";
 import type { PlannerSession } from "../features/planner/usePlannerSession";
-import { plannerPreflight, withRunIsolation } from "../features/planner/application/plannerPreflight";
+import { plannerPreflight } from "../features/planner/application/plannerPreflight";
 import { claimPlannerDraft } from "../features/planner/application/plannerDraft";
 import { createPlannerEventHandler } from "../features/planner/application/plannerEvents";
 import { appendPlannerError, initialPlannerStream, stopPlannerStream } from "../services/plannerStream";
@@ -92,8 +92,7 @@ export function usePlannerLifecycle({
     const liveRevision = isContinuing && state.approved && (active || state.phase === "running");
     const effectiveMode = mode || (isContinuing ? "graph" : planMode);
     const targetRepo = config.repository;
-    const turnConfig = revisionId && revisionId === state.runId ? withRunIsolation(config, state.config) : config;
-    const problem = plannerPreflight(turnConfig, effectiveMode, envOverrides, repositoryStatus, providerAuth.getCachedCatalog());
+    const problem = plannerPreflight(config, effectiveMode, envOverrides, repositoryStatus, providerAuth.getCachedCatalog());
     if (problem) {
       if (problem.settings) setModal("settings");
       return reject(problem.error);
@@ -206,7 +205,7 @@ export function usePlannerLifecycle({
           },
         }, revisionId);
         const bindTiming = dispatchTiming(effectiveMode === 'serial' ? 'direct' : 'planner', sentAt);
-        const snapshot = await runtimeService.planGoalStream(targetGoal, turnConfig, onEvent, effectiveMode, controller.signal,
+        const snapshot = await runtimeService.planGoalStream(targetGoal, config, onEvent, effectiveMode, controller.signal,
           options?.images, revisionId, continuePlanningId, extensionId, options?.literalSlash);
         if (!current() || snapshots.isDeleted(snapshot.runId)) return;
         rememberMode(snapshot.runId, effectiveMode);

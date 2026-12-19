@@ -104,7 +104,7 @@ export function useSteerPresentation({ state, sourceEvents, index, allExecutions
 
   const handleEditInlineSteer = useStableCallback((executionId: string, node: string, text: string, replacement: string,
     userTurnOffset?: number, images?: ImageAttachment[], editedImages?: ImageAttachment[]) => {
-    if (!onEditMessageSubmit || userTurnOffset === undefined) return false;
+    if (locked || readOnly || !onEditMessageSubmit || userTurnOffset === undefined) return false;
     return onEditMessageSubmit({ id: `execution-user-${executionId}-${userTurnOffset}`, role: "user", text,
       images, node, runId: state.runId, executionId, userTurnOffset }, replacement, undefined, editedImages);
   });
@@ -220,7 +220,7 @@ export function useSteerPresentation({ state, sourceEvents, index, allExecutions
   return {
     onPlannerQueueAction: onWithdrawMessages ? (id: string, action: QueuedMessageAction) => actOnQueuedMessage(undefined, id, action) : undefined,
     conversation: {
-      handleInlineUserTurns, handleEditInlineSteer, canEditInlineSteer: !!onEditMessageSubmit && !locked && !readOnly,
+      handleInlineUserTurns, handleEditInlineSteer, canEditInlineSteer: !!onEditMessageSubmit && !readOnly,
       steersForExecution, renderSteerBubble, restoreUncommittedSteerDrafts,
       composerDrafts, composerDraftKey, composerKey: `${composerDraftKey}:${composerEpoch}`, handleSendMessageWithScroll,
       handleComposerChange(event: ChangeEvent<HTMLTextAreaElement>) {

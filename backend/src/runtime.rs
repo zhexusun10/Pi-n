@@ -10,7 +10,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 use uuid::Uuid;
 
@@ -205,6 +205,26 @@ pub(crate) fn retry_transient_source_change<T>(
             Err(error) => return Err(error),
         }
     }
+}
+
+// Serialize initial capture with Planner edits and publication across Runs.
+// Take this lock before the Run lock, never while holding it in the driver.
+static SOURCE_LOCKS: OnceLock<Mutex<std::collections::HashMap<PathBuf, Weak<Mutex<()>>>>> =
+    OnceLock::new();
+
+pub(crate) fn source_lock(repository: &Path) -> Result<Arc<Mutex<()>>, String> {
+    let key = PathBuf::from(crate::path_identity::path_key(repository));
+    let mut locks = SOURCE_LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|e| e.to_string())?;
+    locks.retain(|_, weak| weak.strong_count() > 0);
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return Ok(lock);
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    Ok(lock)
 }
 
 /// Collect (or reuse) the lazy source snapshot for a plain-directory job or
@@ -593,14 +613,10 @@ impl Runtime {
             return self.commit_batch(vec![kind], None);
         }
         if let EventKind::Prepared { execution_id, .. } = &kind {
-            if !self.shared_source_workspace()
-                && self
-                    .state
-                    .config
-                    .as_ref()
-                    .and_then(|c| c.environment.as_ref())
-                    .is_some()
-                && self.state.executions.iter().any(|e| e.id == *execution_id)
+            if self.state.config.as_ref().is_some_and(|c| c.environment.is_some())
+                && self.state.executions.iter().any(|e| {
+                    e.id == *execution_id && !self.state.execution_in_source(e)
+                })
             {
                 let input = self
                     .environments()?
@@ -905,25 +921,7 @@ impl Runtime {
         repository: &Path,
         head: &str,
     ) -> Result<(), String> {
-        let name = workspace::shadow_repo_dir(repository)?
-            .file_name()
-            .ok_or("Invalid shadow directory")?
-            .to_string_lossy()
-            .into_owned();
-        self.store.remember_cleanup_targets(
-            &job.run_id,
-            &BTreeSet::from([crate::cleanup::Target::Shadow {
-                root: workspace::data_root(),
-                name,
-                source: Some(
-                    crate::path_identity::actual_path(&repository).unwrap_or_else(|_| {
-                        repository
-                            .canonicalize()
-                            .unwrap_or_else(|_| repository.to_path_buf())
-                    }),
-                ),
-            }]),
-        )?;
+        self.remember_source(&job.run_id, repository)?;
         if head != self.latest_source_head() {
             self.emit(EventKind::SourceSnapshotted {
                 head: head.to_string(),
@@ -941,6 +939,28 @@ impl Runtime {
         }
         job.materialize_source = false;
         Ok(())
+    }
+
+    fn remember_source(&self, run_id: &str, repository: &Path) -> Result<(), String> {
+        let name = workspace::shadow_repo_dir(repository)?
+            .file_name()
+            .ok_or("Invalid shadow directory")?
+            .to_string_lossy()
+            .into_owned();
+        self.store.remember_cleanup_targets(
+            run_id,
+            &BTreeSet::from([crate::cleanup::Target::Shadow {
+                root: workspace::data_root(),
+                name,
+                source: Some(
+                    crate::path_identity::actual_path(repository).unwrap_or_else(|_| {
+                        repository
+                            .canonicalize()
+                            .unwrap_or_else(|_| repository.to_path_buf())
+                    }),
+                ),
+            }]),
+        )
     }
 
     /// Convenience entry for tests: collect and record in one step.

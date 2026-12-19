@@ -32,6 +32,7 @@ fn file_changes_api_unions_scoped_paths_before_capping_and_preserves_empty_scope
             graph: Graph {
                 original_goal: "file change aggregation".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "test".into(),
                 }],
@@ -176,6 +177,7 @@ fn empty_run_id_file_changes_reads_the_active_run() {
             graph: Graph {
                 original_goal: "active".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "t".into(),
                 }],
@@ -282,6 +284,7 @@ fn historical_run_routes_to_its_own_projection_while_the_active_run_is_busy() {
                 graph: Graph {
                     original_goal: "historical".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "task".into(),
                         task: "t".into(),
                     }],
@@ -564,6 +567,7 @@ fn open_workspace_file_rejects_missing_files_and_unknown_executions_without_laun
             graph: Graph {
                 original_goal: "open file".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "test".into(),
                 }],
@@ -752,6 +756,7 @@ fn get_file_diff_returns_unified_hunks_untracked_files_and_rejects_traversal() {
             graph: Graph {
                 original_goal: "diff test".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "worker".into(),
                     task: "edit ledger".into(),
                 }],
@@ -870,6 +875,7 @@ fn get_file_diff_falls_back_to_transcript_when_serial_changes_are_committed_or_n
             graph: Graph {
                 original_goal: "serial committed diff".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "update main".into(),
                 }],
@@ -1002,6 +1008,7 @@ fn get_file_diff_falls_back_to_transcript_when_serial_changes_are_committed_or_n
             graph: Graph {
                 original_goal: "plain folder edit".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "edit notes".into(),
                 }],
@@ -1132,6 +1139,7 @@ fn get_file_diff_reads_live_worktree_for_failed_execution_without_after_commit()
             graph: Graph {
                 original_goal: "failed worktree diff".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "worker".into(),
                     task: "edit item".into(),
                 }],
@@ -1217,6 +1225,7 @@ fn direct_snapshot_workspace_changes_open_to_content_and_survive_a_commit() {
             graph: Graph {
                 original_goal: "bash only".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "edit through the shell".into(),
                 }],
@@ -1377,6 +1386,7 @@ fn direct_preview_large_new_file_beside_an_untracked_sibling_remains_visible() {
         .emit(EventKind::Created {
             graph: Graph {
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "write the file".into(),
                 }],
@@ -1515,6 +1525,7 @@ fn file_changes_api_hides_untracked_gitignored_build_outputs_while_keeping_sourc
             graph: Graph {
                 original_goal: "build and test".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "worker".into(),
                     task: "edit and test".into(),
                 }],
@@ -1607,6 +1618,7 @@ fn lazy_snapshot_run_hydrates_publication_file_changes_when_state_base_is_empty(
             graph: Graph {
                 original_goal: "lazy snapshot pub".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "worker".into(),
                     task: "edit".into(),
                 }],
@@ -1718,6 +1730,7 @@ fn merger_file_changes_attribute_only_conflict_resolutions_not_clean_incoming_fi
             graph: Graph {
                 original_goal: "merger attribution".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "worker".into(),
                     task: "edit".into(),
                 }],
@@ -2020,9 +2033,9 @@ fn multi_batch_published_run_file_diff_resolves_earlier_publication_and_direct_b
             graph: Graph {
                 original_goal: "multi-batch diff".into(),
                 nodes: vec![
-                    Node { id: "prep".into(), task: "prep".into() },
-                    Node { id: "b1".into(), task: "b1".into() },
-                    Node { id: "b2".into(), task: "b2".into() },
+                    Node { isolated_workspace: None, id: "prep".into(), task: "prep".into() },
+                    Node { isolated_workspace: None, id: "b1".into(), task: "b1".into() },
+                    Node { isolated_workspace: None, id: "b2".into(), task: "b2".into() },
                 ],
                 edges: vec![],
             },
@@ -2209,8 +2222,8 @@ fn file_diff_tracks_prior_publication_base_from_graph_revision_source_head() {
     let graph = Graph {
         original_goal: "revise then publish".into(),
         nodes: vec![
-            Node { id: "a".into(), task: "edit a".into() },
-            Node { id: "b".into(), task: "edit b".into() },
+            Node { isolated_workspace: None, id: "a".into(), task: "edit a".into() },
+            Node { isolated_workspace: None, id: "b".into(), task: "edit b".into() },
         ],
         edges: vec![],
     };

@@ -181,7 +181,8 @@ fn read_candidate_graph(graph_path: &std::path::Path) -> Result<Graph, String> {
         .is_some_and(|nodes| {
             nodes.iter().all(|node| {
                 node.as_object().is_some_and(|item| {
-                    item.keys().all(|key| key == "id" || key == "task")
+                    item.keys().all(|key| matches!(key.as_str(), "id" | "task" | "isolatedWorkspace"))
+                        && item.get("isolatedWorkspace").is_none_or(serde_json::Value::is_boolean)
                         && item.get("id").is_some_and(serde_json::Value::is_string)
                         && item.get("task").is_some_and(serde_json::Value::is_string)
                 })
@@ -292,17 +293,20 @@ fn execute_read_graph(
         Default::default()
     };
     let status_of = |id: &str| statuses.get(id).map(String::as_str).unwrap_or("waiting");
+    let project = |node: &Node, mut value: serde_json::Value| {
+        value["status"] = status_of(&node.id).into();
+        if let Some(isolated) = node.isolated_workspace {
+            value["isolatedWorkspace"] = isolated.into();
+        }
+        value
+    };
     if let Some(node) = selected_node {
-        return Ok(serde_json::json!({
-            "ok": true,
-            "status": status_of(&node.id),
-            "task": node.task,
-        }));
+        return Ok(project(node, serde_json::json!({ "ok": true, "task": node.task })));
     }
     let nodes: Vec<_> = graph
         .nodes
         .iter()
-        .map(|node| serde_json::json!({ "id": node.id, "status": status_of(&node.id) }))
+        .map(|node| project(node, serde_json::json!({ "id": node.id })))
         .collect();
     let edges: Vec<serde_json::Value> = if session.feedback_enabled {
         graph
@@ -606,9 +610,9 @@ mod tests {
         let initial_graph = Graph {
             original_goal: "Ship feature".into(),
             nodes: vec![
-                Node { id: "a".into(), task: "A".into() },
-                Node { id: "b".into(), task: "B".into() },
-                Node { id: "independent".into(), task: "Independent".into() },
+                Node { isolated_workspace: None, id: "a".into(), task: "A".into() },
+                Node { isolated_workspace: None, id: "b".into(), task: "B".into() },
+                Node { isolated_workspace: None, id: "independent".into(), task: "Independent".into() },
             ],
             edges: vec![Edge {
                 from: "a".into(),
@@ -676,7 +680,7 @@ mod tests {
             heads: vec!["head-b".into()],
         }).unwrap();
         let pinned = execute_edit_graph(&session, compiler::GraphPatch {
-            nodes: vec![compiler::NodeEdit { id: "b".into(), task: None, delete: true }],
+            nodes: vec![compiler::NodeEdit { isolated_workspace: None, id: "b".into(), task: None, delete: true }],
             edges: vec![],
         }).unwrap();
         assert_eq!(pinned["diagnostics"][0]["code"], "E210");
@@ -688,6 +692,7 @@ mod tests {
             &session,
             compiler::GraphPatch {
                 nodes: vec![compiler::NodeEdit {
+                    isolated_workspace: None,
                     id: "a".into(),
                     task: None,
                     delete: true,
@@ -707,11 +712,13 @@ mod tests {
             compiler::GraphPatch {
                 nodes: vec![
                     compiler::NodeEdit {
+                        isolated_workspace: Some(false),
                         id: "a".into(),
                         task: Some("A v2".into()),
                         delete: false,
                     },
                     compiler::NodeEdit {
+                        isolated_workspace: Some(true),
                         id: "mid".into(),
                         task: Some("Mid".into()),
                         delete: false,
@@ -756,10 +763,10 @@ mod tests {
         // 3. The read projects the candidate, but does not change the Run.
         let read_out = execute_read_graph(&session, ReadGraphRequest::default()).unwrap();
         assert_eq!(read_out["nodes"], serde_json::json!([
-            { "id": "a", "status": "waiting" },
+            { "id": "a", "status": "waiting", "isolatedWorkspace": false },
             { "id": "b", "status": "waiting" },
             { "id": "independent", "status": "paused" },
-            { "id": "mid", "status": "waiting" },
+            { "id": "mid", "status": "waiting", "isolatedWorkspace": true },
         ]));
         assert_eq!(read_out["edges"].as_array().unwrap().len(), 2);
         let detail = execute_read_graph(
@@ -767,7 +774,7 @@ mod tests {
             ReadGraphRequest { node_id: Some("a".into()) },
         )
         .unwrap();
-        assert_eq!(detail, serde_json::json!({ "ok": true, "status": "waiting", "task": "A v2" }));
+        assert_eq!(detail, serde_json::json!({ "ok": true, "status": "waiting", "task": "A v2", "isolatedWorkspace": false }));
         assert_eq!(service.runtime.lock().unwrap().state.nodes["a"].status, "completed");
 
         // Restore the draft to observe the same result after delivery.

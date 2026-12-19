@@ -108,9 +108,10 @@ impl SettingsStore {
         };
         #[cfg(windows)]
         drop(reader);
-        serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|e| e.to_string())
+        let mut settings: SavedSettings =
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        settings.config.clear_legacy_workspace_settings();
+        Ok(Some(settings))
     }
 
     pub(crate) fn replace(&self, config: &Config, hide_compile_mode: Option<bool>) -> Result<(), String> {
@@ -145,6 +146,7 @@ impl SettingsStore {
 
     fn publish(&self, mut config: Config, hide_compile_mode: bool) -> Result<(), String> {
         config.environment = None;
+        config.clear_legacy_workspace_settings();
         let bytes = serde_json::to_vec_pretty(&SavedSettings { config, hide_compile_mode })
             .map_err(|e| e.to_string())?;
         let write = || -> std::io::Result<()> {

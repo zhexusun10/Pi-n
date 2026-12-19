@@ -78,7 +78,7 @@ test('macOS browser drives /goal through Compile publication and a persistent Di
             { id: 'gamma', task: 'BROWSER_MAC_GAMMA' },
             { id: 'delta', task: 'BROWSER_MAC_DELTA' },
             { id: 'join', task: 'BROWSER_MAC_JOIN' },
-          ].map(arguments_ => ({ name: 'edit_graph', arguments: { nodes: [arguments_] } }));
+          ].map(node => ({ name: 'edit_graph', arguments: { nodes: [{ ...node, isolatedWorkspace: node.id !== 'join' }] } }));
           if (results.length === 5) tools = [
             { from: 'alpha', to: 'join' }, { from: 'beta', to: 'join' },
             { from: 'gamma', to: 'join' }, { from: 'delta', to: 'join' },
@@ -192,8 +192,7 @@ test('macOS browser drives /goal through Compile publication and a persistent Di
       const composer = page.locator('.landing-screen textarea');
       await composer.waitFor({ timeout: 30_000 });
       await page.getByRole('button', { name: 'Compile', exact: true }).click();
-      // Four dispatchable nodes exceed the private threshold after the worker
-      // cap. The single join runs source-native after that batch is delivered.
+      // The join needs all four private inputs in the shared source.
       await composer.fill('/goal BROWSER_MAC create four branches and combine their results');
       await composer.press('Enter');
       const approve = page.getByRole('button', { name: 'Approve', exact: true });
@@ -210,8 +209,8 @@ test('macOS browser drives /goal through Compile publication and a persistent Di
       await assert.rejects(readFile(join(project, 'result.txt')), { code: 'ENOENT' }, 'no node runs before approval');
       await approve.click();
       const approval = page.getByRole('dialog', { name: 'Review execution plan' });
-      await approval.getByText('1–3 nodes can start together', { exact: true }).waitFor();
-      await approval.getByText('4 or more nodes can start together', { exact: true }).waitFor();
+      await approval.getByText('Nodes: 1', { exact: true }).waitFor();
+      await approval.getByText('Nodes: 4', { exact: true }).waitFor();
       await approval.getByRole('button', { name: 'Approve and start', exact: true }).click();
       const completed = await until(async () => {
         const state = await api('snapshot', { runId });

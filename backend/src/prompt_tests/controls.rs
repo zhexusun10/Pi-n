@@ -16,6 +16,7 @@ fn reopening_a_paused_run_does_not_append_pause_events() {
         graph: Graph {
             original_goal: "test".into(),
             nodes: vec![Node {
+                isolated_workspace: None,
                 id: "task".into(),
                 task: "test".into(),
             }],
@@ -52,6 +53,7 @@ fn intervention_unpause_control_does_not_retry_unknown_failure() {
             graph: Graph {
                 original_goal: "test".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "test".into(),
                 }],
@@ -123,6 +125,7 @@ fn completed_node_message_control_does_not_wait_for_planner_or_start_driver() {
             graph: Graph {
                 original_goal: "test".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "test".into(),
                 }],
@@ -189,6 +192,7 @@ fn publication_merger_continuation_control_validates_phase_and_workspace() {
             graph: Graph {
                 original_goal: "test".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "test".into(),
                 }],
@@ -362,6 +366,7 @@ fn control_resume_node_targets_the_requested_run_and_node() {
                 nodes: ["left", "right"]
                     .into_iter()
                     .map(|name| Node {
+                        isolated_workspace: None,
                         id: name.into(),
                         task: name.into(),
                     })
@@ -429,6 +434,7 @@ fn topology_pause_and_node_stop_recover_unlaunched_workers_without_a_phantom_ses
                     nodes: ["left", "right"]
                         .into_iter()
                         .map(|name| Node {
+                            isolated_workspace: None,
                             id: name.into(),
                             task: name.into(),
                         })
@@ -548,6 +554,7 @@ fn planner_conversation_stop_does_not_pause_running_nodes_and_restart_offers_con
                 nodes: ["left", "right"]
                     .into_iter()
                     .map(|name| Node {
+                        isolated_workspace: None,
                         id: name.into(),
                         task: name.into(),
                     })
@@ -633,6 +640,7 @@ fn failed_node_instruction_control_starts_a_new_running_execution() {
                 Graph {
                     original_goal: "test".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "task".into(),
                         task: "test".into(),
                     }],
@@ -712,7 +720,7 @@ fn edit_planner_api_branches_the_same_run_and_keeps_the_previous_turn() {
     let id = uuid::Uuid::new_v4().to_string();
     let mut runtime = Runtime::open(&root).unwrap();
     runtime.create_with_planning(Graph {
-        original_goal: "original".into(), nodes: vec![Node { id: "task".into(), task: "old".into() }], edges: vec![],
+        original_goal: "original".into(), nodes: vec![Node { isolated_workspace: None, id: "task".into(), task: "old".into() }], edges: vec![],
     }, serde_json::from_value(serde_json::json!({
         "repository": repository, "model": "mock/model", "engine": "fixture", "maxParallel": 1, "maxFeedback": 0,
     })).unwrap(), Some(id.clone()), None).unwrap();
@@ -875,6 +883,7 @@ fn edit_node_api_branches_the_pi_session_before_driving_a_new_turn() {
             Graph {
                 original_goal: "original".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "original".into(),
                 }],
@@ -998,6 +1007,7 @@ fn user_stopped_node_is_recognized_as_interrupted_and_recoverable() {
         graph: Graph {
             original_goal: "test goal".into(),
             nodes: vec![Node {
+                isolated_workspace: None,
                 id: "stopped_worker".into(),
                 task: "do work".into(),
             }],

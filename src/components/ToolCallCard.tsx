@@ -406,6 +406,12 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
 
             <div className="tool-header-right">
               {nested && timing && <span className="nested-time">{timing.value}</span>}
+              {(status === "background" || item.backgroundScript || (status !== "running" && isExecutingBackgroundBash(item))) && (
+                <span className="tool-status background">
+                  <ArrowUpRight size={13} />
+                  <span>{t("后台")}</span>
+                </span>
+              )}
               {failedCalls > 0 && !isError && (status === "running" || status === "interrupted") && (
                 <span className="tool-status warning" title={t("{0} 次失败或取消", failedCalls)}>
                   <AlertTriangle size={13} aria-hidden="true" />
@@ -427,12 +433,6 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
                 <span className="tool-status interrupted">
                   <AlertCircle size={13} />
                   <span>{t("已中断")}</span>
-                </span>
-              )}
-              {status === "background" && (
-                <span className="tool-status background">
-                  <ArrowUpRight size={13} />
-                  <span>{t("已转后台")}</span>
                 </span>
               )}
               {status === "success" && !isError && !hasWarning && (

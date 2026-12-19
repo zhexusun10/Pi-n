@@ -7,6 +7,7 @@ fn messaging_completed_node_preserves_its_result_and_running_downstream() {
         nodes: ["parent", "child"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -362,10 +363,12 @@ fn mid_run_completed_node_message_keeps_worktree_semantics() {
         original_goal: "test".into(),
         nodes: vec![
             Node {
+                isolated_workspace: None,
                 id: "parent".into(),
                 task: "parent".into(),
             },
             Node {
+                isolated_workspace: None,
                 id: "child".into(),
                 task: "child".into(),
             },

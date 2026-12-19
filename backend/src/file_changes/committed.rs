@@ -107,9 +107,7 @@ pub(crate) fn on_committed(event: CommittedEvent<'_>, baselines: Option<&mut Def
             // Acquire ownership now. Only the expensive observations move to
             // the worker, before its first mutation.
             let baseline = ExecutionBaseline {
-                direct: exclusive
-                    && (state.isolated_workspaces != Some(false)
-                        || state.plan_type.as_deref() == Some("serial")),
+                direct: exclusive && !state.execution_in_source(execution),
             };
             if let Some(deferred) = baselines {
                 deferred.insert(execution.id.clone(), baseline);

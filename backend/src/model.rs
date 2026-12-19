@@ -3,11 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod delivery;
 mod failure;
+mod feedback;
 mod metrics;
 pub use delivery::DeliveryStatus;
 pub use failure::{ExecutionFailure, FailureKind};
 mod recovery_hints;
 mod reducer;
+mod workspace;
 
 use metrics::merge_recorded_model;
 pub(crate) use metrics::{
@@ -38,6 +40,18 @@ fn count_log_deserialization<'de, D: serde::Deserializer<'de>>(
 pub struct Node {
     pub id: String,
     pub task: String,
+    /// Absent in graphs saved before per-node workspace selection.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "workspace_choice"
+    )]
+    pub isolated_workspace: Option<bool>,
+}
+
+// Missing is a legacy node, but a supplied Graph IR value must be a boolean.
+fn workspace_choice<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(d).map(Some)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -64,6 +78,24 @@ pub struct Graph {
     pub original_goal: String,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+}
+
+impl Graph {
+    pub(crate) fn planner_workspaces(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| node.isolated_workspace.is_some())
+    }
+
+    /// Keep an existing DAG distinguishable from an unannotated legacy import
+    /// even when an edit removes the last explicit workspace choice.
+    pub(crate) fn normalize_workspaces(&mut self, planned: bool) {
+        if planned && !self.planner_workspaces() {
+            for node in &mut self.nodes {
+                node.isolated_workspace = Some(false);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -206,11 +238,11 @@ pub struct Config {
     pub role_models: BTreeMap<String, RoleModelConfig>,
     #[serde(default = "default_max_parallel")]
     pub max_parallel: usize,
-    /// Enable private workspaces for large graph batches, or all batches in strict mode.
-    #[serde(default = "default_isolate_parallel_nodes")]
+    /// Legacy Run policy for graphs saved without any per-node choices.
+    /// Omit the neutral defaults from new configs and event records.
+    #[serde(default = "default_isolate_parallel_nodes", skip_serializing_if = "is_true")]
     pub isolate_parallel_nodes: bool,
-    /// Only effective when parallel node isolation is enabled.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strict_workspace_isolation: bool,
     #[serde(default = "default_max_feedback")]
     pub max_feedback: usize,
@@ -251,6 +283,13 @@ pub(crate) fn node_agent_settings(
 }
 
 impl Config {
+    /// A historical Run can retain its binding, but never transfer it to a
+    /// new plan via saved settings, a bootstrap fallback or an old client.
+    pub(crate) fn clear_legacy_workspace_settings(&mut self) {
+        self.isolate_parallel_nodes = true;
+        self.strict_workspace_isolation = false;
+    }
+
     /// Saved Node Agent settings, before process-level environment overrides.
     pub fn node_agent_settings(&self) -> RoleModelConfig {
         node_agent_settings(&self.model, &self.thinking_level, &self.role_models)
@@ -348,6 +387,10 @@ fn default_auto_approve() -> bool {
 
 fn default_post_task_review() -> bool {
     true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn default_isolate_parallel_nodes() -> bool {
@@ -480,6 +523,9 @@ pub struct FeedbackWorkspace {
     /// Only additional senders of applicable <FEEDBACK>, never <ACCEPT>.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_sources: Vec<FeedbackSource>,
+    /// Byte lengths in source order. A reviewer may itself quote "Feedback:".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instruction_lengths: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -586,7 +632,7 @@ pub struct NodeState {
     /// Continue this node's Pi session without adding a new task instruction.
     #[serde(default)]
     pub continuation: bool,
-    /// This queued continuation belongs to a source-direct follow-up.
+    /// Standalone follow-up intent survives retries, including in a private DAG slot.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub source_direct_recovery: bool,
     /// Continue this node's conversation in the current terminal workspace
@@ -599,6 +645,17 @@ pub struct NodeState {
     pub baseline_head: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feedback_workspace: Option<FeedbackWorkspace>,
+    /// DAG repair inputs, pinned by sender execution ID until the target succeeds.
+    /// An empty head denotes a shared sender. No sender directory is transferred.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub feedback_inputs: BTreeMap<String, String>,
+    /// Ordered (execution ID, byte length) boundaries for a multi-reviewer repair.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feedback_parts: Vec<(String, usize)>,
+    /// User turns claimed by a repair that may still fail before launch.
+    /// Kept out of the dispatch queue until the repair is withdrawn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feedback_claims: Vec<PendingNodeMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feedback_continuation: Option<FeedbackContinuation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -641,6 +698,9 @@ impl Default for NodeState {
             shared_workspace: false,
             baseline_head: None,
             feedback_workspace: None,
+            feedback_inputs: BTreeMap::new(),
+            feedback_parts: Vec::new(),
+            feedback_claims: Vec::new(),
             feedback_continuation: None,
             result: None,
             error: None,
@@ -718,7 +778,23 @@ impl NodeState {
         self.status == "failed" && !self.is_user_paused()
     }
 
+    /// This is a logical turn boundary, not a choice of working directory.
+    pub(crate) fn standalone_followup(&self) -> bool {
+        self.source_direct_recovery || self.pending_messages.iter().any(|m| m.source_direct)
+    }
+
     fn clear_turn_directive(&mut self) {
+        // A queued retry owns the old inputs. A feedback recheck may still
+        // restore a conversation anchor, but never that retry's partial tree.
+        self.continuation = false;
+        self.source_direct_recovery = false;
+        // Keep undelivered user text, but bind it to the revised graph task.
+        for message in &mut self.pending_messages {
+            message.source_direct = false;
+        }
+        self.shared_workspace = false;
+        self.feedback_workspace = None;
+        self.clear_feedback_inputs();
         self.feedback_continuation = None;
         self.instruction.clear();
         self.instruction_images = None;
@@ -846,7 +922,7 @@ pub enum EventKind {
         isolated: bool,
     },
     WorkspaceIsolationRequested,
-    /// Whole topology layers reserved for private delivery. An empty selection
+    /// Private peers reserved for delivery (whole layers for legacy graphs). An empty selection
     /// retires the batch, including any individually admitted descendants.
     PrivateBatchSelected {
         nodes: Vec<String>,
@@ -856,6 +932,8 @@ pub enum EventKind {
         nodes: Vec<String>,
     },
     /// Records a slot-capped ready group, including shared-source replenishment.
+    /// In DAG mode this is a dispatch receipt only. Each Started event
+    /// binds the actual workspace; there is no batch delivery barrier.
     ExecutionBatchStarted {
         nodes: Vec<String>,
         isolated: bool,
@@ -945,9 +1023,12 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invalidated: Option<Vec<String>>,
     },
-    /// The initial completed execution is imported history, not a new agent run.
+    /// Imported Direct history, not a new agent run.
     ConversationBranched {
         execution_id: String,
+        /// Compile keeps this immutable log without a task execution or Finished event.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        planner_history_bytes: Option<usize>,
         lineage: Vec<BranchPoint>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         opening_timestamp: Option<u64>,
@@ -1124,8 +1205,8 @@ pub enum EventKind {
         /// The message runs on the final inherited workspace; descendants stay valid.
         #[serde(default)]
         shared_workspace: bool,
-        /// Post-publication follow-up: rerun only this node directly in the
-        /// source directory, without worktree, snapshot or downstream churn.
+        /// Standalone post-publication turn. A DAG still uses the node's
+        /// planned workspace, but never reruns its dependency descendants.
         #[serde(default)]
         source_direct: bool,
     },
@@ -1388,6 +1469,10 @@ pub struct Snapshot {
     pub executions: Vec<Execution>,
     #[serde(default)]
     pub superseded_execution_ids: Vec<String>,
+    /// Logical turn intent, frozen when Started claims the input. Neither a
+    /// later revision nor a different working directory can reclassify it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub standalone_execution_ids: BTreeSet<String>,
     #[serde(default)]
     pub mergers: Vec<Execution>,
     #[serde(default)]
@@ -1418,6 +1503,10 @@ pub struct Snapshot {
     /// database at completion).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub published_heads: Vec<String>,
+    /// Private result head -> reviewer executions incorporated into its files.
+    /// Successful repairs release live input pins but retain delivery evidence.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub feedback_dependencies: BTreeMap<String, BTreeSet<String>>,
     pub feedback_counts: BTreeMap<String, usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_feedback: Vec<PendingFeedback>,
@@ -1442,6 +1531,42 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub(crate) fn planner_workspaces(&self) -> bool {
+        self.graph.planner_workspaces()
+    }
+
+    /// The batch flag is not an execution's binding in a mixed group. Use
+    /// the workspace recorded at admission, not a possibly revised graph.
+    pub(crate) fn execution_in_source(&self, execution: &Execution) -> bool {
+        self.plan_type.as_deref() != Some("serial")
+            && (self.config.as_ref().is_some_and(|config| execution.worktree == config.repository)
+                || (self.isolated_workspaces == Some(false) && !self.planner_workspaces()))
+    }
+
+    pub(crate) fn is_standalone(&self, execution: &Execution) -> bool {
+        self.standalone_execution_ids.contains(&execution.id)
+    }
+
+    pub(crate) fn latest_attempt(&self, node: &str) -> Option<&Execution> {
+        self.executions.iter().rev().find(|execution| {
+            execution.node == node && !self.superseded_execution_ids.contains(&execution.id)
+        })
+    }
+
+    /// A retry of an old question can coexist with a new graph revision.
+    /// It may label the whole Run as follow-up only when no graph work remains.
+    pub(crate) fn only_standalone_work(&self) -> bool {
+        self.pending_feedback.is_empty() && self.nodes.iter().all(|(name, node)| {
+            match node.status.as_str() {
+                "waiting" | "dirty" => node.standalone_followup(),
+                "completed" if node.head.as_ref().is_none_or(|head| {
+                    head.is_empty() || self.published_heads.contains(head)
+                }) => true,
+                _ => self.latest_attempt(name).is_some_and(|e| self.is_standalone(e)),
+            }
+        })
+    }
+
     pub(crate) fn stale_node_attempt(&self, execution: &Execution) -> bool {
         self.superseded_execution_ids.contains(&execution.id)
             || self.nodes.get(&execution.node).is_some_and(|node| {
@@ -1493,6 +1618,12 @@ impl Snapshot {
                 self.feedback_counts.retain(|key, _| keys.contains(key));
             }
         }
+        // A first per-node choice retires legacy reservations. Sealed inputs
+        // and recovery ownership remain attached to executions, not layers.
+        if self.planner_workspaces() {
+            self.private_batch.clear();
+            self.private_pipeline.clear();
+        }
         for name in invalidated {
             for execution in &self.executions {
                 if execution.node == *name && !self.superseded_execution_ids.contains(&execution.id) {
@@ -1508,12 +1639,11 @@ impl Snapshot {
             node.result = None;
             node.error = None;
             node.clear_turn_directive();
-            node.feedback_workspace = None;
             node.baseline_head = None;
-            node.continuation = false;
-            node.source_direct_recovery = false;
-            node.shared_workspace = false;
             if node.status == "dirty" || was_failed_or_blocked { node.revision += 1; }
+        }
+        if changed {
+            self.reconcile_feedback_inputs();
         }
         if !self.approved {
             self.phase = if self.graph.nodes.is_empty() { "completed" } else { "awaiting_approval" }.into();
@@ -1565,11 +1695,16 @@ impl Snapshot {
             .collect()
     }
 
-    /// Feedback sender executions whose verdicts were resolved (`applied`,
-    /// `accepted`, or `exhausted`). Their `node.head` may have been cleared by
-    /// `Invalidated` before batch delivery, yet their completed private commit
-    /// still belongs to the pending handoff until published.
+    /// A DAG owns only the inputs of current repairs. Historical batch runs
+    /// still need the original verdict log to reconstruct their delivery group.
     pub(crate) fn resolved_feedback_sender_ids(&self) -> BTreeSet<&str> {
+        if self.planner_workspaces() {
+            return self
+                .nodes
+                .values()
+                .flat_map(|node| node.feedback_inputs.keys().map(String::as_str))
+                .collect();
+        }
         self.events
             .iter()
             .filter_map(|event| match &event.kind {
@@ -1591,44 +1726,43 @@ impl Snapshot {
     /// been published.
     pub(crate) fn undelivered_private_heads(
         &self,
-        batch_filter: Option<&[String]>,
+        scope: Option<&BTreeSet<String>>,
         repository: Option<&std::path::Path>,
     ) -> BTreeSet<String> {
-        let in_scope = |node: &str| {
-            batch_filter.is_none_or(|batch| batch.is_empty() || batch.iter().any(|n| n == node))
-        };
-        let is_source = |worktree: &str| {
-            repository.is_some_and(|repo| {
-                crate::path_identity::same_path(std::path::Path::new(worktree), repo)
-            })
-        };
+        self.undelivered_private_heads_matching(repository, |execution| {
+            scope.is_none_or(|ids| ids.contains(&execution.node))
+        })
+    }
+
+    /// Select by the latest attempt, not just the node ID: a standalone turn
+    /// can be delivered independently of the node's original branch.
+    pub(crate) fn undelivered_private_heads_matching(
+        &self,
+        repository: Option<&std::path::Path>,
+        in_scope: impl Fn(&Execution) -> bool,
+    ) -> BTreeSet<String> {
         let feedback_senders = self.resolved_feedback_sender_ids();
         let mut heads = BTreeSet::new();
-        for (name, node) in &self.nodes {
-            if !in_scope(name) {
-                continue;
-            }
-            let latest = self.executions.iter().rev().find(|execution| {
-                execution.node == *name
-                    && execution.status == "completed"
-                    && !self.superseded_execution_ids.contains(&execution.id)
-            });
-            let Some(execution) = latest else {
-                continue;
-            };
-            if is_source(&execution.worktree) {
-                continue;
-            }
-            let eligible =
-                node.status == "completed" || feedback_senders.contains(execution.id.as_str());
-            if !eligible {
-                continue;
-            }
-            if let Some(head) = execution
-                .after
-                .as_ref()
-                .filter(|head| !head.is_empty() && !self.published_heads.contains(head))
+        let mut seen = BTreeSet::new();
+        for execution in self.executions.iter().rev() {
+            let name = &execution.node;
+            if execution.status != "completed"
+                || self.superseded_execution_ids.contains(&execution.id)
+                || !seen.insert(name)
+                || !in_scope(execution)
             {
+                continue;
+            }
+            let Some(node) = self.nodes.get(name) else { continue };
+            if node.status != "completed" && !feedback_senders.contains(execution.id.as_str()) {
+                continue;
+            }
+            let Some(head) = execution.after.as_ref().filter(|head| {
+                !head.is_empty() && !self.published_heads.contains(head)
+            }) else { continue };
+            if !repository.is_some_and(|repo| {
+                crate::path_identity::same_path(std::path::Path::new(&execution.worktree), repo)
+            }) {
                 heads.insert(head.clone());
             }
         }
@@ -1749,7 +1883,9 @@ impl Snapshot {
     /// that could not be opened/resumed is the same situation: no conversation
     /// exists, so a retry must start a fresh one.
     pub fn execution_is_preparation_only(&self, execution: &Execution) -> bool {
-        if execution.status != "failed" || execution.output_bytes != 0 {
+        // Manual resolution changes the checkout status, not whether the
+        // attempt delivered its bound input to an existing session.
+        if !matches!(execution.status.as_str(), "failed" | "resolved") || execution.output_bytes != 0 {
             return false;
         }
         // The node error is cleared when recovery is queued, so read the durable
@@ -1847,10 +1983,7 @@ impl Snapshot {
                 if !matches!(node.status.as_str(), "failed" | "blocked") {
                     return None;
                 }
-                let latest = self.executions.iter().rev().find(|execution| {
-                    execution.node == *name
-                        && !self.superseded_execution_ids.contains(&execution.id)
-                })?;
+                let latest = self.latest_attempt(name).filter(|e| e.status == "failed")?;
                 let own_blocked_failure = self.node_has_own_blocked_failure(name);
                 (own_blocked_failure || (managed && self.execution_is_preparation_only(latest)))
                     .then(|| name.clone())
@@ -1867,50 +2000,9 @@ impl Snapshot {
         self.recovery_hints().1
     }
 
-    /// A node-specific retry may run alongside independent writers, but must
-    /// never bypass a global pause and accidentally dispatch other nodes.
+    /// Controls and browser hints must authorize exactly the same attempts.
     pub fn can_resume_node(&self, name: &str) -> bool {
-        self.approved
-            && !matches!(
-                self.phase.as_str(),
-                "completed" | "publishing" | "merging" | "publication_failed"
-            )
-            && (!self.paused || self.graph.nodes.len() == 1)
-            && !self
-                .executions
-                .iter()
-                .any(|execution| execution.node == name && execution.status == "running")
-            && !self.mergers.iter().any(|merger| {
-                merger.status == "running"
-                    && (self.isolated_workspaces != Some(true)
-                        || merger.node == format!("merge:{name}")
-                        || self
-                            .executions
-                            .iter()
-                            .rev()
-                            .find(|execution| execution.node == name)
-                            .is_some_and(|execution| {
-                                crate::path_identity::same_path(
-                                    std::path::Path::new(&execution.worktree),
-                                    std::path::Path::new(&merger.worktree),
-                                )
-                            }))
-            })
-            && self
-                .graph
-                .edges
-                .iter()
-                .filter(|edge| !edge.feedback && edge.to == name)
-                .all(|edge| {
-                    self.nodes
-                        .get(&edge.from)
-                        .is_some_and(|parent| parent.status == "completed")
-                })
-            && (self.failed_retry_nodes().iter().any(|node| node == name)
-                || self
-                    .preparation_failed_nodes()
-                    .iter()
-                    .any(|node| node == name))
+        self.recovery_hints().1.contains(name)
     }
 
     /// Backend-owned recovery hint; neither a retry nor a completion claim.

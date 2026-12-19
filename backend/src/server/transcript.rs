@@ -47,12 +47,39 @@ fn execution_output_read_from_state(
     if state.run_id != run_id {
         return Err(ApiError::conflict("Run does not match service"));
     }
-    let execution = state
+    let Some(execution) = state
         .executions
         .iter()
         .chain(&state.mergers)
         .find(|execution| execution.id == execution_id)
-        .ok_or_else(|| ApiError::missing("Execution not found in run"))?;
+    else {
+        // A Compile transfer owns one immutable Direct log, but no task.
+        // Authorize only its exact Run-local ID and never derive new usage.
+        let (timestamp, output_bytes) = state
+            .events
+            .iter()
+            .find_map(|event| match &event.kind {
+                EventKind::ConversationBranched {
+                    execution_id: id,
+                    planner_history_bytes: Some(bytes),
+                    ..
+                } if id == &execution_id => Some((event.timestamp, *bytes)),
+                _ => None,
+            })
+            .ok_or_else(|| ApiError::missing("Execution not found in run"))?;
+        return Ok(ExecutionOutputRead {
+            reader,
+            run_id,
+            execution_id,
+            status: "completed".into(),
+            started_at: timestamp,
+            completed_at: Some(timestamp),
+            output_bytes,
+            missing_metrics: false,
+            missing_context: false,
+            has_steers: false,
+        });
+    };
     Ok(ExecutionOutputRead {
         reader,
         run_id,

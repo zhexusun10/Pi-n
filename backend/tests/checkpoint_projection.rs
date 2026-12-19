@@ -40,6 +40,7 @@ fn compact_checkpoints_preserve_business_history_without_materializing_streams()
         .emit(EventKind::Created {
             graph: Graph {
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "test".into(),
                 }],
@@ -189,6 +190,7 @@ fn assert_current_delivered_heads_replayed() {
         .emit(EventKind::Created {
             graph: Graph {
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "test".into(),
                 }],

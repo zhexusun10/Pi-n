@@ -153,6 +153,7 @@ fn batch_regression_unrelated_revision_preserves_undelivered_members_across_rest
             runtime
                 .add_manual_node(ManualNodeRequest {
                     node: Node {
+                        isolated_workspace: None,
                         id: "z".into(),
                         task: "z".into(),
                     },

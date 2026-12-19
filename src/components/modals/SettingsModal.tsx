@@ -263,8 +263,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   const [autoApprove, setAutoApprove] = useState(config.autoApprove ?? true);
   const [postTaskReview, setPostTaskReview] = useState(config.postTaskReview ?? true);
   const [plannerWriteTools, setPlannerWriteTools] = useState(config.plannerWriteTools ?? true);
-  const [isolateParallelNodes, setIsolateParallelNodes] = useState(config.isolateParallelNodes ?? true);
-  const [strictWorkspaceIsolation, setStrictWorkspaceIsolation] = useState(config.strictWorkspaceIsolation ?? false);
   const [maxParallelInput, setMaxParallelInput] = useState(() => String(normalizeMaxParallel(config.maxParallel)));
   const [maxFeedbackInput, setMaxFeedbackInput] = useState(() => String(normalizeMaxFeedback(config.maxFeedback)));
   const [feedbackEnabled, setFeedbackEnabled] = useState(config.feedbackEnabled ?? false);
@@ -345,8 +343,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     setAutoApprove(config.autoApprove ?? true);
     setPostTaskReview(config.postTaskReview ?? true);
     setPlannerWriteTools(config.plannerWriteTools ?? true);
-    setIsolateParallelNodes(config.isolateParallelNodes ?? true);
-    setStrictWorkspaceIsolation(config.strictWorkspaceIsolation ?? false);
     setMaxParallelInput(String(normalizeMaxParallel(config.maxParallel)));
     setMaxFeedbackInput(String(normalizeMaxFeedback(config.maxFeedback)));
     setFeedbackEnabled(config.feedbackEnabled ?? false);
@@ -376,7 +372,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     try {
       const ok = await onSaveConfig({
         ...normalizeModelThinkingLevels(draftConfig, catalog), autoApprove, postTaskReview, plannerWriteTools,
-        isolateParallelNodes, strictWorkspaceIsolation, maxParallel, maxFeedback, feedbackEnabled,
+        maxParallel, maxFeedback, feedbackEnabled,
       }, hideCompileDraft);
       if (ok === false) {
         savingRef.current = false;
@@ -453,8 +449,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       setAutoApprove(config.autoApprove ?? true);
       setPostTaskReview(config.postTaskReview ?? true);
       setPlannerWriteTools(config.plannerWriteTools ?? true);
-      setIsolateParallelNodes(config.isolateParallelNodes ?? true);
-      setStrictWorkspaceIsolation(config.strictWorkspaceIsolation ?? false);
       setMaxParallelInput(String(normalizeMaxParallel(config.maxParallel)));
       setMaxFeedbackInput(String(normalizeMaxFeedback(config.maxFeedback)));
       setFeedbackEnabled(config.feedbackEnabled ?? false);
@@ -731,32 +725,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   disabled={saving}
                   onChange={(event) => { markDirty(); setPostTaskReview(event.target.checked); }}
                   aria-label={t("任务后 Planner 复盘")}
-                />
-              </label>
-              <label className="settings-toggle-row">
-                <span>
-                  <strong>{t("并行节点独立工作区")}</strong>
-                  <small>{t("默认在同批启动 4 个或更多节点时分配独立工作区，减少文件冲突。")}</small>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={isolateParallelNodes}
-                  disabled={saving}
-                  onChange={(event) => { markDirty(); setIsolateParallelNodes(event.target.checked); }}
-                  aria-label={t("并行节点独立工作区")}
-                />
-              </label>
-              <label className={`settings-toggle-row is-suboption${!isolateParallelNodes ? " is-disabled" : ""}`}>
-                <span>
-                  <strong>{t("严格独立工作区")}</strong>
-                  <small>{t("所有节点都在独立工作区中运行，即使只有一个节点。")}</small>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={strictWorkspaceIsolation}
-                  disabled={saving || !isolateParallelNodes}
-                  onChange={(event) => { markDirty(); setStrictWorkspaceIsolation(event.target.checked); }}
-                  aria-label={t("严格独立工作区")}
                 />
               </label>
               <label className="settings-toggle-row">

@@ -55,6 +55,7 @@ function WorkspaceFooterFixture() {
   const [batchSnapshot, setBatchSnapshot] = useState<Partial<Snapshot>>({});
   const [activity, setActivity] = useState<RuntimeActivity[]>([]);
   audit.setBatchSnapshot = setBatchSnapshot;
+  audit.setPending = setPending;
   audit.setActivity = setActivity;
   audit.setPublicationResult = (result: Snapshot["publication"], attempts: Execution[] = []) => {
     setPublication(result);

@@ -188,6 +188,7 @@ fn private_checkout_space_does_not_gate_graph_creation_or_draft_isolation() {
     let draft_graph = crate::model::Graph {
         original_goal: "manual graph".into(),
         nodes: vec![crate::model::Node {
+            isolated_workspace: None,
             id: "a".into(),
             task: "work".into(),
         }],

@@ -6,6 +6,7 @@ fn chain() -> Graph {
         nodes: ["up", "target", "child", "keep"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: format!("task {name}"),
             })
@@ -24,6 +25,7 @@ fn chain() -> Graph {
 fn request(from: Option<&str>, to: Option<&str>, feedback: bool) -> ManualNodeRequest {
     ManualNodeRequest {
         node: Node {
+            isolated_workspace: None,
             id: "new".into(),
             task: "new task".into(),
         },
@@ -480,9 +482,9 @@ fn manual_node_prunes_indirect_redundant_dependencies() {
     let graph = Graph {
         original_goal: "Goal".into(),
         nodes: vec![
-            Node { id: "a".into(), task: "A".into() },
-            Node { id: "b".into(), task: "B".into() },
-            Node { id: "c".into(), task: "C".into() },
+            Node { isolated_workspace: None, id: "a".into(), task: "A".into() },
+            Node { isolated_workspace: None, id: "b".into(), task: "B".into() },
+            Node { isolated_workspace: None, id: "c".into(), task: "C".into() },
         ],
         edges: vec![
             Edge { from: "a".into(), to: "b".into(), feedback: false },
@@ -492,7 +494,7 @@ fn manual_node_prunes_indirect_redundant_dependencies() {
     let (_temp, _source, mut runtime) = setup(false, graph);
     runtime
         .add_manual_node(ManualNodeRequest {
-            node: Node { id: "x".into(), task: "X".into() },
+            node: Node { isolated_workspace: None, id: "x".into(), task: "X".into() },
             from: Some("b".into()),
             to: Some("c".into()),
             feedback: false,

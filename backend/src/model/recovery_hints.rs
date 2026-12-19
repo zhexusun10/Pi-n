@@ -1,13 +1,13 @@
-//! Batched browser hints. Build execution/event indexes once per projection;
-//! the individual scheduler predicates remain the authority for mutations.
+//! Indexed recovery eligibility shared by controls and browser projections.
+//! Dispatch rechecks physical ownership when claiming the slot.
 use super::*;
 
 pub(super) fn project(state: &Snapshot) -> (bool, BTreeSet<String>) {
+    let publishing = matches!(state.phase.as_str(), "publishing" | "merging");
+    let dag = state.planner_workspaces();
     if !state.approved
-        || matches!(
-            state.phase.as_str(),
-            "completed" | "publishing" | "merging" | "publication_failed"
-        )
+        || matches!(state.phase.as_str(), "completed" | "publication_failed")
+        || (publishing && (!dag || state.stop_requested || state.paused))
     {
         return (false, BTreeSet::new());
     }
@@ -157,10 +157,12 @@ pub(super) fn project(state: &Snapshot) -> (bool, BTreeSet<String>) {
     let nodes = candidates
         .into_iter()
         .filter(|name| {
+            let previous = latest_active[name.as_str()];
             !running.contains(name.as_str())
-                && !blocked_dependencies.contains(name.as_str())
+                && (!blocked_dependencies.contains(name.as_str()) || state.is_standalone(previous))
+                && (!publishing || state.retry_during_publication(previous))
                 && !mergers.iter().any(|merger| {
-                    state.isolated_workspaces != Some(true)
+                    (!dag && state.isolated_workspaces != Some(true))
                         || merger.node == format!("merge:{name}")
                         || latest.get(name.as_str()).is_some_and(|execution| {
                             crate::path_identity::same_path(

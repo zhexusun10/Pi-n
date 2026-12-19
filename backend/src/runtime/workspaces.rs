@@ -6,15 +6,6 @@ impl Runtime {
         crate::path_identity::same_path(left, right)
     }
 
-    pub(super) fn planner_workspace_owner(&self, target: &Execution) -> Option<&Execution> {
-        // Superseding a node's conversation does not hand its physical slot
-        // back to an older execution. Ownership changes only when a later
-        // execution actually takes that slot, even if it too was superseded.
-        self.state.executions.iter().rev().find(|execution| {
-            Self::same_workspace_path(Path::new(&target.worktree), Path::new(&execution.worktree))
-        })
-    }
-
     fn recover_planner_workspace_readiness(
         &self,
         execution: &Execution,
@@ -51,7 +42,7 @@ impl Runtime {
             .cloned()
             .ok_or("Planner workspace execution is missing")?;
         let execution = self
-            .planner_workspace_owner(&selected)
+            .state.workspace_owner(&selected)
             .cloned()
             .ok_or("Planner workspace no longer has a recorded physical owner")?;
         if execution.id != selected.id {

@@ -1,6 +1,6 @@
 import { t } from "./i18n/index.ts";
 export type Status = "waiting" | "running" | "paused" | "blocked" | "completed" | "failed" | "dirty";
-export interface GraphNode { id: string; task: string }
+export interface GraphNode { id: string; task: string; isolatedWorkspace?: boolean }
 export interface GraphEdge { from: string; to: string; feedback: boolean }
 export interface Graph { originalGoal: string; nodes: GraphNode[]; edges: GraphEdge[] }
 export interface ManualNodeConfirmation { id: string; revision: number; head: string | null }
@@ -15,9 +15,10 @@ export interface Plan { executionBatches: string[][]; rootNodes: string[]; termi
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type ModelRole = "planner" | "nodeAgent";
 export interface RoleModelConfig { model: string; thinkingLevel?: ThinkingLevel }
-export interface Config { repository: string; model: string; thinkingLevel: ThinkingLevel; roleModels?: Partial<Record<ModelRole, RoleModelConfig>>; maxParallel: number; isolateParallelNodes?: boolean; strictWorkspaceIsolation?: boolean; maxFeedback: number; feedbackEnabled?: boolean; autoApprove: boolean; postTaskReview?: boolean; plannerWriteTools?: boolean }
+export interface Config { repository: string; model: string; thinkingLevel: ThinkingLevel; roleModels?: Partial<Record<ModelRole, RoleModelConfig>>; maxParallel: number; maxFeedback: number; feedbackEnabled?: boolean; autoApprove: boolean; postTaskReview?: boolean; plannerWriteTools?: boolean }
 export interface ConversationModelConfig { model: string; thinkingLevel: ThinkingLevel; roleModels?: Partial<Record<ModelRole, RoleModelConfig>> }
 export interface NodeState { status: Status; revision: number; head: string | null; instruction: string; error: string | null;
+  editExecutionId?: string;
   feedbackContinuation?: { target: string; sender: boolean; dispatched: boolean };
   canResume?: boolean; modelConfig?: RoleModelConfig; modelOverride?: boolean; modelRetry?: boolean; pendingMessages?: Array<{ sequence: number; instruction: string; images?: ImageAttachment[] | null }> }
 export interface FeedbackExhaustion { from: string; to: string; count: number; limit: number }
@@ -138,7 +139,7 @@ export interface ReplyCheckpoint {
   timestamp?: number;
 }
 
-export interface GraphEvent { path?: string; required_bytes?: number; available_bytes?: number | null; opening_timestamp?: number; lineage?: { parent: string; ordinal: number; entry_id: string }[]; sequence: number; timestamp: number; type: string; node?: string; nodes?: string[]; heads?: string[]; from?: string; to?: string; accepted?: boolean; count?: number; limit?: number; error?: string; execution?: Pick<Execution, "id" | "node">; instruction?: string; images?: ImageAttachment[]; target?: string; execution_id?: string; execution_ids?: string[]; requested_node?: string; actual_node?: string; reason?: string; queued?: boolean; message_sequences?: number[]; from_execution_id?: string; from_event_sequence?: number; from_output_offset?: number; old_instruction?: string; literal_slash?: boolean; from_message_timestamp?: number; from_occurrence?: number; first_turn?: boolean; fresh_restart?: boolean; selected_version?: number; human?: boolean; planning_id?: string; request_id?: string; status?: string; planning?: PlanningSummary; plan_type?: string }
+export interface GraphEvent { path?: string; required_bytes?: number; available_bytes?: number | null; opening_timestamp?: number; planner_history_bytes?: number; lineage?: { parent: string; ordinal: number; entry_id: string }[]; sequence: number; timestamp: number; type: string; node?: string; nodes?: string[]; heads?: string[]; from?: string; to?: string; accepted?: boolean; count?: number; limit?: number; error?: string; execution?: Pick<Execution, "id" | "node">; instruction?: string; images?: ImageAttachment[]; target?: string; execution_id?: string; execution_ids?: string[]; requested_node?: string; actual_node?: string; reason?: string; queued?: boolean; message_sequences?: number[]; from_execution_id?: string; from_event_sequence?: number; from_output_offset?: number; old_instruction?: string; literal_slash?: boolean; from_message_timestamp?: number; from_occurrence?: number; first_turn?: boolean; fresh_restart?: boolean; selected_version?: number; human?: boolean; planning_id?: string; request_id?: string; status?: string; planning?: PlanningSummary; plan_type?: string }
 export interface Publication { repository: string; heads: string[]; status: "publishing" | "merging" | "completed" | "failed"; head: string | null; error: string | null; startedAt: number; completedAt: number | null }
 export interface TokenUsage {
   /** Included in totals, but not in the foreground cache hit rate. */
@@ -280,7 +281,7 @@ export function normalizeMaxFeedback(value: unknown): number {
 }
 
 export const emptyGraph: Graph = { originalGoal: "", nodes: [], edges: [] };
-export const defaultConfig: Config = { repository: "", model: "", thinkingLevel: "low", maxParallel: DEFAULT_MAX_PARALLEL, isolateParallelNodes: true, strictWorkspaceIsolation: false, maxFeedback: DEFAULT_MAX_FEEDBACK, feedbackEnabled: false, autoApprove: true, postTaskReview: true, plannerWriteTools: true };
+export const defaultConfig: Config = { repository: "", model: "", thinkingLevel: "low", maxParallel: DEFAULT_MAX_PARALLEL, maxFeedback: DEFAULT_MAX_FEEDBACK, feedbackEnabled: false, autoApprove: true, postTaskReview: true, plannerWriteTools: true };
 export const emptySnapshot: Snapshot = {
   runId: "", graph: emptyGraph, config: null, plan: null,
   nodes: {}, executions: [], events: [], approved: false, paused: false, phase: "draft", base: "", feedbackCounts: {},

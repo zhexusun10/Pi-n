@@ -19,6 +19,7 @@ fn runtime(root: &std::path::Path, repository: &std::path::Path, ids: &[&str]) -
             nodes: ids
                 .iter()
                 .map(|&id| Node {
+                    isolated_workspace: None,
                     id: id.into(),
                     task: id.into(),
                 })

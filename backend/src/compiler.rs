@@ -229,6 +229,8 @@ pub struct NodeEdit {
     pub id: String,
     #[serde(default)]
     pub task: Option<String>,
+    #[serde(default, rename = "isolatedWorkspace", skip_serializing_if = "Option::is_none")]
+    pub isolated_workspace: Option<bool>,
     #[serde(default)]
     pub delete: bool,
 }
@@ -656,9 +658,17 @@ pub fn apply_graph_patch(
         } else {
             let task = edit.task.clone().unwrap_or_default();
             if let Some(index) = existing {
-                graph.nodes[index].task = task;
+                let node = &mut graph.nodes[index];
+                node.task = task;
+                if edit.isolated_workspace.is_some() {
+                    node.isolated_workspace = edit.isolated_workspace;
+                }
             } else {
-                graph.nodes.push(Node { id: edit.id.clone(), task });
+                graph.nodes.push(Node {
+                    id: edit.id.clone(),
+                    task,
+                    isolated_workspace: edit.isolated_workspace,
+                });
             }
             summaries.push(format!(
                 "Successfully {} node {}.",
@@ -1147,10 +1157,12 @@ mod node_id_tests {
             original_goal: String::new(),
             nodes: vec![
                 crate::model::Node {
+                    isolated_workspace: None,
                     id: "Worker".into(),
                     task: "one".into(),
                 },
                 crate::model::Node {
+                    isolated_workspace: None,
                     id: "worker".into(),
                     task: "two".into(),
                 },
@@ -1171,6 +1183,7 @@ mod node_id_tests {
             original_goal: "test".into(),
             nodes: (0..80)
                 .map(|i| Node {
+                    isolated_workspace: None,
                     id: format!("n{i:02}"),
                     task: format!("task {i}"),
                 })
@@ -1222,8 +1235,8 @@ mod node_id_tests {
         let mut graph = Graph {
             original_goal: "goal".into(),
             nodes: vec![
-                Node { id: "a".into(), task: "A".into() },
-                Node { id: "b".into(), task: "B".into() },
+                Node { isolated_workspace: None, id: "a".into(), task: "A".into() },
+                Node { isolated_workspace: None, id: "b".into(), task: "B".into() },
             ],
             edges: vec![
                 Edge { from: "a".into(), to: "b".into(), feedback: false },
@@ -1233,7 +1246,7 @@ mod node_id_tests {
         // Reasserting the first node must not manufacture a graph revision.
         let before = graph.clone();
         apply_graph_patch(&mut graph, &GraphPatch {
-            nodes: vec![NodeEdit { id: "a".into(), task: Some("A".into()), delete: false }],
+            nodes: vec![NodeEdit { isolated_workspace: None, id: "a".into(), task: Some("A".into()), delete: false }],
             edges: vec![],
         }, true).unwrap();
         assert_eq!(graph, before);
@@ -1275,6 +1288,7 @@ mod node_id_tests {
             &mut graph,
             &GraphPatch {
                 nodes: vec![NodeEdit {
+                    isolated_workspace: None,
                     id: "mid".into(),
                     task: Some("M".into()),
                     delete: false,

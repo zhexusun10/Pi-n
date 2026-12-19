@@ -58,6 +58,7 @@ pub(super) fn execute(
             graph: Graph {
                 original_goal: goal.clone(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: goal.clone(),
                 }],
@@ -262,7 +263,7 @@ impl PlannerTools<'_> {
             return Err(ApiError::conflict("Run changed before Planner launch"));
         }
         if runtime.state.approved
-            && !runtime.state.private_batch.is_empty()
+            && (!runtime.state.private_batch.is_empty() || runtime.state.planner_workspaces())
             && (!continuing || runtime.state.preview_graph.is_some())
         {
             runtime.planner_batch_gate = Arc::downgrade(self.batch_gate);

@@ -3,7 +3,6 @@ use super::*;
 
 impl Runtime {
     pub fn apply_feedback(&mut self, from: &str, output: &str) -> Result<(), String> {
-        let accepted = !engine::feedback(output)?;
         let source = self
             .state
             .executions
@@ -15,6 +14,10 @@ impl Runtime {
                     && !self.state.superseded_execution_ids.contains(&execution.id)
             })
             .ok_or("Feedback source has no completed execution")?;
+        if self.state.is_standalone(source) {
+            return Ok(());
+        }
+        let accepted = !engine::feedback(output)?;
         if self.state.events.iter().any(|event| matches!(&event.kind, EventKind::FeedbackResolved { execution_id, .. } if execution_id == &source.id)) {
             return Ok(());
         }
@@ -157,6 +160,21 @@ impl Runtime {
                 doomed.extend(self.feedback_scope(&member.from));
             }
         }
+        // An in-flight handoff must keep its producers until its exact
+        // receipt commits. Other branches may resolve feedback independently.
+        if !doomed.is_empty()
+            && self.state.batch_handoff.is_some()
+            && self.state.publication.as_ref().is_some_and(|publication| {
+                self.state.executions.iter().any(|e| {
+                    doomed.contains(&e.node)
+                        && e.after
+                            .as_ref()
+                            .is_some_and(|head| publication.heads.contains(head))
+                })
+            })
+        {
+            return Ok(());
+        }
         let stopped: Vec<(String, String)> = if doomed.is_empty() {
             Vec::new()
         } else {
@@ -215,11 +233,12 @@ impl Runtime {
         {
             return Ok(());
         }
-        // Applying feedback releases the private batch for delivery. Keep the
-        // verdict queued until unaffected peers finish, including capped or
-        // retrying peers. Independent verdicts must not wait on work that
-        // another queued verdict will invalidate.
-        if !doomed.is_empty() && !self.state.private_batch.is_empty() {
+        // Legacy delivery releases a whole batch. DAG feedback only waits for
+        // writers in the invalidated scope above, never for unrelated peers.
+        if !doomed.is_empty()
+            && !self.state.private_batch.is_empty()
+            && !self.state.planner_workspaces()
+        {
             let mut rework = doomed;
             for other in &self.state.pending_feedback {
                 if !other.accepted
@@ -341,6 +360,9 @@ impl Runtime {
                             .is_some_and(|id| execution.id == *id)
                 })
                 .ok_or("Missing feedback target session")?;
+            // Only applied verdicts contribute inputs. DAGs consume the
+            // sealed commits; legacy batches publish before every repair.
+            let bind_inputs = !self.batch_workspaces() || self.state.planner_workspaces();
             events.push(EventKind::Invalidated {
                 nodes: downstream(&self.state.graph, &pending.to)
                     .into_iter()
@@ -351,12 +373,19 @@ impl Runtime {
                 human: false,
                 request_id: None,
                 images: None,
-                workspace: (!self.batch_workspaces()).then_some(FeedbackWorkspace {
+                workspace: bind_inputs.then_some(FeedbackWorkspace {
                     source_execution_id: source.source_execution_id,
                     target_execution_id: target.id.clone(),
                     worktree: source.worktree,
                     head: source.head,
                     additional_sources: sources,
+                    instruction_lengths: if self.state.planner_workspaces()
+                        && instructions.len() > 1
+                    {
+                        instructions.iter().map(String::len).collect()
+                    } else {
+                        Vec::new()
+                    },
                 }),
                 shared_workspace: false,
                 source_direct: false,
@@ -423,11 +452,39 @@ impl Runtime {
         children: &crate::compiler::DependencyIndex<'_>,
         pending_sources: &[&str],
     ) -> BTreeSet<String> {
-        let pending: BTreeSet<_> = pending_sources.iter().copied()
-            .chain(self.state.pending_feedback.iter().map(|item| item.from.as_str()))
-            .collect();
+        let queued = self
+            .state
+            .pending_feedback
+            .iter()
+            .map(|item| item.from.as_str());
+        let pending: BTreeSet<_> = pending_sources.iter().copied().chain(queued).collect();
         // Consumers of a pending review must not start on a stale verdict,
         // even if the target has no remaining feedback budget.
+        if self.state.planner_workspaces() {
+            if pending.is_empty() {
+                return BTreeSet::new();
+            }
+            // A possible future rejection is not a dependency. Only hold the
+            // affected subgraph once a verdict can actually invalidate it.
+            let rejected = self
+                .state
+                .pending_feedback
+                .iter()
+                .filter(|item| !item.accepted)
+                .map(|item| item.from.as_str())
+                .chain(pending_sources.iter().copied())
+                .collect::<BTreeSet<_>>();
+            let targets = self.state.graph.edges.iter().filter(|edge| {
+                edge.feedback
+                    && rejected.contains(edge.from.as_str())
+                    && self.feedback_budget_available(edge)
+            });
+            return children.reachable(
+                pending
+                    .into_iter()
+                    .chain(targets.map(|edge| edge.to.as_str())),
+            );
+        }
         let mut busy = children.reachable(pending.iter().copied());
         // A private verdict can outlive its last running writer while an
         // unrelated peer retries. Never refill its invalidated branch.

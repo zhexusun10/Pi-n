@@ -84,6 +84,7 @@ pub(super) fn admit(lifecycle: &Lifecycle, mut request: TurnRequest) -> ApiResul
 }
 
 fn bind_run(runtime: &Runtime, request: &mut TurnRequest) -> ApiResult<(TurnKind, Option<Graph>)> {
+    request.config.clear_legacy_workspace_settings();
     let Some(run_id) = &request.revision_run_id else {
         if request.continue_planning_id.is_some() {
             return Err("Select the original Run to continue the Planner".into());
@@ -137,10 +138,6 @@ fn bind_run(runtime: &Runtime, request: &mut TurnRequest) -> ApiResult<(TurnKind
         config.feedback_enabled = frozen.feedback_enabled;
         config.post_task_review = frozen.post_task_review;
         config.planner_write_tools = frozen.planner_write_tools;
-        if !initial {
-            config.isolate_parallel_nodes = frozen.isolate_parallel_nodes;
-            config.strict_workspace_isolation = frozen.strict_workspace_isolation;
-        }
     }
     let kind = if initial {
         TurnKind::InitialRetry

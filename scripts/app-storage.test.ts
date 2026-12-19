@@ -126,10 +126,13 @@ test("stored projects discard corrupt entries but preserve explicit empty lists 
 
 test("valid stored settings and workspace identities survive decoding unchanged", () => withStorage(values => {
   const settings = { repository: "/repo", model: "test/default", thinkingLevel: "high", maxParallel: 4, maxFeedback: 3,
-    feedbackEnabled: false, autoApprove: false, postTaskReview: true, plannerWriteTools: false, isolateParallelNodes: true,
-    strictWorkspaceIsolation: true,
+    feedbackEnabled: false, autoApprove: false, postTaskReview: true, plannerWriteTools: false,
     roleModels: { planner: { model: "test/planner", thinkingLevel: "off" }, nodeAgent: { model: "test/node" } } };
   writeStorageJson(STORAGE_KEYS.config, settings);
+  assert.deepEqual(readStorageJson(STORAGE_KEYS.config), settings);
+  values.set(storageJsonKey(STORAGE_KEYS.config), JSON.stringify({
+    ...settings, isolateParallelNodes: false, strictWorkspaceIsolation: true,
+  }));
   assert.deepEqual(readStorageJson(STORAGE_KEYS.config), settings);
   const project = { id: "retained-card-id", path: "/repo", name: "Repo", branch: "main", clean: true, isShadow: false, lastOpened: 100 };
   values.set(STORAGE_KEYS.projects, JSON.stringify([project]));

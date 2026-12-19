@@ -750,6 +750,7 @@ fn load_run_search_data(
     let mut edits: Vec<EditRecord> = Vec::new();
     let mut fresh_restarts: HashMap<String, i64> = HashMap::new();
     let mut candidates: Vec<RawUserCandidate> = Vec::new();
+    let mut executions: Vec<ExecSearchTarget> = Vec::new();
 
     let mut record_planning_id = |id: &str, seq: i64, ts: u64| {
         if !id.is_empty() && seen_planning_ids.insert(id.to_string()) {
@@ -897,22 +898,32 @@ fn load_run_search_data(
                     });
                 }
             }
-            EventKind::ConversationBranched { execution_id, opening_timestamp, .. } => {
+            EventKind::ConversationBranched { execution_id, opening_timestamp, planner_history_bytes, .. } => {
                 first_prompt_ts = opening_timestamp.or(first_prompt_ts);
                 // Imported follow-ups live only in the fork's immutable Pi transcript.
                 // Ordinary worker prompts must never become searchable human input.
                 // A lost final block leaves no gap between the remaining rows.
-                // The atomic import's Finished event records the exact extent.
-                let end = state.executions.iter().find(|exec| exec.id == *execution_id)
-                    .map(|exec| exec.output_bytes).filter(|bytes| *bytes != 0);
+                // Compile has no task execution. The branch itself records
+                // the extent of the immutable history before the first Planner turn.
+                let planner = planner_history_bytes.is_some();
+                let end = if let Some(bytes) = planner_history_bytes {
+                    executions.push(ExecSearchTarget {
+                        execution_id: execution_id.clone(), source_kind: "planner", node: None,
+                        end_offset: Some(*bytes), recorded_bytes: *bytes, timestamp: Some(timestamp),
+                    });
+                    Some(*bytes)
+                } else {
+                    state.executions.iter().find(|exec| exec.id == *execution_id)
+                        .map(|exec| exec.output_bytes).filter(|bytes| *bytes != 0)
+                };
                 if visit_execution_lines(connection, run_id, execution_id, end, |line| {
                     if !line.contains("\"user\"") { return; }
                     let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else { return };
                     let Some(text) = crate::session_branch::user_text(&entry) else { return };
                     candidates.push(RawUserCandidate {
-                        sequence, text, node: Some("task".into()), execution_id: Some(execution_id.clone()),
+                        sequence, text, node: (!planner).then(|| "task".into()), execution_id: Some(execution_id.clone()),
                         request_id: None, timestamp: entry["message"]["timestamp"].as_u64(),
-                        is_planner: false, is_edit: false,
+                        is_planner: planner, is_edit: false,
                     });
                 }).is_err() {
                     return Ok(None);
@@ -1202,7 +1213,6 @@ fn load_run_search_data(
         .map(String::as_str)
         .collect();
 
-    let mut executions: Vec<ExecSearchTarget> = Vec::new();
     for exec in &state.executions {
         let end_offset = if superseded.contains(exec.id.as_str()) {
             match retained_prefixes.get(&exec.id).copied() {

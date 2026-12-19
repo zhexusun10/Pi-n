@@ -63,10 +63,12 @@ fn post_publication_direct_edit_keeps_downstream_and_publication() {
         original_goal: "test".into(),
         nodes: vec![
             Node {
+                isolated_workspace: None,
                 id: "parent".into(),
                 task: "parent task".into(),
             },
             Node {
+                isolated_workspace: None,
                 id: "child".into(),
                 task: "child task".into(),
             },
@@ -270,10 +272,12 @@ fn post_publication_revision_with_completed_parent_ignores_stale_commit() {
         original_goal: "test".into(),
         nodes: vec![
             Node {
+                isolated_workspace: None,
                 id: "parent".into(),
                 task: "parent task".into(),
             },
             Node {
+                isolated_workspace: None,
                 id: "child".into(),
                 task: "child task".into(),
             },
@@ -322,6 +326,7 @@ fn post_publication_revision_with_completed_parent_ignores_stale_commit() {
     // snapshot, so the stale parent commit must not be resolved or merged.
     let mut revised = graph;
     revised.nodes.push(Node {
+        isolated_workspace: None,
         id: "late".into(),
         task: "late task".into(),
     });

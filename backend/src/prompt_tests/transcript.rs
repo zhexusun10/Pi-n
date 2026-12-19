@@ -43,6 +43,7 @@ fn buffered_output_flushes_before_finish_and_replays() {
                 Graph {
                     original_goal: "test".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "task".into(),
                         task: "test".into(),
                     }],

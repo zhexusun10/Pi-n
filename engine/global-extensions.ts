@@ -399,6 +399,15 @@ function discoveryExtensions(preference: CodeMode, directory: string, bridge: Ba
     // session, and an enabled default must not register scripts in an Off one.
     const api: ExtensionAPI = {
       ...pi,
+      // Codemode builds discovery docs from tool metadata, outside pi-trim's system-message hook.
+      getAllTools() {
+        const envRule = /^You can inspect PI_\* environment variables for current model and session details\.?$/;
+        return pi.getAllTools().map(tool => {
+          const rules = tool.promptGuidelines;
+          if (!rules?.length) return tool;
+          return { ...tool, promptGuidelines: rules.filter(rule => !envRule.test(rule.trim())) };
+        });
+      },
       registerTool(tool) {
         if (preference === 'auto') pi.registerTool(tool);
         else register = () => pi.registerTool(tool);

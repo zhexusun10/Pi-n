@@ -14,6 +14,7 @@ fn graph() -> Graph {
         nodes: ["build", "review", "independent"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })

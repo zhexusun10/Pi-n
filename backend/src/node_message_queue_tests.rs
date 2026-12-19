@@ -159,6 +159,7 @@ fn node_message_queue_unstarted_waits_for_dependencies_and_survives_restart() {
         nodes: ["parent", "child"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: format!("original {name}"),
             })
@@ -772,6 +773,7 @@ fn node_message_queue_blocked_input_does_not_retry_failed_dependencies() {
         nodes: ["parent", "child"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -1028,6 +1030,7 @@ fn node_message_queue_waits_for_capacity_without_cross_node_claims() {
         nodes: ["task", "other"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })

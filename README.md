@@ -99,7 +99,7 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-direct-dark.webp">
-    <img src="assets/macos/readme-direct.webp" width="100%" alt="Direct on macOS shows tool calls, a copyable TypeScript test and a table of three regression cases. Ten requests in one session trigger a single token refresh.">
+    <img src="assets/macos/readme-direct.webp" width="100%" alt="Direct on macOS shows tool calls, a TypeScript test and three regression cases. Below the table, the reply actions let you copy the answer, create a branch or switch to Compile.">
   </picture>
   <br><sub><strong>Detailed view:</strong> Expand a tool call, copy the TypeScript test from the reply, or compare refresh counts across sessions in the table.</sub>
 </p>
@@ -136,11 +136,11 @@ Start with one diagnosis of an OAuth refresh race. Implement in-process `single-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-branches-dark.webp">
-    <img src="assets/macos/readme-branches.webp" width="520" alt="The Auth &amp; sessions section groups the original conversation with its numbered branch. The menu shows Create branch, Pin conversation, and Move to section.">
+    <img src="assets/macos/readme-branches.webp" width="520" alt="The Auth &amp; sessions section shows a Direct conversation and its numbered branch. The menu highlights Switch to Compile below Create branch.">
   </picture>
 </p>
 
-- **Session forks** — In Direct mode, branch from any completed reply or the sidebar into an independent Direct session with the message and tool history up to that point. Each conversation keeps its own text draft.
+- **Session forks** — From a completed Direct reply or the sidebar, choose **Branch** to stay in Direct or **Switch to Compile** to continue with the Planner. Both open an independent session with the message and tool history up to that point. Each conversation keeps its own text draft.
 - **Workspace organization** — Move conversations into named sections in bulk, collapse groups, drag to reorder, and pin threads with colored dots. Search across conversations with `⌘G` / `Ctrl+G`. Drag the sidebar edge to resize or collapse it. [Branches and sections →](docs/user-guide.md#branch-and-organize-conversations)
 
 ### Docked Native Terminal & Instant Slash Commands (`/`)
@@ -223,7 +223,7 @@ Most multi-agent frameworks trap execution inside a fragile chat loop where a "S
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-graph-dark.webp">
-    <img src="assets/macos/readme-graph.webp" width="100%" alt="Pi^n Compile mode executing a 7-node, 4-batch full-stack billing & usage graph: completed schema migration and Stripe client, parallel billing API, React UI, and usage metering lanes, downstream E2E security audit with a purple dashed Feedback loop back to usage metering, and final docs & release node">
+    <img src="assets/macos/readme-graph.webp" width="100%" alt="Compile is running a seven-node billing graph. Migrations, the Stripe client and the billing API are complete. The React dashboard and usage worker are running in parallel. A dashed arrow leads from the security audit back to the worker for feedback.">
   </picture>
   <br><sub>A seven-node billing graph: migrations, Stripe client, and billing API are complete. The dashboard and metering worker run in parallel. If the displayed quota diverges from the enforced limit after an upgrade, verification node <code>06</code> can route metering errors back to <code>05_usage_metering</code> via the purple <strong>Feedback</strong> edge.</sub>
 </p>
@@ -255,9 +255,9 @@ Coding goal
 
 1. **Self-contained tasks** — Dependencies carry workspace results, not conversations. The [default Planner](backend/resources/prompts/planner.md) spells out key decisions, a concrete approach and how to check the result. For integration and verification, it also describes what users should see and how to resolve disagreements between components. [See an example](docs/user-guide.md#what-a-node-receives).
 2. **No Supervisor in the Execution Loop** — The Planner compiles the execution graph once, then steps out completely. No middle-manager LLM summarizing instructions, babysitting workers, or burning tokens between hops.
-3. **Deterministic** — Dependency resolution, bounded concurrency (2–40 workers), adaptive workspace isolation (shared source for ≤3 nodes; macOS Seatbelt / Linux `bubblewrap` for larger waves), retries, invalidation, and atomic publication are all deterministic Rust state transitions.
+3. **Deterministic** — Dependency resolution, bounded concurrency (2–40 workers), per-node workspace selection (macOS Seatbelt / Linux `bubblewrap` for private workspaces), retries, invalidation, and atomic publication are all deterministic Rust state transitions.
 4. **Autonomous Loops & Bounded Feedback** — **Auto Approve** and **Post-task Planner review** are on by default so the Planner inspects delivered code and drives follow-up iterations automatically. Turn on **Enable Feedback** to wire verification nodes back to upstream nodes with explicit retry budgets.
-5. **Node-level recovery** — A failed or paused private node leaves independent branches running. Retries reuse its session and workspace. Successful siblings retain their results until the whole batch succeeds and writes back together. [Recovery and retries →](docs/user-guide.md#recover-without-starting-over)
+5. **Node-level recovery** — A failed or paused private node leaves independent branches running. Retries reuse its session and workspace. Shared consumers get their upstream results without waiting for unrelated private branches. [Recovery and retries →](docs/user-guide.md#recover-without-starting-over)
 6. **Zero Hardcoded Role Theater** — Every node runs a full-capability Pi coding agent; specialization comes purely from its task objective and inherited repository state.
 
 ### Direct vs. Compile
@@ -267,7 +267,7 @@ Coding goal
 | **Best for** | Everyday coding, bug fixes, tightly coupled changes | Parallel workstreams (DB + API + UI + workers + E2E tests) |
 | **Agents** | Single upgraded Pi agent (+ default plugins) | Multi-node execution graph (DAG + optional bounded feedback) |
 | **Planning & approval** | Starts immediately | Compiled graph; Auto Approve & Post-task review on by default |
-| **Workspace** | Direct in your project | New batches of ≤3 nodes share source by default. Enable **Strict workspace isolation** to isolate every node. |
+| **Workspace** | Direct in your project | The Planner chooses shared source or an isolated workspace for each node. |
 | **Scheduling** | Sequential | Dependency-aware, bounded parallelism (2–40 workers) in Rust |
 
 > **Tip:** Unlock bounded rework edges under **Settings → Compile mode settings → Enable Feedback**.

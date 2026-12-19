@@ -90,6 +90,7 @@ impl Fixture {
                 graph: Graph {
                     original_goal: "combine both results".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "join".into(),
                         task: "combine".into(),
                     }],

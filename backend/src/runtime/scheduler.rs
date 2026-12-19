@@ -34,6 +34,9 @@ pub(super) fn decide(
         .map(|e| e.node.as_str())
         .collect();
     let inputs = DependencyIndex::parents(&state.graph);
+    // A post-delivery conversation is not a new evaluation of the graph.
+    // Cut its incoming edges for readiness, failure propagation and binding.
+    let standalone = |id: &str| state.nodes[id].standalone_followup();
     // A follow-up keeps completed descendants intact until we know whether
     // the result changed. Their old heads cannot feed new work in the meantime.
     // Only walk from completed nodes with a pending parent. Ordinary graphs
@@ -69,6 +72,9 @@ pub(super) fn decide(
         let mut wave = Vec::new();
         for name in frontier.drain(..) {
             for &child in children.neighbors(name) {
+                if standalone(child) {
+                    continue;
+                }
                 if let Some(index) = candidates.remove(child) {
                     wave.push((index, child));
                 }
@@ -87,8 +93,8 @@ pub(super) fn decide(
         .filter(|node| {
             candidates.contains_key(node.id.as_str())
                 && !live.contains(node.id.as_str())
-                && inputs_ready(&node.id)
-                && !provisional.contains(&node.id)
+                && (standalone(&node.id)
+                    || (inputs_ready(&node.id) && !provisional.contains(&node.id)))
         })
         .cloned()
         .collect();
@@ -98,6 +104,7 @@ pub(super) fn decide(
         && occupied > 0
         && state.isolated_workspaces == Some(false)
         && state.private_batch.is_empty()
+        && !state.planner_workspaces()
     {
         state.config.as_ref().map_or(limit, |config| {
             config.shared_refill_limit(ready.len(), limit)
@@ -117,6 +124,7 @@ pub(super) fn decide(
     // Only ready nodes need owned inputs after admission starts mutating state.
     let parents = ready
         .iter()
+        .filter(|node| !standalone(&node.id))
         .filter_map(|node| {
             let deps = inputs.neighbors(&node.id);
             (!deps.is_empty()).then(|| {
@@ -135,9 +143,10 @@ pub(super) fn decide(
     }
 }
 
-/// Only rank work competing for the same slots, after workspace and recovery
-/// filters. A reverse topological pass counts unfinished nodes on the longest
-/// path. Keep reserved peers and explicit recovery ahead of new work.
+/// Rank work competing for the same slots. DAG dispatch uses this order to
+/// select snapshot and publication inputs; legacy batches first filter peers.
+/// Count unfinished nodes on the longest path in reverse topological order.
+/// Keep reserved peers and explicit recovery ahead of new work.
 /// Stable ties retain the existing layer and graph order.
 pub(super) fn prioritize(state: &Snapshot, ready: &mut [Node], slots: usize) {
     if slots == 0 || ready.len() <= slots {
@@ -158,7 +167,11 @@ pub(super) fn prioritize(state: &Snapshot, ready: &mut [Node], slots: usize) {
             remaining + usize::from(state.nodes[id].status != "completed"),
         );
     }
-    let members: BTreeSet<_> = state.private_batch.iter().collect();
+    let members: BTreeSet<_> = if state.planner_workspaces() {
+        BTreeSet::new()
+    } else {
+        state.private_batch.iter().collect()
+    };
     ready.sort_by_cached_key(|node| {
         (
             !members.contains(&node.id),
@@ -177,6 +190,7 @@ mod tests {
         let mut state = Snapshot::default();
         for name in ["a", "d", "c", "b", "free"] {
             state.graph.nodes.push(Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             });

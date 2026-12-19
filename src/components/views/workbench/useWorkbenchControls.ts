@@ -27,6 +27,26 @@ interface ControlOptions extends WorkbenchControls {
   restoreUncommittedSteerDrafts: () => void;
 }
 
+// The backend also checks physical path identity (including aliases) at retry.
+function canRetryBesideWorkers(state: Snapshot): boolean {
+  const publication = state.publication;
+  if (!publication || state.stopRequested || state.batchHandoff?.recoveryExecutionIds.length !== 0
+    || !state.graph.nodes.some(node => node.isolatedWorkspace != null)
+    || state.mergers?.some(item => item.node === "merger" && item.status === "running")) return false;
+
+  const protectedPaths = new Set([publication.repository]);
+  const heads = new Set(publication.heads);
+  const superseded = new Set(state.supersededExecutionIds);
+  for (const item of state.executions) {
+    if (item.status === "completed" && item.after && heads.has(item.after) && !superseded.has(item.id)) {
+      protectedPaths.add(item.worktree);
+    }
+  }
+  const overlaps = (item: Execution) =>
+    item.status === "running" && (!item.worktree || protectedPaths.has(item.worktree));
+  return !state.executions.some(overlaps) && !state.mergers?.some(overlaps);
+}
+
 export function useWorkbenchControls({ state, activity, routeType, selectedNode, selectedState, selectedMerger,
   publicationMergerSelected, isNodeMergerSelected, nodeMergerTarget, active, isPlanning, locked,
   publishing, publicationFailed, onControl, onOpenApproval, restoreUncommittedSteerDrafts }: ControlOptions) {
@@ -43,7 +63,7 @@ export function useWorkbenchControls({ state, activity, routeType, selectedNode,
   const canContinue = !publishing && !publicationFailed && (state.paused || state.canResume === true);
   // Individual retry eligibility comes from the backend, not the Run phase.
   const canContinueNode = (node?: { canResume?: boolean }) =>
-    node?.canResume === true && !isPlanning && !publishing && !publicationFailed && controlPending === null;
+    node?.canResume === true && !isPlanning && !publicationFailed && controlPending === null;
   const continueNode = (node: string) => {
     setControlPending("resume");
     return onControl("resume_node", { node });
@@ -63,7 +83,8 @@ export function useWorkbenchControls({ state, activity, routeType, selectedNode,
   const publicationFailedNow = graphPhase === "publication_failed" || publicationStatus === "failed";
   const hasRunningExecution = state.executions.some(item => item.status === "running") ||
     !!state.mergers?.some(item => item.status === "running");
-  const canRetryPublication = state.phase === "publication_failed" && !isPlanning && controlPending === null && !hasRunningExecution;
+  const canRetryPublication = state.phase === "publication_failed" && !isPlanning && controlPending === null
+    && state.resultExecution?.status !== "running" && (!hasRunningExecution || canRetryBesideWorkers(state));
   const retryPublication = () => {
     setControlPending("resume");
     return onControl("retry_publication");
@@ -94,7 +115,7 @@ export function useWorkbenchControls({ state, activity, routeType, selectedNode,
     footer: { completed, activityStatus, publicationWorking, publicationMerging, publicationFailedNow,
       publicationErrorText, publicationTarget, graphPhase, footerStatusKey, footerControlKey,
       resumingPausedWork, hasOtherFailures, canContinue, controlPending, locked, isPlanning,
-      publishing, publicationFailed, onRetryPublication: retryPublication, onOpenApproval,
+      publishing, publicationFailed, canRetryPublication, onRetryPublication: retryPublication, onOpenApproval,
       onReject: () => onControl("reject"), onToggleExecution },
     main: { completed, publicationWorking, hasCompletedPublication, canContinueNode, continueNode, canRetryPublication, retryPublication },
     continueSelectedAgent, publicationWorkingLabel,

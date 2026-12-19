@@ -28,6 +28,8 @@ pub(super) fn save_graph(
         }
         runtime.edit_draft_graph(graph, config)?;
     } else {
+        let mut config = config;
+        config.clear_legacy_workspace_settings();
         runtime.create(graph, config)?;
         // A new manual Graph IR is a graph even if its only node is "task".
         runtime.set_route("graph")?;

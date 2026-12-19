@@ -483,6 +483,46 @@ test('Direct and Compile expose web search up front while MCP uses Code Mode or 
   });
 });
 
+test('a transferred Direct history follows the Planner system prompt on first send and restart', { timeout: 60000 }, async () => {
+  await withProviderAudit('transfer-audit', () => ({ content: 'Planner answer' }), async ({ directory, agent, run, requests }) => {
+    const modelsPath = join(agent, 'models.json');
+    const config = JSON.parse(readFileSync(modelsPath, 'utf8'));
+    // Providers that collapse system updates would mask a misplaced Planner prompt.
+    config.providers['transfer-audit'].models[0].compat = { supportsMidConvoSystemMessages: true };
+    writeFileSync(modelsPath, JSON.stringify(config));
+    const id = '6816076a-c027-4f14-aa58-17f22416754a';
+    const sessions = join(directory, 'planner-sessions', id);
+    mkdirSync(sessions, { recursive: true });
+    const timestamp = new Date().toISOString();
+    const cwd = execFileSync(process.execPath, ['-p', 'process.cwd()'], { cwd: directory, encoding: 'utf8' }).trimEnd();
+    const entries = [
+      { type: 'session', version: 3, piNFormat: 1, piNRunId: id, id, timestamp, cwd,
+        parentSession: join(directory, 'direct.jsonl'), piNInheritedEntries: 2 },
+      { type: 'message', id: 'u1', parentId: null, timestamp, message: { role: 'user', timestamp: 1, content: 'Direct task' } },
+      { type: 'message', id: 'a1', parentId: 'u1', timestamp, message: { role: 'assistant', timestamp: 2,
+        api: 'openai-completions', provider: 'transfer-audit', model: 'local', stopReason: 'stop',
+        content: [{ type: 'text', text: 'Direct answer' }], usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } },
+    ];
+    writeFileSync(join(sessions, `pi_n_${id}.jsonl`), entries.map(JSON.stringify).join('\n') + '\n');
+    const args = ['--session-dir', sessions, '--session-id', id, '--no-approve', '--exclude-tools', 'write,edit,ls,find,grep',
+      '--system-prompt', 'Planner policy.', '--extension', join(root, 'backend/resources/planner.ts')];
+    const expected = ['Direct task', 'Direct answer'];
+    for (const prompt of ['Plan this', 'Revise it']) {
+      await run('planner', args, prompt);
+      expected.push(prompt);
+      const { messages, tools } = requests.at(-1);
+      assert.equal(messages[0].role, 'system');
+      assert.match(messages[0].content, /^Planner policy\./);
+      assert.deepEqual(messages.slice(1).map(m => typeof m.content === 'string' ? m.content : m.content[0].text), expected);
+      const names = tools.map(t => t.function.name);
+      assert.ok(names.includes('read_graph') && names.includes('edit_graph'));
+      assert.ok(!names.includes('write') && !names.includes('edit'));
+      expected.push('Planner answer');
+    }
+  });
+});
+
 test('Code Mode stays with the session across process restarts and Harness changes', { timeout: 60000 }, async () => {
   await withProviderAudit('mode-audit', () => ({ content: 'done' }), async ({ directory, agent, run, requests }) => {
     const open = async (id, codeMode, prompt) => {

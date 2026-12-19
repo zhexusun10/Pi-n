@@ -156,6 +156,7 @@ fn search_cache_budget_includes_run_messages_and_keeps_oversized_results_searcha
                 graph: Graph {
                     original_goal: format!("userneedle {}", "x".repeat(4096)),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "task".into(),
                         task: "work".into(),
                     }],
@@ -424,6 +425,7 @@ fn search_scopes_to_workspace_and_searches_user_and_assistant_plain_text_only() 
                         "<file name=\"a.txt\">ignored_attachment_word</file>\n\n优化数据库查询性能"
                             .into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "db-opt".into(),
                         task: "ignored_node_task_word".into(),
                     }],
@@ -615,6 +617,7 @@ fn search_excludes_withdrawn_steers_and_deleted_runs() {
                 graph: Graph {
                     original_goal: "修复登录按钮样式".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "task".into(),
                         task: "修复登录按钮样式".into(),
                     }],
@@ -713,6 +716,7 @@ fn search_respects_conversation_edited_output_prefix_and_excludes_abandoned_suff
                 graph: Graph {
                     original_goal: "第一轮提问".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "task".into(),
                         task: "第一轮提问".into(),
                     }],
@@ -1121,7 +1125,7 @@ fn search_retries_unreadable_forks_without_hiding_other_conversations() {
     let created = || EventKind::Created {
         graph: Graph {
             original_goal: "opening".into(),
-            nodes: vec![Node { id: "task".into(), task: "opening".into() }],
+            nodes: vec![Node { isolated_workspace: None, id: "task".into(), task: "opening".into() }],
             ..Default::default()
         },
         config: test_config("/repo"), planning_id: None, planning: None,
@@ -1138,6 +1142,7 @@ fn search_retries_unreadable_forks_without_hiding_other_conversations() {
     }).unwrap();
     store.append(&mut state, EventKind::ConversationBranched {
         execution_id: "import".into(),
+        planner_history_bytes: None,
         lineage: vec![crate::model::BranchPoint {
             parent: "parent".into(), ordinal: 1, entry_id: "point".into(),
         }],
@@ -1220,6 +1225,7 @@ fn search_refreshes_logs_after_an_unrelated_query_observes_the_database_change()
                 graph: Graph {
                     original_goal: "user goal".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "task".into(),
                         task: "work".into(),
                     }],
@@ -1504,6 +1510,7 @@ fn check_planner_edit_search(old_prompt: &str) {
                 graph: Graph {
                     original_goal: "共同关键词 最新会话".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "task".into(),
                         task: "共同关键词 最新会话".into(),
                     }],

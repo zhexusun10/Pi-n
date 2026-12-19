@@ -47,7 +47,7 @@ const server = http.createServer((req, res) => {
     } else if (req.url === "/internal/planner/read_graph") {
       if (body.node_id !== undefined) {
         if (body.node_id === "ok") {
-          res.end(JSON.stringify({ ok: true, status: "completed", task: "Do work" }));
+          res.end(JSON.stringify({ ok: true, status: "completed", task: "Do work", isolatedWorkspace: false }));
         } else if (committedWithoutAck && body.node_id === committedWithoutAck.id) {
           res.end(JSON.stringify({ ok: true, status: "waiting", task: committedWithoutAck.task }));
         } else {
@@ -56,7 +56,7 @@ const server = http.createServer((req, res) => {
         }
       } else {
         const nodes = returnEmptyGraph ? [] : [
-          { id: "ok", status: "awaiting_integration" },
+          { id: "ok", status: "awaiting_integration", isolatedWorkspace: false },
           ...(committedWithoutAck ? [{ id: committedWithoutAck.id, status: "waiting" }] : []),
         ];
         res.end(JSON.stringify({ ok: true, nodes, edges: [] }));
@@ -88,9 +88,10 @@ try {
   const editTool = ext.tools.get("edit_graph")!.definition;
   const readTool = ext.tools.get("read_graph")!.definition;
 
-  const okRes = await editTool.execute("call-1", { nodes: [{ id: "ok", task: "Do work" }] } as any, undefined, undefined, {} as any);
+  const okRes = await editTool.execute("call-1", { nodes: [{ id: "ok", task: "Do work", isolatedWorkspace: false }] } as any, undefined, undefined, {} as any);
   assert.equal((okRes as any).isError, undefined);
   assert.match(okRes.content[0].text, /Successfully created node/);
+  assert.equal(calls[0].body.nodes[0].isolatedWorkspace, false);
   assert.deepEqual((okRes.details as any).notes, ["Auto-removed 1 redundant direct dependency:"]);
 
   // Record an E203 node creation failure, then verify E204 links relatedFailures via existingNodeIds.
@@ -114,10 +115,10 @@ try {
 
   const readRes = await readTool.execute("call-read", {}, undefined, undefined, {} as any);
   assert.deepEqual(JSON.parse(readRes.content[0].text), {
-    nodes: [{ id: "ok", status: "awaiting_integration" }, { id: "lost-ack", status: "waiting" }], edges: [],
+    nodes: [{ id: "ok", status: "awaiting_integration", isolatedWorkspace: false }, { id: "lost-ack", status: "waiting" }], edges: [],
   });
   const delivered = await readTool.execute("read-delivered", { node_id: "ok" }, undefined, undefined, {} as any);
-  assert.deepEqual(JSON.parse(delivered.content[0].text), { status: "completed", task: "Do work" });
+  assert.deepEqual(JSON.parse(delivered.content[0].text), { status: "completed", task: "Do work", isolatedWorkspace: false });
   const detail = await readTool.execute("read-detail", { node_id: "lost-ack" }, undefined, undefined, {} as any);
   assert.deepEqual(JSON.parse(detail.content[0].text), { status: "waiting", task: "Saved" });
   await assert.rejects(readTool.execute("read-missing", { node_id: "missing" }, undefined, undefined, {} as any), /does not exist/);

@@ -15,6 +15,7 @@ fn fixture(retire: bool) -> (tempfile::TempDir, PathBuf, PathBuf, Arc<Service>) 
             Graph {
                 original_goal: "cleanup fixture".into(),
                 nodes: vec![crate::model::Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "task".into(),
                 }],
@@ -368,6 +369,7 @@ fn online_deletion_queues_files_and_recovers_cleanup_after_restart() {
             .create(
                 Graph {
                     nodes: vec![crate::model::Node {
+                        isolated_workspace: None,
                         id: "task".into(),
                         task: "new work".into(),
                     }],
@@ -477,6 +479,7 @@ fn deferred_deletion_hides_pending_planning_history_and_clears_child_state() {
         .create(
             Graph {
                 nodes: vec![crate::model::Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "keep".into(),
                 }],
@@ -610,6 +613,7 @@ fn deferred_shadow_cleanup_respects_shadow_use_lock_and_new_compile_run() {
             .create(
                 Graph {
                     nodes: vec![crate::model::Node {
+                        isolated_workspace: None,
                         id: "task".into(),
                         task: "new compile".into(),
                     }],

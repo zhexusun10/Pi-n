@@ -137,9 +137,20 @@ try {
         assert.match(sharedOnly, shared);
         assert.doesNotMatch(sharedOnly, isolated);
       }
-      const strict = preview({ strictWorkspaceIsolation: true, maxParallel: 2 });
+      const planned = { nodes: state.graph.nodes.map((node, index) => ({ ...node, isolatedWorkspace: index === 0 })), edges: [] };
+      const mixed = preview({ maxParallel: 2 }, planned);
+      assert.match(mixed, shared);
+      assert.match(mixed, isolated);
+      assert.match(mixed, locale === "en" ? /when shared nodes need them/ : /按需写回/);
+      assert.doesNotMatch(mixed, /entire batch succeeds|整批成功后/);
+      assert.ok(mixed.includes(t("节点数：{0}", 1)));
+      assert.match(preview({ isolateParallelNodes: false }, planned), isolated);
+      assert.doesNotMatch(preview({}, { nodes: planned.nodes.slice(0, 1), edges: [] }), shared);
+      assert.doesNotMatch(preview({}, { nodes: planned.nodes.map(node => ({ ...node, isolatedWorkspace: false })), edges: [] }), isolated);
+      const strict = preview({ strictWorkspaceIsolation: true, maxParallel: 2 }, planned);
       assert.match(strict, isolated);
-      assert.doesNotMatch(strict, shared);
+      assert.match(strict, shared);
+      assert.doesNotMatch(preview({ strictWorkspaceIsolation: true }), shared);
     }
     if (name === "Sidebar") {
       const emptyProjects = locale === "en" ? "No workspaces yet" : "暂无项目";

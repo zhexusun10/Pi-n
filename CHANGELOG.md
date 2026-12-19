@@ -7,8 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Compile’s Planner now chooses shared source or a private workspace per node (`isolatedWorkspace`), replacing both workspace isolation settings. Both kinds of nodes can run together, and approval shows the node counts.
+- Compile schedules nodes by dependency. Nodes still waiting for a slot no longer trigger snapshots or write-backs ahead of higher-priority work. Unrelated private workers can keep running during a write-back or retry, and eligible shared nodes can run when disk space is too low for a private checkout.
+- **Switch to Compile** opens an independent Compile conversation from a completed Direct reply or the latest reply via the sidebar. Your next message continues that history with the Planner’s system prompt and tools instead of Direct’s.
+- The sidebar menu now uses a **#** for **Copy conversation ID** to distinguish it from **Copy prompt**.
+- Hover over or keyboard-focus a reply action to see its label. **Switch to Compile** uses the same forward arrow on replies and in the sidebar.
+
+### Changed
+
+- Refreshed the English and Chinese README screenshots for macOS and Windows to show **Switch to Compile** on Direct replies and in the sidebar menu.
+
 ### Fixed
 
+- Clicking an open Settings dropdown again now closes it instead of reopening it on macOS.
+- In dark mode, the conversation pin menu now labels the light gray dot **Light gray** instead of **Black**.
+- In Compile, retrying a standalone question no longer bypasses dependencies in a revised graph. Resolving its workspace conflict keeps the question independent of graph feedback and downstream tasks.
+- In Compile, a revised reviewer can request fixes even after a cancelled retry. After delivery, follow-ups on different nodes no longer block each other through old dependencies.
+- Independent private nodes can resume during write-back. Revised shared nodes can run when private storage is full, and switching to per-node scheduling preserves pending private work on follow-up.
+- Revising or removing a reviewer withdraws its pending repair files and instructions while preserving other reviewers’ feedback and undelivered user messages. Reviewers whose files were delivered through a private repair are protected from deletion.
+- After Compile finishes, follow-ups stay on the selected node without restarting dependents or consuming feedback rounds, even when you send a new message after a failed reviewer question. Successful private follow-ups write back even if another follow-up fails.
+- A shared consumer waiting for its inputs to be written back keeps its place in the scheduling order. Unrelated private work can still use spare slots.
+- Resolving a private conflict keeps any failed write-back available for retry.
+- Private nodes with only shared parents can use the run’s initial environment when no specific parent environment is required. If a private node cannot use its required environment, Compile checks for other ready work before stopping.
+- Compile no longer stalls ready nodes behind a possible feedback request. Private repairs and rechecks can run during unrelated write-backs, and a repair discards retries queued against obsolete inputs.
+- Compile now reruns dependents after an in-graph follow-up on shared source. Completed shared nodes are protected from deletion immediately. Removing the last explicit workspace choice keeps the graph in per-node mode without rerunning unchanged shared nodes.
+- Compile feedback uses only the reviewers that requested the current repair. Private repairs receive their snapshots without writing rejected results to source, and independent private retries can run while another branch waits to write back.
+- Switching back to a running conversation no longer replays card entrances for output that arrived while you were away. New live cards still animate.
+- Bash and Code Mode cards keep the **Background** label alongside the final outcome, even when expanded or reopened from history.
+- Expanding and collapsing cards at the bottom of long conversations no longer hides earlier replies or Code Mode summary bars.
+- Collapsed activity bars no longer stretch and snap back between tool calls, while confirming file creations, or while waiting for the last page of output.
+- Editing a message keeps image previews, copy buttons and timestamps in place, including on inline steering messages. Expanded session details no longer collapse token counts or cache warming usage while an edited turn restarts.
+- Fixed **Working…** jumping and briefly showing the previous turn’s duration after editing and resending a message in Direct or a graph node.
+- Code Mode tool lookups no longer reintroduce the `PI_*` environment hint removed by pi-trim.
+- Code Mode now describes `api()` as a tool discovery option rather than a step before first use.
+- Code Mode now shows the model a single `// @options:` line combining background execution, timeout, and output limits to avoid invalid two-line directives.
 - Code Mode scripts started with `"background":true` now apply Pi’s `tool_result` extensions once to the actual result before logging it or sending it to the model. The launch receipt stays unchanged.
 
 ## [2.8.3] - 2026-12-19

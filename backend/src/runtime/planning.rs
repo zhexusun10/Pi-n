@@ -34,8 +34,9 @@ impl Runtime {
         self.emit(EventKind::Approved { base: String::new() })
     }
 
-    pub fn edit_draft_graph(&mut self, graph: Graph, mut config: Config) -> Result<(), String> {
+    pub fn edit_draft_graph(&mut self, mut graph: Graph, mut config: Config) -> Result<(), String> {
         self.require_current_file_contract()?;
+        graph.normalize_workspaces(self.state.planner_workspaces());
         let editable_draft = matches!(self.state.phase.as_str(), "rejected" | "awaiting_approval")
             || (self.state.phase == "completed" && self.state.graph.nodes.is_empty());
         if self.state.run_id.is_empty() || self.state.approved || !editable_draft {
@@ -45,6 +46,9 @@ impl Runtime {
         config.feedback_enabled = previous.feedback_enabled;
         config.post_task_review = previous.post_task_review;
         config.planner_write_tools = previous.planner_write_tools;
+        // Editing an old draft must not import the caller's retired toggles.
+        config.isolate_parallel_nodes = previous.isolate_parallel_nodes;
+        config.strict_workspace_isolation = previous.strict_workspace_isolation;
         Self::validate_feedback_additions(
             &graph,
             Some(&self.state.graph),
@@ -84,7 +88,7 @@ impl Runtime {
 
     pub fn update_draft_graph(
         &mut self,
-        graph: Graph,
+        mut graph: Graph,
         planning_id: String,
         planning: PlanningSummary,
     ) -> Result<(), String> {
@@ -92,6 +96,7 @@ impl Runtime {
         if self.state.approved {
             return self.revise_graph(graph, planning);
         }
+        graph.normalize_workspaces(self.state.planner_workspaces());
         self.validate_feedback_revision(&graph)?;
         resolve_repository(
             &self.root,
@@ -263,12 +268,7 @@ impl Runtime {
                 }
             }
         }
-        if self
-            .state
-            .executions
-            .iter()
-            .any(|execution| execution.status == "running" && delta.affected.contains(&execution.node))
-        {
+        if self.revision_writers_active(&delta.affected) {
             return Err("Pause or wait for affected running nodes before adding this node".into());
         }
         if !self.state.approved {
@@ -407,17 +407,28 @@ impl Runtime {
     }
 
     fn delivery_protected_nodes(&self, pinned: &[String]) -> Vec<String> {
-        if self.state.published_head.is_none() && pinned.is_empty() {
+        let dag = self.state.planner_workspaces();
+        if !dag && self.state.published_head.is_none() && pinned.is_empty() {
             return Vec::new();
         }
         let delivered = |head: &String| self.state.published_heads.contains(head) || pinned.contains(head);
         let mut published = BTreeSet::new();
         let mut delivered_attempts = BTreeSet::new();
+        // The publication receipt need only name the repaired result.
+        // Reverse feedback edges also carried files into that result.
+        let reviewers: BTreeSet<_> = self.state.published_heads.iter().chain(pinned)
+            .filter_map(|head| self.state.feedback_dependencies.get(head))
+            .flatten()
+            .collect();
         for execution in &self.state.executions {
-            if execution
-                .after
-                .as_ref()
-                .is_some_and(|head| !head.is_empty() && delivered(head))
+            // A completed DAG source writer is delivered immediately, even
+            // in an all-shared graph. Rework cannot undo that earlier write.
+            if dag && execution.status == "completed" && execution.after.as_deref() == Some("") {
+                // Its parents have their own delivery evidence; unlike an
+                // inherited private checkout, this cwd carries no lineage.
+                published.insert(execution.node.clone());
+            } else if reviewers.contains(&execution.id)
+                || execution.after.as_ref().is_some_and(|head| !head.is_empty() && delivered(head))
             {
                 published.insert(execution.node.clone());
                 published.extend(execution.workspace_lineage.iter().cloned());
@@ -479,16 +490,28 @@ impl Runtime {
 
     /// Use the same writer set when draining a revision and when committing it.
     pub(crate) fn revision_writers_active(&self, affected: &BTreeSet<String>) -> bool {
+        // A running repair also owns its applied reviewers' sealed inputs.
+        // Their reverse edges are deliberately not graph dependencies.
+        let affected_writer = |name: &str| {
+            affected.contains(name)
+                || self.state.nodes.get(name).is_some_and(|node| {
+                    !node.feedback_inputs.is_empty()
+                        && self.state.executions.iter().any(|sender| {
+                            node.feedback_inputs.contains_key(&sender.id)
+                                && affected.contains(&sender.node)
+                        })
+                })
+        };
         self.state
             .executions
             .iter()
-            .any(|execution| execution.status == "running" && affected.contains(&execution.node))
+            .any(|execution| execution.status == "running" && affected_writer(&execution.node))
             || self.state.mergers.iter().any(|merger| {
                 merger.status == "running"
                     && merger
                         .node
                         .strip_prefix("merge:")
-                        .is_none_or(|node| affected.contains(node))
+                        .is_none_or(affected_writer)
             })
     }
 
@@ -500,7 +523,7 @@ impl Runtime {
 
     pub(crate) fn commit_graph_revision(
         &mut self,
-        graph: Graph,
+        mut graph: Graph,
         planning: PlanningSummary,
         review_auto_approve: Option<bool>,
     ) -> Result<(), String> {
@@ -523,6 +546,7 @@ impl Runtime {
             &self.root,
             self.state.config.as_ref().ok_or("Missing config")?,
         )?;
+        graph.normalize_workspaces(self.state.planner_workspaces());
         self.validate_feedback_revision(&graph)?;
         compile(&graph, true)
             .map_err(|errors| serde_json::to_string(&errors).unwrap_or_default())?;

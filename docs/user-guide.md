@@ -7,7 +7,7 @@
 ## Choose the right mode
 
 - **Direct** *(default)*: one agent works directly in your project. Prefer it for small, linear or tightly coupled changes.
-- **Compile**: review a compiled task graph, then run independent nodes. Each small execution batch shares your source directory; larger parallel batches use private workspaces by default. Nodes keep separate conversations. A Compile graph can have just one node.
+- **Compile**: review a compiled task graph, then run independent nodes. By default, the Planner decides which nodes share your project and which work in private snapshots. Nodes keep separate conversations. A Compile graph can have just one node.
 
 More agents help only when work can progress independently. Repeatedly splitting edits to the same files can add conflicts instead of useful parallelism.
 
@@ -77,46 +77,58 @@ Under **Accent color**, choose **Blue** (the default), **Neutral** or **Custom**
 
 ## Choose node workspace isolation
 
-**Settings → Compile mode settings → Isolate parallel node workspaces** applies to new
-Compile conversations. Turn on **Strict workspace isolation** underneath it to
-run even a single node in a private workspace. Turning off the parent setting
-disables strict isolation and remembers your choice.
+The Planner sets `isolatedWorkspace` on each new node. The approval
+dialog shows how many nodes use each workspace mode. Hover over a count to see
+the node IDs.
 
-By default, strict isolation is off. Up to three nodes can share your source
-directory at once. If four or more nodes are ready and the worker limit allows
-them to run together, they wait for active source writers to finish. Pi^n then
-captures a fresh snapshot and starts them in independent workspaces. Smaller
-groups can fill free slots while keeping the number of source writers at three
-or fewer.
-The overview's **batches** (when **Settings → UI settings → Show execution graph overview** is enabled; off by default) describe topology layers, not mandatory waits between layers.
+- **`false`**: work directly in the source project. Nodes can see one another's
+  edits as they happen, so give concurrent writers different files.
+- **`true`**: work in a private snapshot. Use this when intermediate changes
+  could interfere with other work or a task needs stable inputs.
 
-In both modes, if B depends only on A and A has no other consumer, B can take
-over A's private workspace without writing to the source directory first.
-This works even if all other nodes have finished. In strict mode, branches
-and joins can also continue from saved snapshots at that point. Each branch
+Both kinds of nodes can run together. Pi^n waits for source writers to finish
+before capturing new source inputs or publishing private results. Unrelated
+private nodes can keep running. Shared changes are not rolled back on failure.
+If B needs A's result, add a dependency even if both share source. A shared
+consumer waits for private inputs to be written back; a private consumer of
+shared work waits for a snapshot that includes that work.
+
+If the Planner omits a choice, the node uses shared source. For compatibility,
+old or imported graphs with no choices at all retain their previous batch policy
+(by default, up to three simultaneous starts share source; larger groups use
+private workspaces).
+You can change a node’s choice in the Graph IR editor before approving the plan.
+
+The overview's **layers** (when **Settings → UI settings → Show execution graph overview** is enabled; off by default) describe topology layers, not mandatory waits between layers.
+
+If A and B both use private workspaces, B depends only on A and A has no other
+consumer, B can take over A's workspace without writing to the source directory first.
+This works even if all other nodes have finished. Private branches and joins
+can also continue from saved snapshots at that point. Each branch
 gets a separate workspace, and a join combines its parents' results.
 
-Existing members of a private batch get the first available slots. In both
-shared and private workspaces, resumed nodes take priority over new work.
-When slots are limited, Pi^n favors the longest remaining dependency chain
-within each priority group. It counts unfinished nodes and ignores feedback
-edges. Ties keep the existing layer and graph order.
+Pi^n schedules by dependency, not by layer. When slots are limited, resumed
+nodes take priority, then nodes on the longest unfinished dependency path.
+Feedback edges do not count toward path length. Ties keep layer and graph order.
+A lower-priority node still waiting for a slot does not trigger a snapshot or
+write-back that would delay the selected work.
 
-Free workers can start a downstream node as soon as all its parents finish,
-even if an unrelated private node failed or was paused. These nodes join the
-current batch. Pausing the entire run still stops dispatch. A live Planner
-turn, a feedback check or an incompatible workspace can defer a handoff or
-require an earlier write-back.
-The source project receives the batch only after all members succeed. Once the
-workers drain and the results are delivered, the next group chooses its workspace
-mode again. Planner review runs in the source project after delivery.
-A failed handoff blocks dispatch for repair/retry rather than losing files or
-claiming completion. Manually resolved private inputs stay private until their
-node task succeeds; successful managed result runs also deliver their new files
-before another result launch.
+For example, if private nodes A and B run together and shared node C depends
+only on A, Pi^n can write back A's results and start C while B is still running.
+Private consumers can use completed parent snapshots without writing them back.
+A join waits for all its inputs. A source writer, overlapping workspace, feedback
+check, active Planner edit or disk limit can still defer a start.
 
-Turn off **Isolate parallel node workspaces** to always share source, reducing environment setup and merge
-cost and making intermediate files visible immediately. Shared agents have no
+Each write-back has its own fixed inputs and retry record. A node finishing
+during a write-back cannot change those inputs. Pi^n delivers remaining results
+when work settles, including successful terminal branches when another branch
+is blocked. You can retry a failed write-back while unrelated private nodes
+run, but not while another worker is writing to the source or to a workspace
+used by that write-back. Stopping the whole run prevents new dispatch. Planner
+review waits for successful completion and delivery of the entire graph.
+
+Sharing source reduces environment setup and merge costs and makes intermediate
+files visible immediately. Shared agents have no
 per-node filesystem isolation: concurrent edits can overwrite each other, failed
 work remains in source, and there is no automatic file rollback. Your external
 file edits before or during a source-native node's execution are accepted as live
@@ -130,9 +142,9 @@ assigning overlapping edits. Each node still has its own conversation.
 - Initial Planner commands run in your source project and can change files before approval. Rejecting a plan, stopping it or encountering a failure does **not** roll those writes back.
 - **Settings → Compile mode settings → Mount Planner write and edit tools** controls only whether the Planner gets the dedicated `write` and `edit` tools. Turning it off intentionally leaves Bash available, including commands that modify files. It is not a read-only mode. Node workspace isolation does not change where the Planner runs.
 - Git snapshots collect project files even when `.gitignore` matches them. Compile snapshots/history stay private and leave your branch and staging area unchanged. Final publication writes files only and creates no commit. Runtime internals and managed environment scopes are excluded; `.gitignore` is not a secret or artifact filter.
-- Bind an actual project directory, not your desktop. Compile can plan projects of any size, even with strict isolation enabled. Starting a conversation does not scan the project to measure its size.
-- Once a batch needs isolation, Pi^n budgets space on the drives that store the source snapshot and private workspaces. It counts each new snapshot once and estimates each node’s copy from the baseline and any larger unpublished inputs. In-place handoffs do not need a second full copy. The budget includes pending copies across conversations in this backend and leaves 512 MiB of headroom per drive. The final checkout check uses the same 512 MiB margin, not a second one. Both checks include that margin in the space requirement they report. As copies finish, Pi^n checks whether more workers can start without changing your configured limit or switching to shared source.
-- If no new copy fits, the graph pauses and shows the affected path, estimated requirement and available space. Running siblings can finish and waiting nodes keep their place. Free space on that drive and click **Resume** to check again. The budget is an estimate, not an OS-level reservation: other apps, Git metadata, environments and builds can still consume space. If a write itself fails after the check, free space and retry the failed node.
+- Bind an actual project directory, not your desktop. Compile can plan projects of any size. Starting a conversation does not scan the project to measure its size.
+- Before starting private nodes, Pi^n budgets space on the drives that store the source snapshot and private workspaces. It counts each new snapshot once and estimates each node’s copy from the baseline and any larger unpublished inputs. In-place handoffs do not need a second full copy. The budget includes pending copies across conversations in this backend and leaves 512 MiB of headroom per drive. The final checkout check uses the same 512 MiB margin, not a second one. Both checks include that margin in the space requirement they report. As copies finish, Pi^n checks whether more workers can start without changing your configured limit or switching to shared source.
+- If no new copy fits, Pi^n can still start eligible shared nodes. It never moves a private node into the source directory to save space. When no work can proceed, the graph pauses and shows the affected path, estimated requirement and available space. Running siblings can finish and waiting nodes keep their place. Free space on that drive and click **Resume** to check again. The budget is an estimate, not an OS-level reservation: other apps, Git metadata, environments and builds can still consume space. If a write itself fails after the check, free space and retry the failed node.
 - Use trusted projects, extensions and tools. Private workspaces are not credential vaults. **Windows has no per-node filesystem sandbox**; macOS/Linux have private-execution access restrictions, but these are not a general malicious-code guarantee.
 
 Start with a disposable project and keep an independent backup of important work.
@@ -163,7 +175,7 @@ For Compile runs with **Auto Approve** off, inspect tasks and dependencies, then
 | Search conversations in a workspace | Press **⌘G** (macOS) or **Ctrl+G** (Windows/Linux), or hover the expanded **Conversation** row and click the search icon to the right of Archive. |
 | Guide a running task | Send an instruction to that node's live conversation. |
 | Add input to a node that has not started or is waiting after feedback | Send a message to queue it. It accompanies the task/feedback turn when dependencies and scheduling allow; it does not start the node early or resume a paused Run. |
-| Add work to a completed node | Send a follow-up; it starts another execution using that node's own conversation. After publication, it edits the source directly. |
+| Add work to a completed node | Send a follow-up to continue its own conversation. While the graph is still active, a shared-source follow-up reruns dependents because its file changes cannot be compared by snapshot. After the whole graph completes, a follow-up runs just that node, using its planned workspace. This also applies when another follow-up is running. Asking a reviewer a question at this point does not trigger another feedback round. |
 | Change the overall plan | Send a Compile follow-up without selecting a node; the Planner revises the graph. |
 | Add a Compile node yourself | Right-click empty graph space and choose **New node**. Enter an `id` and task, optionally connecting a predecessor (`from`) and target (`to`), with feedback on the outgoing edge if enabled in Settings and needed. Saving validates the graph. Connecting to completed work requires confirmation and may rerun downstream results; feedback triggers rework only if applied. Pause or wait for affected running nodes first. An approved, unpaused Run starts new work when ready; a paused Run waits for **Continue**. |
 | Continue a sidebar conversation in Pi | Select the conversation(s), choose **Export → Pi session**, then open each downloaded file with `pi --session ./file.jsonl`. This exports the current branch of the main serial task or graph Planner, not its separate worker sessions. The file can contain tool output and local paths; review it before sharing. |
@@ -189,7 +201,9 @@ A successful Planner turn in the source project can also leave background servic
 
 Only **Direct** conversations support branching. To explore a different solution without changing the original conversation, hover over the lower left of a completed assistant reply and click **Branch**. To branch from the latest completed reply instead, right-click the conversation in the sidebar and choose **Create branch**.
 
-The numbered branch opens as a new **Direct** conversation in the same project directory. It inherits the history up to the selected reply. A divider marks the fork, after which each conversation maintains its own history.
+**Branch** opens a new Direct conversation. To continue with the Planner instead, click **Switch to Compile** to the right of **Branch**, or choose **Switch to Compile** in the sidebar menu for the latest completed reply. The Planner waits for your next message before starting.
+
+Both options open a numbered conversation in the same project directory. It inherits messages and tool history through the selected reply. A divider marks where the histories split. The original conversation stays in Direct, and the project files are not rolled back.
 
 - **Group related conversations:** Right-click a conversation and choose **Move to section**. Name a new section or pick an existing one. To move several together, hover over **Conversation**, click **Select conversations**, select the rows, then use **Move to section** in the toolbar.
 - **Keep a thread handy:** Pinning moves it above the named sections. Unpinning returns it to its section. Drag to reorder conversations within a group.
@@ -213,13 +227,15 @@ Replies can display web images and local raster screenshots inline—supporting 
 
 ### Planner follow-ups and review
 
-The Planner edits its candidate graph with `edit_graph`, combining related node and edge changes in one batch. Only the final graph is validated; a rejected batch changes nothing, while earlier successful calls remain. With `read_graph`, it sees the candidate's edges and node statuses, including earlier successful edits but not rejected ones. It can pass `node_id` to read one node's full task and status. Inspecting the candidate does not change it or the graph already approved for execution.
+The Planner edits its candidate graph with `edit_graph`, combining related node and edge changes in one batch. Only the final graph is validated; a rejected batch changes nothing, while earlier successful calls remain. With `read_graph`, it sees the candidate's edges and node statuses, including earlier successful edits but not rejected ones. It can pass `node_id` to read one node's full task and status. Both views include `isolatedWorkspace` when set. Replacing a task without this field keeps the node's previous choice. Inspecting the candidate does not change it or the graph already approved for execution.
 
-The Planner always works in your source project, including during private execution. In `read_graph`, `completed` means the result is available in your project. A node that finished in a private workspace is shown to the Planner as `awaiting_integration` until its result is written back. The current private batch can finish and write back during a Planner turn. A later `read_graph` in that same turn can see `completed`, and the Planner can inspect the files in source. The next batch waits for the turn to end. A paused or failed peer, a failed write-back, or draft changes that invalidate the batch can still hold delivery. The graph UI still shows execution status, and edits can cause nodes in either state to rerun. If an interrupted Planner turn from an older version used a private workspace, send a new Planner message to continue in source rather than retrying that turn.
+The Planner always works in your source project, including during private execution. In `read_graph`, `completed` means the result is available in your project. A node that finished in a private workspace is shown to the Planner as `awaiting_integration` until its result is written back. Already running work can finish and eligible results can be written back during a Planner turn. A later `read_graph` in that same turn can see `completed`, and the Planner can inspect the files in source. New nodes wait for the turn to end. Draft edits that invalidate a result can hold its delivery. The graph UI still shows execution status, and edits can cause nodes in either state to rerun. If an interrupted Planner turn from an older version used a private workspace, send a new Planner message to continue in source rather than retrying that turn.
 
 Feedback is optional and **off by default**. Enable **Settings → Compile mode settings → Enable Feedback** to let subsequent Planner turns or manual node additions create feedback routes; the feedback budget becomes editable when enabled. Turning it off removes the Planner's feedback option and prevents adding feedback routes through graph editing, including Graph JSON. Existing sessions keep their feedback edges visible because those routes, execution and queued feedback are preserved, not cancelled. Sessions without Feedback omit the edge-type legend; old sessions with retained routes keep their edges and legend.
 
 When enabled, review nodes can send bounded feedback to their graph-defined target. The target continues its own conversation with explicit instructions and completed file state. Reviewers and other affected nodes retain their own conversations too: after their dependencies update, they receive a new message and recheck their tasks against current files instead of starting over. Old results still need fresh verification; agent chat histories are never passed between nodes. An exhausted feedback budget means the requested rework was **not applied**, not that the review passed.
+
+Only reviewers that requested the current repair contribute files to it. A private target reads their sealed snapshots without first writing them back to the project. A shared target waits for those private inputs to be written back. Files already in the shared project are not rolled back.
 
 Separate continuation notices are provided for feedback senders and other affected nodes. If a custom notice template is empty or unreadable, history and pending work remain intact; fix the template before Continue. No placeholder message is sent.
 
@@ -262,7 +278,7 @@ Refreshing the menu checks for changed extensions. If the extension files or res
 
 The `/` menu shows loading and retry controls while discovering enabled extension commands; use its refresh button after changes made outside Pi^n. Updating extension selections in Settings refreshes the available commands. Commands come from the current active Agent, or the selected project's standalone context when no Agent is active. When the web search extension is loaded, select `/pi-better-web-search login` from the menu to configure a search API key. Press Esc to dismiss suggestions for the current `/` and continue typing. Selection dialogs support keyboard navigation and filter long lists. Escape cancels; Enter submits a text input, Shift+Enter inserts a newline, and Ctrl/Cmd+Enter submits an editor. IME composition keeps its normal confirmation behavior.
 
-In Compile mode, Continue resumes paused or queued work first; after it settles, Continue again retries failed nodes without rerunning completed branches. Failed or paused private nodes continue in their original workspaces and conversations without writing unfinished files to source just to resume them. One failed member holds delivery of the entire private batch, including downstream nodes that started early: successful siblings stay private without rerunning, and the batch writes back together only after every member succeeds. The concurrency limit splits execution, not delivery; the overview shows the whole private batch's completion count. An independent private node can retry while its siblings keep working, subject to available worker slots and workspace ownership. This also survives restart; acknowledging a repaired conflict does not count as task completion. Unrelated plan edits do not release a partially finished batch. If a required parent failed in shared source, it can retry in its original directory after private writers stop, without first publishing their results; its unstarted consumers then receive the recovered source files. Stopping one private node lets already-running siblings finish, but does not automatically write their results back while you decide how to continue. Sending a new instruction keeps the stopped node in its original workspace. If another write-back has already started, an unfinished node with a separate retained workspace can continue working when its files are not inputs to that write-back; shared source and overlapping inputs still wait. Retained workspaces preserve partial work; missing or changed recovery evidence may require explicit repair. Editing an old message branches history: Direct does **not** rewind project files, while private Compile workspaces retain Git rollback semantics. Shared-source Compile graphs do not rewind project files.
+In Compile mode, Continue resumes paused or queued work first; after it settles, Continue again retries failed nodes without rerunning completed branches. Failed or paused private nodes continue in their original workspaces and conversations without writing unfinished files to source just to resume them. In a dependency-scheduled graph, a failed or individually stopped node blocks its dependents, not independent branches. Results already written back remain in the source project. An independent private node can retry while its siblings keep working, subject to available worker slots and workspace ownership. This also survives restart; acknowledging a repaired conflict does not count as task completion. Sending a new instruction keeps the stopped node in its original workspace. If another write-back has already started, an unfinished node with a separate retained workspace can continue working when its files are not inputs to that write-back; shared source and overlapping inputs still wait. Retained workspaces preserve partial work; missing or changed recovery evidence may require explicit repair. Editing an old message branches history: Direct does **not** rewind project files, while private Compile workspaces retain Git rollback semantics. Shared-source Compile graphs do not rewind project files.
 
 ## Ambient Hooks
 

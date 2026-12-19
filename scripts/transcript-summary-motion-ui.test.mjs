@@ -725,6 +725,42 @@ test("clicking a collapsed card summary strip always expands downward without sh
   } finally { await context.close(); }
 });
 
+test("live Code Mode summaries don't retract when nested calls finish", { timeout: 30_000 }, async () => {
+  const { page, context, errors } = await fixture("planner&cards=1&settled=0");
+  try {
+    await page.getByTestId("collapse-cards-trigger").click();
+    const trigger = page.getByTestId("activity-summary-trigger");
+    await expect(trigger).toHaveCount(2);
+    const script = { id: "s", type: "tool_call", toolName: "codemode", toolCallId: "s", status: "running" };
+    const child = (id, toolName, status, extra) => ({
+      id, type: "tool_call", toolCallId: id, parentToolCallId: "s", toolName, status, ...extra,
+    });
+    const samples = [];
+    const sample = async (...children) => {
+      await page.evaluate(items => window.changesAudit.setPlannerItems(items), [script, ...children]);
+      await expect(trigger).toHaveCount(1);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      samples.push(await trigger.evaluate(el => ({
+        label: el.textContent,
+        arrow: el.querySelector(".activity-summary-chevron").getBoundingClientRect().left - el.getBoundingClientRect().left,
+      })));
+    };
+    const command = child("cmd", "bash", "success");
+    const first = child("first", "write", "success", { createdFile: true, args: { path: "a.ts" } });
+    const second = child("second", "write", "running", { args: { path: "b.ts" } });
+    await sample();
+    await sample({ ...command, status: "running" });
+    await sample(command);
+    await sample(command, { ...first, status: "running", createdFile: undefined });
+    await sample(command, first);
+    await sample(command, first, second);
+    await sample(command, first, { ...second, status: "success", createdFile: true });
+    assert.equal(samples.at(-1).label, "Code Mode · Created 2 files · 1 command");
+    assert.ok(samples.every(({ arrow }, i) => !i || arrow >= samples[i - 1].arrow - 1), JSON.stringify(samples));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("live collapsed summary strip stays compact without stretching horizontally and snapping back", { timeout: 30_000 }, async () => {
   const step1 = JSON.stringify({
     type: "message_update",
@@ -758,9 +794,9 @@ test("live collapsed summary strip stays compact without stretching horizontally
     args: { command: "npm test" },
   }) + "\n";
 
-  const context = await ui.browser.newContext({ viewport: { width: 1280, height: 760 }, locale: "en-US" });
+  const context = await ui.browser.newContext({ viewport: { width: 1280, height: 760 }, locale: "zh-CN" });
   await context.addInitScript(() => {
-    localStorage.setItem("pi_n_language_v1", "en");
+    localStorage.setItem("pi_n_language_v1", "zh-CN");
     localStorage.setItem("pi_n_collapse_cards_v1", "1");
   });
   const errors = [];
@@ -794,7 +830,8 @@ test("live collapsed summary strip stays compact without stretching horizontally
     await page.locator(".initial-query-scroll.conversation-ready").waitFor();
     const trigger = page.getByTestId("activity-summary-trigger").first();
     await expect(trigger).toBeVisible();
-    await expect(trigger).toContainText("Running 1 command");
+    await expect(trigger).toHaveText("1 条命令");
+    await expect(trigger).toHaveAttribute("aria-busy", "true");
     const icon = trigger.locator(".activity-summary-icon");
     const runningIcon = await icon.evaluateHandle(el => el);
     assert.equal(await icon.evaluate(el => el.getAnimations({ subtree: true }).length), 0);
@@ -809,20 +846,21 @@ test("live collapsed summary strip stays compact without stretching horizontally
     currentLog = step2;
     await page.evaluate(() => window.changesAudit.update());
     await page.waitForTimeout(450);
-    await expect(trigger).toContainText("Running 1 command");
+    await expect(trigger).toHaveText("1 条命令");
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
     const w2 = await trigger.evaluate(el => Math.round(el.getBoundingClientRect().width));
 
     currentLog = step3;
     await page.evaluate(() => window.changesAudit.update());
-    await expect(trigger).toContainText("Ran 1 command");
+    await expect(trigger).toHaveAttribute("aria-busy", "false");
+    await expect(trigger).toHaveText("1 条命令");
     assert.ok(await icon.evaluate((el, initial) => el === initial, runningIcon), "finishing a tool keeps the same icon");
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
     const w3 = await trigger.evaluate(el => Math.round(el.getBoundingClientRect().width));
 
     currentLog = step4;
     await page.evaluate(() => window.changesAudit.update());
-    await expect(trigger).toContainText("Ran 2 commands");
+    await expect(trigger).toHaveText("2 条命令");
     assert.ok(await icon.evaluate((el, initial) => el === initial, runningIcon), "the next command keeps the same icon");
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
     const afterPosition = await trigger.evaluate(el => {
@@ -836,7 +874,7 @@ test("live collapsed summary strip stays compact without stretching horizontally
     assert.ok(Math.abs(afterPosition.left - expandedPosition.left) <= 1.5,
       `expanded summary jumped horizontally after live updates: ${JSON.stringify({ expandedPosition, afterPosition })}`);
     assert.ok(w2 <= w1 + 20, `single running tool stretched strip horizontally: ${JSON.stringify({ w1, w2, w3, w4 })}`);
-    assert.ok(w3 <= w1 + 20, `single completed tool in open live group stretched strip horizontally: ${JSON.stringify({ w1, w2, w3, w4 })}`);
+    assert.ok(Math.abs(w3 - w2) <= 1, `finishing the same command moved the arrow: ${JSON.stringify({ w1, w2, w3, w4 })}`);
     assert.ok(w4 <= w1 + 30, `summary strip stretched unexpectedly when another tool arrived: ${JSON.stringify({ w1, w2, w3, w4 })}`);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }

@@ -16,6 +16,7 @@ fn reclaimed_git_shadow_follows_revised_batch_size() {
         for index in 0..count {
             let id = format!("next-{count}-{index}");
             graph.nodes.push(Node {
+                isolated_workspace: None,
                 id: id.clone(),
                 task: id.clone(),
             });

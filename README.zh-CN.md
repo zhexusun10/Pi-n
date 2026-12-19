@@ -99,7 +99,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-direct-zh-dark.webp">
-    <img src="assets/macos/readme-direct-zh.webp" width="100%" alt="macOS 版 Direct 详尽视图：工具卡片下方是可复制的 TypeScript 并发测试和三组回归用例表，同一会话的 10 个请求只触发一次令牌刷新。">
+    <img src="assets/macos/readme-direct-zh.webp" width="100%" alt="macOS 版 Direct 详尽视图：工具卡片下方是 TypeScript 并发测试和三组回归用例。表格下方的回复操作可复制回答、创建分支或转到 Compile。">
   </picture>
   <br><sub><strong>详尽视图：</strong>展开卡片查看工具调用，直接复制回复中的 TypeScript 测试，或在表格中对照不同会话的刷新次数。</sub>
 </p>
@@ -136,11 +136,11 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-branches-zh-dark.webp">
-    <img src="assets/macos/readme-branches-zh.webp" width="500" alt="侧栏「登录与会话」分区中的原对话与编号分支，右键菜单显示创建分支、置顶对话和移至分区。">
+    <img src="assets/macos/readme-branches-zh.webp" width="500" alt="「登录与会话」分区中的 Direct 原对话与编号分支。右键菜单中，「创建分支」下方的「转到 Compile」已高亮。">
   </picture>
 </p>
 
-- **会话级 Fork** — 仅 Direct 模式支持从任意已完成的回复或侧栏创建独立的 Direct 会话，继承截至分叉点的消息与工具记录。每条对话单独保留文字草稿。
+- **会话级 Fork** — 在 Direct 对话中，悬停在任意已完成的回复上，点击「分支」继续使用 Direct，或点击右侧的「转到 Compile」让 Planner 接手。也可以从侧栏右键菜单操作。新对话继承截至该回复的消息与工具记录，原对话不变。每条对话单独保留文字草稿。
 - **工作区级组织** — 批量将对话移入自定义分区，按组折叠、组内拖拽排序、彩色圆点置顶。`⌘G` / `Ctrl+G` 跨对话检索，拖动侧栏边缘即可调整宽度或收起。[分支与分区 →](docs/user-guide.md#branch-and-organize-conversations)
 
 ### 停靠式原生终端与 Pi 斜杠指令（`/`）
@@ -224,7 +224,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/macos/readme-graph-zh-dark.webp">
-    <img src="assets/macos/readme-graph-zh.webp" width="100%" alt="Pi^n Compile 模式实时执行全栈计费与用量系统 7 节点 4 批次并行执行拓扑图：已完成数据库迁移与 Stripe 客户端，计费 API 已完成，React 仪表盘与用量计量 Worker 正在并行开发，下游全栈 E2E 安全审计挂载紫色虚线执行反馈回路指向用量计量节点，最终完成文档与发布">
+    <img src="assets/macos/readme-graph-zh.webp" width="100%" alt="Compile 正在执行计费系统的 7 节点任务图。数据库迁移、Stripe 客户端和计费 API 已完成，React 仪表盘和用量计量 Worker 正在并行开发。虚线箭头表示安全审计可向用量计量节点反馈问题。">
   </picture>
   <br><sub>计费系统的 7 节点执行图：迁移、Stripe 客户端与计费 API 已完成，仪表盘和计量 Worker 正在并行开发。若套餐升级后页面配额与实际限额不一致，验收节点 <code>06</code> 可沿紫色 <strong>Feedback</strong> 边将计量问题发回 <code>05_usage_metering</code>。</sub>
 </p>
@@ -256,9 +256,9 @@
 
 1. **节点任务可独立理解** — 依赖边传递工作区成果，不传递对话。[默认 Planner](backend/resources/prompts/planner.md) 会把关键决策、具体做法和检查方法写进任务。负责集成或验收的节点还会拿到预期的端到端行为，知道各部分实现不一致时该以什么为准。[查看示例](docs/user-guide.md#what-a-node-receives)。
 2. **No Supervisor in the Execution Loop（执行循环零主管）** — Planner 编译出执行图后即彻底退出调度循环，没有居中传话、反复总结或消耗 Token 的“主管 LLM”。
-3. **Deterministic（全链路确定性）** — 依赖解析、有界并发（2–40 并发）、自适应工作区隔离（≤3 节点共享源目录，更大波次自动启用 macOS Seatbelt / Linux `bubblewrap` 独立沙箱）、重试、失效重算与原子发布全部由确定性 Rust 状态机驱动。
+3. **Deterministic（全链路确定性）** — 依赖解析、有界并发（2–40 并发）、按节点分配工作区（独立工作区使用 macOS Seatbelt / Linux `bubblewrap` 沙箱）、重试、失效重算与原子发布全部由确定性 Rust 状态机驱动。
 4. **自主闭环与有界反馈** — **Auto Approve** 与 **任务后 Planner 复盘** 默认开启，交付后自动审查仓库并推进后续迭代；开启 **启用 Feedback** 可为测试/审查节点挂载带重试预算的返工回路。
-5. **节点级恢复** — 独立工作区内，单个节点失败或暂停时，无依赖关系的分支继续执行。重试复用原会话和工作区，保留同批已完成节点的成果，整批成功后统一写回。[恢复与重试 →](docs/user-guide.md#recover-without-starting-over)
+5. **节点级恢复** — 独立工作区内，单个节点失败或暂停时，无依赖关系的分支继续执行。重试复用原会话和工作区。共享节点需要的上游成果按需写回，不必等待无关的独立分支。[恢复与重试 →](docs/user-guide.md#recover-without-starting-over)
 6. **拒绝预定义“角色扮演”** — 每个节点都是全能力的通用 Pi Coding Agent，专业化完全源于任务目标与继承的代码状态。
 
 ### Direct 与 Compile 对比
@@ -268,7 +268,7 @@
 | **最佳场景** | 日常编码、Bug 修复、强耦合线性改动 | 多条独立工作流并行（数据库 + API + 前端 + Worker + E2E） |
 | **Coding Agent** | 单个增强版 Pi Agent（+ 默认插件） | 多节点执行图（DAG + 可选有界反馈） |
 | **规划与审批** | 立即执行 | 编译执行图；默认开启自动批准与任务后 Planner 复盘 |
-| **工作区策略** | 直接操作源项目 | 新批次默认在 ≤3 个节点时共享源目录，超过 3 个时使用独立工作区。开启「严格独立工作区」后，单个节点也会隔离。 |
+| **工作区策略** | 直接操作源项目 | 由 Planner 为每个节点选择共享源目录或独立工作区。 |
 | **调度引擎** | 顺序执行 | Rust 依赖感知、有界并发调度（2–40 并发） |
 
 > **提示：** 在 **Settings → Compile模式设置** 中开启 **启用 Feedback** 可解锁有界返工边。

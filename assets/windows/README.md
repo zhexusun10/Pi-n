@@ -33,7 +33,7 @@ The tool cards show which file changed and which test command ran.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="readme-direct-dark.webp">
-    <img src="readme-direct.webp" width="100%" alt="The Direct conversation shows tool cards above the concurrency test and regression table.">
+    <img src="readme-direct.webp" width="100%" alt="Direct shows tool cards, a concurrency test and a regression table, followed by the Copy, Branch and Switch to Compile actions.">
   </picture>
 </p>
 
@@ -76,7 +76,7 @@ Collapse the cards to compare benchmark results with the SQL index and TypeScrip
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="readme-branches-dark.webp">
-    <img src="readme-branches.webp" width="520" alt="The Auth &amp; sessions section contains a conversation and its numbered branch, with Create branch highlighted.">
+    <img src="readme-branches.webp" width="520" alt="The Auth &amp; sessions section shows a Direct conversation and its numbered branch. The menu highlights Switch to Compile below Create branch.">
   </picture>
 </p>
 

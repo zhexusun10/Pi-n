@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appendTranscriptPage, prependTranscriptPage, renderTranscriptWindow, windowFromPage } from "../src/services/transcriptWindow.ts";
+import { appendTranscriptPage, coversTranscriptWindow, prependTranscriptPage, renderTranscriptWindow, retainTranscriptCoverage, targetTranscriptProjection, windowFromPage } from "../src/services/transcriptWindow.ts";
 import { cancelTranscriptReaders, executionTranscriptCache, invalidateTranscriptCaches, registerTranscriptReader } from "../src/services/transcriptCache.ts";
 import { transcriptAutoFillBudget, TranscriptAutoFillBudget } from "../src/services/transcriptPaging.ts";
 import { activitySummaryAnchor, matchActivitySummary, retainedRowAnchor, rowOffsets, stabilizeActivitySummaryIds, visibleTranscriptRows } from "../src/services/transcriptLayout.ts";
@@ -31,6 +31,24 @@ test("older and live requests retain independent byte cursors in either completi
     assert.equal(renderTranscriptWindow(window), "old中文🚀new\n");
     assert.equal(window.text.endsWith("\n"), false, "the cache never contains a synthetic byte");
   }
+});
+
+test("card upgrades must cover both ends of the latest mounted window", () => {
+  const summary = windowFromPage({ content: "small", projection: "summary", startOffset: 10, nextOffset: 90, totalBytes: 90 }, false);
+  const details = { full: false, summary: false, cards: true };
+  assert.equal(targetTranscriptProjection(summary, details), "cards");
+  const stale = windowFromPage(page("x".repeat(80), 0, 80), false);
+  assert.equal(coversTranscriptWindow(stale, summary), false, "loading older bytes cannot undo a live append");
+  const short = windowFromPage(page("x".repeat(80), 20, 100), false);
+  const retained = retainTranscriptCoverage(short, summary);
+  assert.deepEqual(retained, { ...summary, keepProjection: true, total: 100 });
+  const appended = appendTranscriptPage(retained, {
+    content: "new", projection: "summary", startOffset: 90, nextOffset: 100, totalBytes: 100,
+  }, true);
+  assert.equal(appended.text, "smallnew");
+  assert.equal(targetTranscriptProjection(appended, details), "summary");
+  const wider = windowFromPage(page("x".repeat(100), 0, 100), true);
+  assert.equal(retainTranscriptCoverage(wider, summary), wider);
 });
 
 test("empty live pages, gaps, stale cursors and malformed byte ranges are distinguished", () => {
@@ -365,10 +383,10 @@ test("collapsed activity summaries distinguish writes from edits", () => {
   assert.equal(summarizeActivityGroup([{ ...write, args: {} }], zh).text, "写入 1 个文件");
 
   const running: TranscriptItem = { ...write, status: "running", toolPhase: "executing" };
-  assert.equal(summarizeActivityGroup([running], en).text, "Writing 1 file");
+  assert.equal(summarizeActivityGroup([running], en).text, "Writing…");
   const generating: TranscriptItem = { ...running, toolPhase: "generating", args: {} };
-  assert.equal(summarizeActivityGroup([generating], en).text, "Writing 1 file");
-  assert.equal(summarizeActivityGroup([write, { ...generating, id: "w2" }], zh).text, "正在写入 1 个文件");
+  assert.equal(summarizeActivityGroup([generating], en).text, "Writing…");
+  assert.equal(summarizeActivityGroup([write, { ...generating, id: "w2" }], zh).text, "写入 1 个文件");
   assert.equal(summarizeActivityGroup([
     write,
     { ...write, id: "w2", args: { path: "./src/new.ts" } },
@@ -477,7 +495,7 @@ test("activity summaries preview a leading transcript error without waiting for 
   assert.match(leading.text, message);
   const afterRetry = summarize(thinking, error, command);
   assert.equal(afterRetry.icon, "error");
-  assert.equal(afterRetry.text, `Ran 1 command · ${leading.text}`, "later activity takes precedence over error detail when clipped");
+  assert.equal(afterRetry.text, `1 command · ${leading.text}`, "later activity takes precedence over error detail when clipped");
   assert.doesNotMatch(summarize(thinking, command, error).text, message);
   assert.match(summarize({ ...error, content: " \n " }).text, /1 error/);
   assert.match(summarize({ ...error, content: `HTTP 429 ${"detail ".repeat(100)}` }).text, /HTTP 429.{0,160}…$/);
@@ -554,7 +572,7 @@ test("summarizeActivityGroup formats Codex-style summaries in Chinese and Englis
     { id: "t1", type: "thinking", content: "reasoning", status: "running" },
   ], zh);
   assert.equal(runningThinking.isRunning, true);
-  assert.equal(runningThinking.text, "正在思考…");
+  assert.equal(runningThinking.text, thinkingOnly.text);
 
   const errors = summarizeActivityGroup([
     { id: "e1", type: "system", isError: true, errorItems: [
@@ -619,7 +637,7 @@ test("summarizeActivityGroup formats Codex-style summaries in Chinese and Englis
     { id: "t1", type: "thinking", content: "plan", status: "success" },
     { id: "c1", type: "tool_call", toolName: "tool", toolPhase: "generating", args: {}, status: "running" },
   ], zh, { isOpen: true });
-  assert.equal(generatingPlaceholderOnly.text, "正在思考…");
+  assert.equal(generatingPlaceholderOnly.text, thinkingOnly.text);
   assert.equal(generatingPlaceholderOnly.isRunning, true);
 
   const generatingPlaceholderAfterReads = summarizeActivityGroup([
@@ -648,13 +666,13 @@ test("summarizeActivityGroup formats Codex-style summaries in Chinese and Englis
   const liveSingleBashRunning = summarizeActivityGroup([
     { id: "b1", type: "tool_call", toolName: "bash", toolPhase: "executing", args: { command: longBashCmd }, status: "running" },
   ], zh, { isOpen: true });
-  assert.equal(liveSingleBashRunning.text, "正在运行 1 条命令");
+  assert.equal(liveSingleBashRunning.text, "1 条命令");
   assert.equal(liveSingleBashRunning.isRunning, true);
 
   const liveSingleBashGap = summarizeActivityGroup([
     { id: "b1", type: "tool_call", toolName: "bash", toolPhase: "executing", args: { command: longBashCmd }, status: "success" },
   ], zh, { isOpen: true });
-  assert.equal(liveSingleBashGap.text, "运行 1 条命令");
+  assert.equal(liveSingleBashGap.text, liveSingleBashRunning.text);
 
   const liveSingleRead = summarizeActivityGroup([
     { id: "r1", type: "tool_call", toolName: "read", toolPhase: "executing", args: { path: "src/components/views/GraphWorkbench.tsx" }, status: "running" },
@@ -676,7 +694,7 @@ test("summarizeActivityGroup formats Codex-style summaries in Chinese and Englis
   );
   assert.equal(
     summarizeActivityGroup(liveProjected.rows[2].summaryItems!, zh, { isOpen: liveProjected.rows[2].summaryOpen }).text,
-    "运行 1 条命令",
+    "1 条命令",
   );
 });
 

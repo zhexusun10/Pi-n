@@ -301,6 +301,14 @@ impl ControlRequest {
             ));
         }
         check_transition(service, action)?;
+        if action == RetryPublication
+            && service.driving.load(Ordering::SeqCst)
+            && !runtime.can_overlap_publication_retry()
+        {
+            return Err(ApiError::conflict(
+                "Wait for active executions to finish before retrying publication",
+            ));
+        }
         match action {
             RetryPublication => runtime.retry_publication()?,
             Pause => {
@@ -343,9 +351,9 @@ fn check_transition(service: &Service, action: ControlAction) -> ApiResult<()> {
     {
         return Err(ApiError::conflict("Wait for planning to finish"));
     }
-    if matches!(action, Resolve | RetryPublication) && service.driving.load(Ordering::SeqCst) {
+    if action == Resolve && service.driving.load(Ordering::SeqCst) {
         return Err(ApiError::conflict(
-            "Wait for active executions to finish before resolving or retrying publication",
+            "Wait for active executions to finish before resolving",
         ));
     }
     Ok(())
@@ -576,6 +584,7 @@ mod tests {
         let graph = |goal: &str| Graph {
             original_goal: goal.into(),
             nodes: vec![Node {
+                isolated_workspace: None,
                 id: "task".into(),
                 task: goal.into(),
             }],
@@ -649,6 +658,7 @@ mod tests {
         let graph = |goal: &str| Graph {
             original_goal: goal.into(),
             nodes: vec![Node {
+                isolated_workspace: None,
                 id: "task".into(),
                 task: goal.into(),
             }],
@@ -706,6 +716,7 @@ mod tests {
         let graph = |goal: &str| Graph {
             original_goal: goal.into(),
             nodes: vec![Node {
+                isolated_workspace: None,
                 id: "task".into(),
                 task: goal.into(),
             }],

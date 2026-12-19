@@ -132,6 +132,7 @@ export interface MainConversationViewProps {
   pendingPlannerSteers: import("../../../services/plannerSteers").PlannerSteerRow[];
   onPlannerQueueAction?: (id: string, action: import("../../../services/composerDrafts").QueuedMessageAction) => Promise<void>;
   showPlannerDetails: boolean;
+  transferLog?: React.ComponentProps<typeof ExecutionTranscript>["execution"];
   plannerTurnHistory: PlanningSummary[];
   planningFailure: string;
   showExecutionOverview: boolean;
@@ -256,6 +257,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
   pendingPlannerSteers,
   onPlannerQueueAction,
   showPlannerDetails,
+  transferLog,
   plannerTurnHistory,
   planningFailure,
   showExecutionOverview,
@@ -469,7 +471,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                     editing={editingMessage?.id === plannerMessages[0].id}
                     draft={editPrefillText ?? ""}
                     onDraftChange={onEditPrefillTextChange ?? (() => { })}
-                    onEdit={onEditMessage ? () => onEditMessage(plannerMessages[0]) : undefined}
+                    onEdit={onEditMessage && !transferLog ? () => onEditMessage(plannerMessages[0]) : undefined}
                     onCancel={() => onCancelEditMessage?.()}
                     onSend={(value, nextImages) => onEditMessageSubmit ? onEditMessageSubmit(plannerMessages[0], value, undefined, nextImages) : onSendMessage(value)}
                     disabled={locked && !isPlanning}
@@ -483,6 +485,14 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                   </div>
                 )}
               </div>
+            )}
+
+            {transferLog && (
+              <ExecutionTranscript runId={state.runId} execution={transferLog}
+                onUserResize={handleExpandableContentChange}
+                onInitialOutputReady={handleExecutionOutputReady}
+                onLoadingChange={handleExecutionLoadingChange}
+                cardsCollapsed={effectiveCardsCollapsed} cardsTransition={cardsTransition} />
             )}
 
             {/* 历史保存的规划活动记录（如重新加载或未被活动流完全覆盖时） */}

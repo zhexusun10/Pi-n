@@ -2,75 +2,6 @@
 use super::*;
 
 impl Runtime {
-    /// Prove source ownership from the message claim or a prior recovery event,
-    /// not merely from a workspace path that happens to alias the source.
-    pub(super) fn execution_was_source_direct(&self, execution: &Execution) -> bool {
-        let Some((index, sequences)) =
-            self.state
-                .events
-                .iter()
-                .enumerate()
-                .rev()
-                .find_map(|(index, event)| match &event.kind {
-                    EventKind::Started {
-                        execution: started,
-                        message_sequences,
-                        ..
-                    } if started.id == execution.id => Some((index, message_sequences.as_ref())),
-                    _ => None,
-                })
-        else {
-            return false;
-        };
-        if sequences.is_some_and(|sequences| self.state.events[..index].iter().any(|event| {
-            sequences.contains(&event.sequence) && matches!(&event.kind,
-                EventKind::Invalidated { target, source_direct: true, .. } if target == &execution.node)
-        })) {
-            return true;
-        }
-        for event in self.state.events[..index].iter().rev() {
-            match &event.kind {
-                EventKind::ConversationEdited {
-                    target,
-                    source_direct: true,
-                    ..
-                } if target == &execution.node => return true,
-                EventKind::RecoveryQueued {
-                    nodes,
-                    continuation_nodes,
-                    source_direct_nodes,
-                    ..
-                } if nodes.contains(&execution.node) => {
-                    if source_direct_nodes.contains(&execution.node) {
-                        return true;
-                    }
-                    // In batch Runs a standalone follow-up may have used a
-                    // private cwd. Retrying it must retain its no-review intent,
-                    // independently of the next batch's directory choice.
-                    return self.batch_workspaces()
-                        && continuation_nodes.contains(&execution.node)
-                        && self.state.events[..index]
-                            .iter()
-                            .rev()
-                            .find_map(|event| match &event.kind {
-                                EventKind::Started {
-                                    execution: previous,
-                                    ..
-                                } if previous.node == execution.node => Some(previous),
-                                _ => None,
-                            })
-                            .is_some_and(|previous| self.execution_was_source_direct(previous));
-                }
-                EventKind::Started {
-                    execution: previous,
-                    ..
-                } if previous.node == execution.node => return false,
-                _ => {}
-            }
-        }
-        false
-    }
-
     fn queue_node_recovery(&mut self, scope: RecoveryScope) -> Result<(), String> {
         let mut roots = if scope == RecoveryScope::InterruptedOnly {
             self.state.interrupted_nodes()
@@ -97,41 +28,25 @@ impl Runtime {
         // Older Runs may already have failed after a settings save made while
         // the writer was active. Retarget the roots before changing their state.
         self.sync_failed_node_models(Some(&roots))?;
-        let continuation_nodes = roots.clone();
-        // A post-publication follow-up may have failed in the source directory.
-        // Record that ownership so replay does not turn its retry into a Graph
-        // workspace or publish the source-direct turn a second time.
-        let source_direct_nodes = if self.batch_workspaces() {
-            let config = self.state.config.as_ref().ok_or("Missing config")?;
-            let repository = resolve_repository(&self.root, config)?;
-            roots
-                .iter()
-                .filter(|name| {
-                    self.state
-                        .executions
-                        .iter()
-                        .rev()
-                        .find(|execution| {
-                            execution.node == **name
-                                && !self.state.superseded_execution_ids.contains(&execution.id)
-                        })
-                        .is_some_and(|execution| {
-                            execution.status == "failed"
-                                && Self::same_workspace_path(
-                                    Path::new(&execution.worktree),
-                                    &repository,
-                                )
-                                && self.execution_was_source_direct(execution)
-                        })
+        // Recovery follows the failed execution's input, not the directory
+        // it used. Standalone turns do not reopen their old graph branches.
+        let source_direct_nodes: Vec<_> = roots
+            .iter()
+            .filter(|name| {
+                self.state.latest_attempt(name).is_some_and(|execution| {
+                    execution.status == "failed" && self.state.is_standalone(execution)
                 })
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
-        };
-
+            })
+            .cloned()
+            .collect();
+        let graph_roots = roots
+            .iter()
+            .filter(|name| !source_direct_nodes.contains(name))
+            .map(String::as_str);
         let mut recovery = crate::compiler::DependencyIndex::children(&self.state.graph)
-            .reachable(roots.iter().map(String::as_str));
+            .reachable(graph_roots);
+        recovery.extend(source_direct_nodes.iter().cloned());
+        let continuation_nodes = roots;
         // Do not disturb a completed branch. Retry the selected failed attempts
         // and unblock the failed/blocked work that depends on them.
         recovery.retain(|name| {
@@ -355,18 +270,11 @@ impl Runtime {
         }) {
             return Err("No previous node session to continue; revise the plan instead".into());
         }
-        // A post-publication follow-up edits the user's source directory; the
-        // shadow snapshot (if any) was already reclaimed and must not be rebuilt.
-        let source_direct = self.source_direct_context(node);
-        if source_direct {
-            self.require_current_file_contract()?;
-        } else {
-            self.validate_invalidation(node, true)?;
-        }
+        let standalone = self.validate_node_turn(node, true)?;
         // Failed executions also retain a session, even without a result head.
         // Replies on a node's unique terminal workspace update that shared tree
         // directly, so completed descendants remain valid and stay completed.
-        let shared_workspace = !source_direct && self.terminal_workspace_for(node).is_some();
+        let shared_workspace = !standalone && self.terminal_workspace_for(node).is_some();
         self.sync_failed_node_models(Some(&[node.to_string()]))?;
         self.emit(EventKind::Invalidated {
             nodes: vec![node.into()],
@@ -378,7 +286,7 @@ impl Runtime {
             images,
             workspace: None,
             shared_workspace,
-            source_direct,
+            source_direct: standalone,
         })
     }
 
@@ -429,32 +337,7 @@ impl Runtime {
         if !has_message_content(instruction, images.as_deref()) {
             return Err("Enter a replacement message".into());
         }
-        // Completed conversations edit in the source directory: branch the Pi
-        // session and record ConversationEdited without rewinding project files
-        // or requiring a reclaimed shadow snapshot.
-        let source_direct = self.source_direct_context(node);
-        if source_direct {
-            self.require_current_file_contract()?;
-            if self
-                .state
-                .result_execution
-                .as_ref()
-                .is_some_and(|e| e.status == "running")
-            {
-                return Err("Wait for the native result writer or recover its interrupted execution before editing nodes".into());
-            }
-            if self.state.phase == "planning" {
-                return Err("Wait for planning to finish".into());
-            }
-            if !self.state.approved {
-                return Err("Approve the graph before updating a node".into());
-            }
-            if !self.state.nodes.contains_key(node) {
-                return Err("Select a node".into());
-            }
-        } else {
-            self.validate_invalidation(node, false)?;
-        }
+        let standalone = self.validate_node_turn(node, false)?;
         let anchor = self
             .state
             .executions
@@ -469,7 +352,7 @@ impl Runtime {
         // Batch selection decides whether this edit needs private E/L evidence.
         // Source execution must not load a dormant private environment just to
         // branch a conversation; private admission validates it at dispatch.
-        let historical_environment = if source_direct || self.batch_workspaces() {
+        let historical_environment = if standalone || self.batch_workspaces() {
             None
         } else {
             self.environments()?
@@ -727,7 +610,7 @@ impl Runtime {
             old_instruction: old_text.into(),
             first_turn,
             selected_version,
-            source_direct,
+            source_direct: standalone,
         }) {
             return Err(match branch {
                 Some(branch) => match branch.rollback() {
@@ -771,6 +654,7 @@ impl Runtime {
         messages: &[PendingNodeMessage],
         recover: bool,
     ) -> (bool, bool) {
+        let repairing = !self.state.nodes[node].feedback_inputs.is_empty();
         let Some(directive) = self
             .state
             .events
@@ -781,8 +665,10 @@ impl Runtime {
                     target,
                     instruction,
                     images,
+                    human,
                     ..
-                } => target == node && has_message_content(instruction, images.as_deref()),
+                } => target == node && (!repairing || !human)
+                    && has_message_content(instruction, images.as_deref()),
                 EventKind::ConversationEdited { target, .. } => target == node,
                 EventKind::FeedbackContinuationQueued { node: target, .. } => target == node,
                 _ => false,
@@ -802,47 +688,35 @@ impl Runtime {
         (!queued && (!dispatched || recover), literal)
     }
 
-    /// Post-publication conversations with a completed node edit the user's source
-    /// directory directly instead of rebuilding a Graph worktree.
-    fn source_direct_context(&self, node: &str) -> bool {
-        if self.state.nodes.get(node).is_some_and(|state| {
-            state
-                .pending_messages
-                .first()
-                .is_some_and(|message| message.source_direct)
-                || ((state.continuation || state.edit_execution_id.is_some())
-                    && state.source_direct_recovery)
-        }) {
+    /// Only the selected conversation runs after completion. DAG placement
+    /// still decides whether its files are edited in source or in a private slot.
+    fn standalone_context(&self, node: &str) -> bool {
+        let Some(turn) = self.state.nodes.get(node) else {
+            return false;
+        };
+        if turn.standalone_followup() {
             return true;
         }
-        self.batch_workspaces()
-            && match self.state.phase.as_str() {
-                "completed" => self
-                    .state
-                    .nodes
-                    .get(node)
-                    .is_some_and(|state| state.status == "completed"),
-                // A running node in `followup` is already executing a
-                // source-direct turn; editing it must stay source-direct so it
-                // preserves the completed publication and avoids rewinding to a
-                // reclaimed private snapshot.
-                "followup" => self
-                    .state
-                    .nodes
-                    .get(node)
-                    .is_some_and(|state| matches!(state.status.as_str(), "completed" | "running")),
-                _ => false,
-            }
+        if !self.batch_workspaces() {
+            return false;
+        }
+        match turn.status.as_str() {
+            "completed" => self.state.phase == "completed"
+                || (matches!(self.state.phase.as_str(), "followup" | "needs_attention")
+                    && self.state.only_standalone_work()),
+            "failed" | "running" => self.state.latest_attempt(node)
+                .is_some_and(|e| self.state.is_standalone(e)),
+            _ => false,
+        }
     }
 
-    /// Refuses an update while a downstream node is still running, because a
-    /// changed result would make that run stale. The result comparison itself
-    /// happens when the target finishes.
-    fn validate_invalidation(
+    /// All turns respect publication and writer ownership. Only an in-graph
+    /// turn can invalidate descendants or require the old source snapshot.
+    fn validate_node_turn(
         &self,
         node: &str,
         allow_disjoint_publication: bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         if self
             .state
             .result_execution
@@ -868,6 +742,9 @@ impl Runtime {
             return Err("Select a node".into());
         }
         self.require_current_file_contract()?;
+        if self.standalone_context(node) {
+            return Ok(true);
+        }
         let affected = downstream(&self.state.graph, node);
         if self.state.executions.iter().any(|execution| {
             execution.status == "running"
@@ -897,7 +774,7 @@ impl Runtime {
             // they only require the recorded source snapshot to still exist.
             workspace::check_shadow_base(&repository, self.latest_source_head())?;
         }
-        Ok(())
+        Ok(false)
     }
 
     pub fn resolved(&mut self, node: &str) -> Result<(), String> {
@@ -928,7 +805,7 @@ impl Runtime {
         // Even a recorded preparation head may still be an ancestor in a
         // reused slot. Check ownership before staging any manual edits.
         if self
-            .planner_workspace_owner(execution)
+            .state.workspace_owner(execution)
             .is_none_or(|owner| owner.id != execution.id)
         {
             return Err("Cannot resolve workspace: its private directory was reassigned".into());
@@ -979,7 +856,11 @@ impl Runtime {
         self.emit(EventKind::WorkspaceResolved {
             execution_id: execution.id.clone(),
             head,
-            nodes: downstream(&self.state.graph, node).into_iter().collect(),
+            nodes: if self.state.is_standalone(execution) {
+                vec![node.to_owned()]
+            } else {
+                downstream(&self.state.graph, node).into_iter().collect()
+            },
         })
     }
 }

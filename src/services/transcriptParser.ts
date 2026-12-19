@@ -14,7 +14,7 @@ import {
 } from "./transcriptNotices";
 import { recordedNestedTools } from "./codeModeGroups";
 import { codeModeOwners, isActiveCodeModeScript } from "./codeModeOwners";
-import { toolOutputPreview, toolReadImage, toolResultStatus, toolResultTruncated, truncateToolArgs } from "./toolOutput";
+import { backgroundToolFields, toolOutputPreview, toolReadImage, toolResultStatus, toolResultTruncated, truncateToolArgs } from "./toolOutput";
 import { codeModeSummary, findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
 import { settleInterruptedItems } from "./transcriptSettle";
@@ -302,16 +302,17 @@ export function parseTranscriptChunkLines(
     const failed = Boolean(isError || result?.isError || (exitCode !== null && exitCode !== 0));
     const resolvedToolName = toolNameUpdate(matched.toolName, toolName);
     const status = toolResultStatus(resolvedToolName, result?.details, resultText, failed);
+    const background = backgroundToolFields(resolvedToolName, status, result?.details);
     // An earlier launch can meet a newer final result in the retained tail,
     // or already moved into this page by its start. Restore the job's
     // position without rewinding its status, summary or hydration range.
     if (status === "background" && matched.result !== undefined) {
-      const restored = resolvedToolName === "codemode" ? { ...matched, backgroundScript: true,
-        codeModeChildren: matched.codeModeChildren ?? resultMeta?.codeModeChildren } : matched;
+      const restored = { ...matched, ...background };
+      if (resultMeta?.codeModeChildren) restored.codeModeChildren ??= resultMeta.codeModeChildren;
       if (inTail && tailItems) {
         tailItems.splice(tailItems.indexOf(matched), 1);
         currentItems.push(restored);
-      } else if (resultMeta?.codeModeChildren) {
+      } else {
         currentItems[currentItems.indexOf(matched)] = restored;
       }
       return;
@@ -325,7 +326,7 @@ export function parseTranscriptChunkLines(
       ...matched,
       toolName: resolvedToolName,
       ...(resultMeta?.parentToolCallId ? { parentToolCallId: resultMeta.parentToolCallId } : {}),
-      ...(resolvedToolName === "codemode" && result?.details?.backgroundStatus ? { backgroundScript: true } : {}),
+      ...background,
       ...(codeModeCalls ? { codeModeCalls } : {}),
       ...(resultMeta?.codeModeChildren ? { codeModeChildren: resultMeta.codeModeChildren } : {}),
       result: resultText,

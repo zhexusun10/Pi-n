@@ -266,6 +266,7 @@ fn ambient_outbox_approval_is_not_a_turn_and_deleted_runs_never_replay() {
             .append(
                 &mut state,
                 created(vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "work".into(),
                 }]),

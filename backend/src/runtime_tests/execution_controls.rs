@@ -6,14 +6,17 @@ fn interrupted_nodes_and_blocked_descendants_resume_from_the_topology_control() 
         original_goal: "interrupted graph".into(),
         nodes: vec![
             Node {
+                isolated_workspace: None,
                 id: "first".into(),
                 task: "first".into(),
             },
             Node {
+                isolated_workspace: None,
                 id: "second".into(),
                 task: "second".into(),
             },
             Node {
+                isolated_workspace: None,
                 id: "after".into(),
                 task: "after".into(),
             },
@@ -100,6 +103,7 @@ fn starting_an_upstream_node_returns_its_blocked_descendants_to_waiting() {
         nodes: ["first", "after", "last", "second", "other"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -166,6 +170,7 @@ fn manual_node_pause_is_replayable_and_does_not_disguise_an_unrelated_failure() 
         nodes: ["left", "right"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })

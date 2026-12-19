@@ -1,10 +1,13 @@
 import { createContext } from "react";
-import type { GraphEvent, ReplyCheckpoint } from "../types";
+import type { GraphEvent, PlanMode, ReplyCheckpoint } from "../types";
+
+export type BranchRun = (runId: string, checkpoint?: ReplyCheckpoint, mode?: PlanMode) => void;
 
 // App provides this context before the lazy workbench loads. Keep it independent
 // of reply rendering so the landing page doesn't import the Markdown engine.
 export const ConversationBranches = createContext<{
   runId: string;
   inherited?: GraphEvent;
-  branch: (runId: string, checkpoint: ReplyCheckpoint) => void;
+  branch?: BranchRun;
+  allowCompile?: boolean;
 } | null>(null);

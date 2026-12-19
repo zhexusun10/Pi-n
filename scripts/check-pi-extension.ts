@@ -333,8 +333,11 @@ try {
   assert.doesNotMatch(readWire.description, /truncat|full snapshot|full output/i,
     "Overflow guidance belongs to truncated results, not the standing tool description");
   assert.doesNotMatch(bundledPrompt, /read_graph|in_source/, "Graph inspection belongs to the tool description, not the system prompt");
-  assert.match(bundledPrompt, /in an isolated workspace initialized from the source project's snapshot/);
-  assert.match(bundledPrompt, /results of all nodes marked completed have already been integrated and are available to you/);
+  assert.match(bundledPrompt, /Dependency edges pass file changes from completed upstream nodes/);
+  assert.match(bundledPrompt, /Prefer shared workspaces.*ongoing changes\. Use isolated workspaces.*independent execution is desirable\./);
+  assert.doesNotMatch(bundledPrompt, /isolatedWorkspace|forces shared|forces private/);
+  assert.match(editTool.parameters.properties.nodes.items.properties.isolatedWorkspace.description, /true for an isolated workspace, false to share the source workspace\./);
+  assert.match(bundledPrompt, /results of nodes marked completed are integrated into the source workspace/);
   assert.match(readWire.description, /waiting \(initial state/);
   assert.match(readWire.description, /awaiting_integration \(execution finished, results not yet integrated/);
   assert.match(readWire.description, /completed \(execution finished, results available in your source workspace\)/);
@@ -643,9 +646,13 @@ try {
     fs.writeFileSync = nativeWrite;
     syncBuiltinESMExports();
   }
-  const recoveredWrite = await atomicNode({ id: "atomic", task: "Recovered" });
+  const recoveredWrite = await atomicNode({ id: "atomic", task: "Recovered", isolatedWorkspace: true });
   assert.equal(graphResult(recoveredWrite).applied, true, JSON.stringify(recoveredWrite));
-  assert.deepEqual(await snapshot({ node_id: "atomic" }), { status: "waiting", task: "Recovered" });
+  assert.deepEqual(await snapshot({ node_id: "atomic" }), { status: "waiting", task: "Recovered", isolatedWorkspace: true });
+  assert.equal(graphResult(await atomicNode({ id: "atomic", task: "Changed" })).applied, true);
+  assert.deepEqual(await snapshot(), { nodes: [{ id: "atomic", status: "waiting", isolatedWorkspace: true }], edges: [] });
+  assert.equal(graphResult(await atomicNode({ id: "atomic", task: "Changed", isolatedWorkspace: false })).applied, true);
+  assert.deepEqual(await snapshot({ node_id: "atomic" }), { status: "waiting", task: "Changed", isolatedWorkspace: false });
   writeFileSync(process.env.PI_N_GRAPH_PATH!, emptyCandidate);
 
   // Output preparation is inside the mutation transaction, before publication.
@@ -802,13 +809,13 @@ try {
     const item = editTool.parameters.properties[key].items;
     const wireArray = editWire.parameters.properties[key].anyOf.find((variant: any) => variant.type === "array");
     assert.ok(editWire.parameters.properties[key].anyOf.some((variant: any) => variant.type === "null"));
-    const fields = key === "nodes" ? ["id", "task", "delete"] : ["from", "to", "feedback", "delete"];
+    const fields = key === "nodes" ? ["id", "task", "isolatedWorkspace", "delete"] : ["from", "to", "feedback", "delete"];
     assert.deepEqual(Object.keys(item.properties), fields);
     assert.deepEqual(item.required, key === "nodes" ? ["id"] : ["from", "to"]);
     assert.equal(item.additionalProperties, false);
     assert.deepEqual(wireArray.items.required, fields);
     assert.equal(wireArray.items.additionalProperties, false);
-    for (const field of key === "nodes" ? ["task", "delete"] : ["feedback", "delete"]) {
+    for (const field of key === "nodes" ? ["task", "isolatedWorkspace", "delete"] : ["feedback", "delete"]) {
       assert.ok(wireArray.items.properties[field].anyOf.some((variant: any) => variant.type === "null"));
     }
   }

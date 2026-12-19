@@ -6,10 +6,12 @@ fn composer_node_override_survives_replay_profile_saves_and_dispatch() {
         original_goal: "test".into(),
         nodes: vec![
             Node {
+                isolated_workspace: None,
                 id: "a".into(),
                 task: "a".into(),
             },
             Node {
+                isolated_workspace: None,
                 id: "b".into(),
                 task: "b".into(),
             },

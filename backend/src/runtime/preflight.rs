@@ -19,6 +19,9 @@ struct Request {
     worktrees: PathBuf,
     head: String,
     capture: bool,
+    // DAG dispatch seals each source epoch before starting any worker.
+    // Legacy private batches retain lazy materialization.
+    pin_exclusions: Option<Vec<String>>,
     inputs: disk::Inputs,
     automatic: bool,
     policy: Option<EnvironmentConfig>,
@@ -26,7 +29,7 @@ struct Request {
 }
 
 enum Prepared {
-    Ready(Vec<EventKind>, disk::Budget),
+    Ready(Vec<EventKind>, disk::Budget, Option<String>),
     Deferred(disk::Shortage),
 }
 
@@ -91,7 +94,20 @@ impl Request {
                 Err(shortage) => return Ok(Prepared::Deferred(shortage)),
             };
         }
-        Ok(Prepared::Ready(events, budget))
+        let pinned_source = if let Some(exclusions) = &self.pin_exclusions {
+            let mut paths = exclusions.clone();
+            if let Some(policy) = policy {
+                paths.extend(policy.exclusions());
+                paths.sort();
+                paths.dedup();
+            }
+            let lock = source_lock(&self.repository)?;
+            let _guard = lock.lock().map_err(|e| e.to_string())?;
+            Some(collect_source_snapshot(&self.repository, &paths, true)?)
+        } else {
+            None
+        };
+        Ok(Prepared::Ready(events, budget, pinned_source))
     }
 }
 
@@ -108,6 +124,7 @@ enum Stage {
 pub(crate) struct BatchPreflight {
     stage: Stage,
     pub(super) budget: Option<disk::Budget>,
+    pub(super) pinned_source: Option<String>,
     provisional: Option<ProvisionalVersion>,
 }
 
@@ -116,6 +133,7 @@ impl BatchPreflight {
         Self {
             stage: Stage::Inline,
             budget: None,
+            pinned_source: None,
             provisional: None,
         }
     }
@@ -130,6 +148,7 @@ impl BatchPreflight {
 
     fn discard_unclaimed(&mut self) {
         self.budget = None;
+        self.pinned_source = None;
         let Some(version) = self.provisional.take() else {
             return;
         };
@@ -178,8 +197,14 @@ impl Drop for BatchPreflight {
     }
 }
 
+pub(super) enum Availability {
+    Pending,
+    Ready(Vec<EventKind>),
+    SharedOnly,
+}
+
 impl Runtime {
-    /// None means yield before reserving *any* batch, slot or Started event.
+    /// Pending means yield before reserving any batch, slot or Started event.
     /// The next pass must reach the same policy decision on the live snapshot.
     pub(super) fn private_environment_events(
         &mut self,
@@ -188,10 +213,13 @@ impl Runtime {
         new_batch: bool,
         ready: &[Node],
         alternatives: &[Node],
+        planned_private: Option<&BTreeSet<String>>,
         slot: &mut BatchPreflight,
-    ) -> Result<Option<Vec<EventKind>>, String> {
+    ) -> Result<Availability, String> {
         let config = self.state.config.as_ref().ok_or("Missing config")?;
-        let automatic = config.environment.is_none() && self.state.environment_policy.is_some();
+        let automatic = config.environment.is_none()
+            && self.state.environment_policy.is_some()
+            && (planned_private.is_none() || new_batch);
         let has_baseline = self.state.environment_baseline.is_some();
         let head = if new_batch {
             ""
@@ -201,7 +229,7 @@ impl Runtime {
         // Immediate refills race the first worker's source capture. Wait for
         // the pinned tree rather than scanning the same project a second time.
         if !new_batch && head.is_empty() && !self.disk_permits.is_empty() {
-            return Ok(None);
+            return Ok(Availability::Pending);
         }
         let metadata = fs::metadata(repository).map_err(|e| e.to_string())?;
         let request = Request {
@@ -235,8 +263,13 @@ impl Runtime {
             new_batch,
             worktrees: self.run_workspace_root(),
             head: head.to_owned(),
-            capture: head.is_empty() && !self.active(),
-            inputs: disk::Inputs::for_batch(self, ready, alternatives),
+            capture: head.is_empty() && (!self.active() || planned_private.is_some()),
+            pin_exclusions: if new_batch && planned_private.is_some() {
+                Some(self.exclusions()?)
+            } else {
+                None
+            },
+            inputs: disk::Inputs::for_batch(self, ready, alternatives, planned_private),
             automatic,
             policy: config.environment.clone(),
             has_baseline,
@@ -246,21 +279,32 @@ impl Runtime {
             Stage::Prepared(previous, result) if request == *previous => result?,
             _ => {
                 slot.stage = Stage::Requested(Box::new(request));
-                return Ok(None);
+                return Ok(Availability::Pending);
             }
         };
         match result {
-            Prepared::Ready(events, budget) => {
+            Prepared::Ready(events, budget, pinned_source) => {
                 slot.budget = Some(budget);
-                Ok(Some(events))
+                slot.pinned_source = pinned_source;
+                Ok(Availability::Ready(events))
+            }
+            Prepared::Deferred(_)
+                if planned_private.is_some_and(|ids| {
+                    ready
+                        .iter()
+                        .chain(alternatives)
+                        .any(|node| !ids.contains(&node.id))
+                }) =>
+            {
+                Ok(Availability::SharedOnly)
             }
             Prepared::Deferred(shortage) => {
                 // Let active siblings drain and release their reservations.
-                // Never stop them, or admit a smaller group in source instead.
+                // Never switch a private node to source to fit the budget.
                 if !self.active() {
                     self.emit(shortage.event())?;
                 }
-                Ok(None)
+                Ok(Availability::Pending)
             }
         }
     }

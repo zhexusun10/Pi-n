@@ -87,6 +87,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
             nodes: ["root", "left", "right", "join"]
                 .into_iter()
                 .map(|name| Node {
+                    isolated_workspace: None,
                     id: name.into(),
                     task: name.into(),
                 })
@@ -454,6 +455,7 @@ fn node_completion_retains_borrowed_workspaces_until_batch_delivery() {
     // Settling Planner does not release unpublished batch inputs.
     let mut graph = runtime.state.graph.clone();
     graph.nodes.push(Node {
+        isolated_workspace: None,
         id: "later".into(),
         task: "later".into(),
     });
@@ -659,6 +661,7 @@ fn planner_captures_an_already_visited_superseded_workspace_without_reentering_i
             // physical owner of its workspace.
             let mut graph = runtime.state.graph.clone();
             graph.nodes.push(Node {
+                isolated_workspace: None,
                 id: "pre".into(),
                 task: "pre".into(),
             });
@@ -1428,6 +1431,7 @@ console.log(JSON.stringify({ type: 'message_end', message: {
             nodes: ["root", "join"]
                 .into_iter()
                 .map(|name| Node {
+                    isolated_workspace: None,
                     id: name.into(),
                     task: name.into(),
                 })

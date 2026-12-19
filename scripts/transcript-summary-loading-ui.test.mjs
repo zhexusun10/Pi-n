@@ -429,6 +429,82 @@ test("Code Mode groups nested calls inside a summary and loads only the opened r
   } finally { await context.close(); }
 });
 
+for (const source of ["live", "prefetched cards", "cached cards"]) {
+  test(`footer toggles preserve replies and Code Mode bars when the ${source} tail is shorter than the summary`, { timeout: 30_000 }, async () => {
+    const settled = source !== "live";
+    const cached = source === "cached cards";
+    const line = event => JSON.stringify(event) + "\n";
+    const reply = text => line({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } });
+    const script = { toolCallId: "first-script", toolName: "codemode" };
+    const prefix = reply("Checking the files.") + line({ type: "tool_execution_start", ...script, args: { code: "return 42" } })
+      + line({ type: "tool_execution_end", ...script });
+    // Compact output spans many more raw bytes than one detailed tail page.
+    // Keep the tail tall enough that viewport auto-fill won't mask lost history.
+    const tailStart = 3 * 1024 * 1024;
+    const tail = reply("Later output.\n\n".repeat(60));
+    const originalEnd = tailStart + tail.length;
+    const thought = { type: "message_end", message: { role: "assistant", content: [{ type: "thinking", thinking: "Checking the last result." }] } };
+    const range = [originalEnd, originalEnd + line(thought).length];
+    const compactBody = line({ type: "message_end", piNRawRange: range, message: { role: "assistant",
+      content: [{ type: "thinking", thinking: "", piNBodyOmitted: true }] } });
+    let suffix = "";
+    const context = await ui.browser.newContext({ locale: "en-US", reducedMotion: cached ? "reduce" : "no-preference" });
+    await context.addInitScript(() => localStorage.setItem("pi_n_collapse_cards_v1", "1"));
+    await context.route("**/api/*", route => {
+      if (!route.request().url().endsWith("/get_execution_output")) return route.fulfill({ json: { result: {} } });
+      const { runId, executionId, offset, projection, ranges } = route.request().postDataJSON();
+      const totalBytes = suffix ? range[1] + suffix.length : originalEnd;
+      const result = { runId, executionId, totalBytes, complete: true, status: settled ? "completed" : "running" };
+      if (ranges) {
+        assert.deepEqual(ranges, [range]);
+        return route.fulfill({ json: { result: { ...result, startOffset: range[0], nextOffset: range[1],
+          projection: "hydrated", content: line({ ...thought, piNRawRange: range }) } } });
+      }
+      const startOffset = offset || (projection === "summary" ? 0 : tailStart);
+      const content = (offset ? "" : startOffset === 0 ? prefix + tail : tail)
+        + (suffix && startOffset <= originalEnd ? (projection ? compactBody : line(thought)) + suffix : "");
+      return route.fulfill({ json: { result: { ...result, projection, startOffset, content, nextOffset: totalBytes } } });
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto(`${ui.origin}/__changes?mode=serial&settled=${Number(settled)}&bytes=${originalEnd}`);
+      const toggle = page.getByTestId("collapse-cards-trigger");
+      const summary = page.getByTestId("activity-summary-trigger");
+      const firstReply = page.getByText("Checking the files.");
+      await expect(firstReply).toBeVisible();
+      await expect(summary).toContainText("Code Mode");
+      if (cached) {
+        await page.evaluate(async ({ tail, tailStart, originalEnd }) => {
+          const { executionTranscriptCache } = await import("/src/services/transcriptCache.ts");
+          executionTranscriptCache.set("changes-run:execution:cards", { text: tail, projection: "cards",
+            startOffset: tailStart, offset: originalEnd, totalBytes: originalEnd, complete: false, status: "completed" });
+        }, { tail, tailStart, originalEnd });
+      }
+      const detail = page.waitForResponse(response => response.url().endsWith("/get_execution_output")
+        && !response.request().postDataJSON().summaryOnly, { timeout: 5_000 });
+      await toggle.click();
+      await (await detail).finished();
+      await expect(summary).toHaveCount(0);
+      await expect(firstReply).toBeVisible();
+      await expect(page.locator(".codemode > .tool-call-header")).toHaveCount(1);
+      if (!settled) {
+        // Continue from the retained raw cursor, including an auto-open card
+        // whose body must now be loaded from its individual range.
+        suffix = reply("All done.");
+        await page.evaluate(async totalBytes => {
+          const { dispatchOutputAvailableForTest } = await import("/src/services/runtimeEvents.ts");
+          dispatchOutputAvailableForTest({ runId: "changes-run", executionId: "execution", totalBytes, settled: false });
+        }, range[1] + suffix.length);
+        await expect(page.getByText("All done.")).toBeVisible();
+        await expect(page.locator(".thinking-markdown")).toContainText("Checking the last result.");
+      }
+      await toggle.click();
+      await expect(summary.first()).toContainText("Code Mode");
+      await expect(firstReply).toBeVisible();
+    } finally { await context.close(); }
+  });
+}
+
 test("expanded settled history uses CardShell projection and hydrates large cards on click", { timeout: 30_000 }, async () => {
   const requests = [];
   const cardsShellLog = [

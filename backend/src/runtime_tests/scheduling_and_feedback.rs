@@ -16,6 +16,7 @@ fn node_workers_respect_per_run_limit_and_keep_scheduling_as_slots_open() {
         original_goal: "parallel".into(),
         nodes: (0..45)
             .map(|i| Node {
+                isolated_workspace: None,
                 id: format!("worker{i}"),
                 task: "work".into(),
             })
@@ -62,6 +63,7 @@ fn feedback_scope_does_not_block_a_shared_ancestors_other_branch() {
         nodes: ["root", "owner", "review", "related", "fast", "after_fast"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -131,6 +133,7 @@ fn pending_feedback_blocks_review_consumers_but_not_independent_work() {
         ]
         .into_iter()
         .map(|name| Node {
+            isolated_workspace: None,
             id: name.into(),
             task: name.into(),
         })
@@ -210,6 +213,7 @@ fn resolved_feedback_allows_ready_descendants_while_sibling_runs() {
         nodes: ["04", "06", "08", "09", "10", "13", "11", "14", "15", "16"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -318,6 +322,7 @@ fn queued_feedback_keeps_scope_blocked_until_related_workers_drain() {
             ]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -430,6 +435,7 @@ fn resolved_feedback_barrier_reactivates_when_review_is_rerun() {
         nodes: ["owner", "review", "related", "after_related"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -498,7 +504,7 @@ fn feedback_budgets_isolate_literal_arrow_node_ids() {
         original_goal: "arrow".into(),
         nodes: ["a", "b->c", "a->b", "c"]
             .into_iter()
-            .map(|id| Node { id: id.into(), task: id.into() })
+            .map(|id| Node { isolated_workspace: None, id: id.into(), task: id.into() })
             .collect(),
         edges: Vec::new(),
     };
@@ -521,6 +527,7 @@ fn accepted_verdict_resolves_and_dispatches_descendants_while_unrelated_sibling_
         nodes: ["owner", "review", "sibling", "after_review"]
             .into_iter()
             .map(|id| Node {
+                isolated_workspace: None,
                 id: id.into(),
                 task: id.into(),
             })

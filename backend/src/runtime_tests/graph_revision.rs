@@ -8,6 +8,7 @@ fn planner_revision_keeps_held_inputs_and_running_workspaces_stable() {
             nodes: ["parent", "running", "child"]
                 .into_iter()
                 .map(|name| Node {
+                    isolated_workspace: None,
                     id: name.into(),
                     task: name.into(),
                 })
@@ -59,6 +60,7 @@ fn planner_revision_keeps_held_inputs_and_running_workspaces_stable() {
         fs::remove_file(source.join("deleted.txt")).unwrap();
         let mut revised = graph;
         revised.nodes.push(Node {
+            isolated_workspace: None,
             id: "added".into(),
             task: "new task".into(),
         });
@@ -185,6 +187,7 @@ fn planner_revision_keeps_approval_and_unaffected_node_results() {
         nodes: ["keep", "change", "child"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -224,6 +227,7 @@ fn planner_revision_keeps_approval_and_unaffected_node_results() {
         .unwrap()
         .task = "new task".into();
     revised.nodes.push(Node {
+        isolated_workspace: None,
         id: "added".into(),
         task: "new node".into(),
     });
@@ -257,6 +261,7 @@ fn reworked_node_discards_its_previous_session_while_unaffected_nodes_keep_their
         nodes: ["keep", "change", "child"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -345,6 +350,7 @@ fn planning_revision_defers_publication_but_not_ready_jobs() {
     let graph = Graph {
         original_goal: "test".into(),
         nodes: vec![Node {
+            isolated_workspace: None,
             id: "first".into(),
             task: "first".into(),
         }],
@@ -374,6 +380,7 @@ fn live_revision_keeps_unaffected_running_and_resets_only_changed_failed_or_wait
         nodes: ["running", "failed", "waiting"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -462,6 +469,7 @@ fn planner_revision_warning_matches_runtime_invalidation() {
         nodes: ["build", "review", "consumer", "unrelated"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -596,8 +604,8 @@ fn removed_node_executions_stay_superseded_and_published_nodes_stay_unremovable_
     let graph = Graph {
         original_goal: "lifecycle".into(),
         nodes: vec![
-            Node { id: "alpha".into(), task: "initial".into() },
-            Node { id: "beta".into(), task: "keep".into() },
+            Node { isolated_workspace: None, id: "alpha".into(), task: "initial".into() },
+            Node { isolated_workspace: None, id: "beta".into(), task: "keep".into() },
         ],
         edges: vec![],
     };
@@ -622,7 +630,7 @@ fn removed_node_executions_stay_superseded_and_published_nodes_stay_unremovable_
     // never inherits the deleted node's conversation.
     let without_alpha = Graph {
         original_goal: "lifecycle".into(),
-        nodes: vec![Node { id: "beta".into(), task: "keep".into() }],
+        nodes: vec![Node { isolated_workspace: None, id: "beta".into(), task: "keep".into() }],
         edges: vec![],
     };
     runtime.revise_graph(without_alpha, PlanningSummary::default()).unwrap();
@@ -630,8 +638,8 @@ fn removed_node_executions_stay_superseded_and_published_nodes_stay_unremovable_
     let readded = Graph {
         original_goal: "lifecycle".into(),
         nodes: vec![
-            Node { id: "alpha".into(), task: "brand new".into() },
-            Node { id: "beta".into(), task: "keep".into() },
+            Node { isolated_workspace: None, id: "alpha".into(), task: "brand new".into() },
+            Node { isolated_workspace: None, id: "beta".into(), task: "keep".into() },
         ],
         edges: vec![],
     };
@@ -652,7 +660,7 @@ fn removed_node_executions_stay_superseded_and_published_nodes_stay_unremovable_
     assert!(runtime.published_node_ids().contains(&"beta".to_string()));
     let drop_beta = Graph {
         original_goal: "lifecycle".into(),
-        nodes: vec![Node { id: "alpha".into(), task: "brand new".into() }],
+        nodes: vec![Node { isolated_workspace: None, id: "alpha".into(), task: "brand new".into() }],
         edges: vec![],
     };
     assert!(runtime.revise_graph(drop_beta, PlanningSummary::default()).unwrap_err().contains("published"));
@@ -665,6 +673,7 @@ fn graph_revision_invalidates_only_nodes_with_new_inputs() {
         nodes: ["source", "other", "consumer"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -795,14 +804,17 @@ fn revise_graph_blocks_active_node_merger_and_advances_blocked_revision() {
         original_goal: "merger revision guard".into(),
         nodes: vec![
             Node {
+                isolated_workspace: None,
                 id: "left".into(),
                 task: "left".into(),
             },
             Node {
+                isolated_workspace: None,
                 id: "right".into(),
                 task: "right".into(),
             },
             Node {
+                isolated_workspace: None,
                 id: "join".into(),
                 task: "join".into(),
             },

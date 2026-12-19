@@ -23,6 +23,7 @@ fn planner_tool_snapshots_use_current_run_state_at_each_tool_start() {
         runtime.state.graph.nodes = ["completed", "running", "rerun", "blocked"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -102,6 +103,7 @@ fn startup_cleanup_recovers_unqueued_completed_workspaces_and_provisional_attemp
                 Graph {
                     original_goal: "test".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "task".into(),
                         task: "test".into(),
                     }],
@@ -183,6 +185,7 @@ mod turn_lifecycle {
             let graph = Graph {
                 original_goal: "test".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "work".into(),
                 }],
@@ -572,6 +575,7 @@ fn restart_discards_a_foreground_planner_preview_before_serving_the_committed_gr
                 graph: Graph {
                     original_goal: "Original goal".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "draft".into(),
                         task: "draft".into(),
                     }],
@@ -627,6 +631,7 @@ fn failed_planning_survives_cache_eviction_and_keeps_a_stable_id_on_commit() {
                 Graph {
                     original_goal: "Goal".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "work".into(),
                         task: "Do work".into(),
                     }],
@@ -734,6 +739,7 @@ fn committed_graph_wins_over_an_interrupted_summary_write() {
             Graph {
                 original_goal: "Goal".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "work".into(),
                     task: "Do work".into(),
                 }],
@@ -813,6 +819,7 @@ fn interrupted_revision_does_not_replace_a_compiled_graph() {
             Graph {
                 original_goal: "Existing graph".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "work".into(),
                     task: "Do work".into(),
                 }],

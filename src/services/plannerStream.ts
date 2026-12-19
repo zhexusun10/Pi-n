@@ -14,7 +14,7 @@ import {
 import { settleInterruptedItems } from "./transcriptSettle";
 import { codeModeSummary, upsertToolCall, toolNameUpdate } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
-import { toolReadImage, toolResultStatus } from "./toolOutput";
+import { backgroundToolFields, toolReadImage, toolResultStatus } from "./toolOutput";
 import { appendItemDelta, backfillAssistantText, markAssistantReply, markFirstText } from "./transcriptUpdates";
 import { extensionErrorText } from "./extensionErrors";
 
@@ -329,13 +329,14 @@ export function applyPlannerToolExecutionEnd(
   const updateTool = (t: TranscriptItem): TranscriptItem => {
     const toolName = toolNameUpdate(t.toolName, pEvent.toolName);
     const status = toolResultStatus(toolName, pEvent.result?.details, resText, isErr);
-    if (status === "background" && t.result !== undefined) return t;
+    const background = backgroundToolFields(toolName, status, pEvent.result?.details);
+    if (status === "background" && t.result !== undefined) return { ...t, ...background };
     const codeModeCalls = codeModeSummary(toolName, pEvent.result?.details);
     return {
       ...t,
       toolName,
       ...(pEvent.parentToolCallId ? { parentToolCallId: pEvent.parentToolCallId } : {}),
-      ...(toolName === "codemode" && pEvent.result?.details?.backgroundStatus ? { backgroundScript: true } : {}),
+      ...background,
       ...(codeModeCalls ? { codeModeCalls } : {}),
       ...settledFileActivity(t, toolName, pEvent, pEvent.result?.details?.piNCreatedFile, isErr),
       result: resText,
@@ -473,7 +474,10 @@ export function applyPlannerGraphEditsToState(
       nextEdges = nextEdges.filter(e => e.from !== edit.id && e.to !== edit.id);
     } else {
       const index = nextNodes.findIndex(item => item.id === edit.id);
-      nextNodes[index < 0 ? nextNodes.length : index] = { id: edit.id, task: edit.task };
+      const isolatedWorkspace = edit.isolatedWorkspace ?? nextNodes[index]?.isolatedWorkspace;
+      nextNodes[index < 0 ? nextNodes.length : index] = {
+        id: edit.id, task: edit.task, ...(isolatedWorkspace !== undefined && { isolatedWorkspace }),
+      };
     }
   }
   for (const edit of edgeEdits) {

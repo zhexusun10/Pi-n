@@ -469,7 +469,8 @@ impl<N: Serialize> Serialize for Checkpoint<'_, N> {
         use serde::ser::SerializeMap;
         let state = self.state;
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("formatVersion", &1)?;
+        let dag = state.planner_workspaces();
+        map.serialize_entry("formatVersion", &if dag { 2 } else { 1 })?;
         map.serialize_entry("privateBatch", &state.private_batch)?;
         map.serialize_entry("privatePipeline", &state.private_pipeline)?;
         map.serialize_entry("isolatedWorkspaces", &state.isolated_workspaces)?;
@@ -487,6 +488,9 @@ impl<N: Serialize> Serialize for Checkpoint<'_, N> {
         map.serialize_entry("executions", &Attempts(&state.executions))?;
         map.serialize_entry("mergers", &Attempts(&state.mergers))?;
         map.serialize_entry("supersededExecutionIds", &state.superseded_execution_ids)?;
+        if !state.standalone_execution_ids.is_empty() {
+            map.serialize_entry("standaloneExecutionIds", &state.standalone_execution_ids)?;
+        }
         map.serialize_entry("publication", &state.publication)?;
         map.serialize_entry("events", &[] as &[Event])?;
         map.serialize_entry("approved", &state.approved)?;
@@ -499,6 +503,9 @@ impl<N: Serialize> Serialize for Checkpoint<'_, N> {
         map.serialize_entry("latestSourceBase", &state.latest_source_base)?;
         map.serialize_entry("publishedHead", &state.published_head)?;
         map.serialize_entry("publishedHeads", &state.published_heads)?;
+        if dag {
+            map.serialize_entry("feedbackDependencies", &state.feedback_dependencies)?;
+        }
         map.serialize_entry("feedbackCounts", &state.feedback_counts)?;
         map.serialize_entry("pendingFeedback", &state.pending_feedback)?;
         map.serialize_entry("reviewGraph", &state.review_graph)?;
@@ -799,6 +806,7 @@ mod tests {
                 _ => "completed",
             };
             state.graph.nodes.push(crate::model::Node {
+                isolated_workspace: None,
                 id: name.clone(),
                 task: name.clone(),
             });
@@ -902,6 +910,7 @@ mod tests {
             ..Default::default()
         };
         state.graph.nodes.push(crate::model::Node {
+            isolated_workspace: None,
             id: "task".into(),
             task: "test".into(),
         });
@@ -988,6 +997,7 @@ mod tests {
         for index in 0..count {
             let name = format!("task-{index}");
             state.graph.nodes.push(crate::model::Node {
+                isolated_workspace: None,
                 id: name.clone(),
                 task: name.clone(),
             });
@@ -1317,6 +1327,7 @@ mod tests {
         let draft = Graph {
             original_goal: "Draft a topology".into(),
             nodes: vec![crate::model::Node {
+                isolated_workspace: None,
                 id: "one".into(),
                 task: "Do one".into(),
             }],

@@ -38,6 +38,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
             Graph {
                 original_goal: "test".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "keep".into(),
                     task: "keep".into(),
                 }],
@@ -390,6 +391,7 @@ fn manually_created_graph_uses_one_planner_session_even_before_first_revision_su
             Graph {
                 original_goal: "test".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "first".into(),
                     task: "first".into(),
                 }],
@@ -449,22 +451,27 @@ fn planner_node_status_distinguishes_user_paused_and_failed_nodes() {
             original_goal: "test goal".into(),
             nodes: vec![
                 Node {
+                    isolated_workspace: None,
                     id: "completed_task".into(),
                     task: "finished task".into(),
                 },
                 Node {
+                    isolated_workspace: None,
                     id: "paused_task".into(),
                     task: "manually stopped task".into(),
                 },
                 Node {
+                    isolated_workspace: None,
                     id: "app_interrupted_task".into(),
                     task: "interrupted task".into(),
                 },
                 Node {
+                    isolated_workspace: None,
                     id: "failed_task".into(),
                     task: "broken task".into(),
                 },
                 Node {
+                    isolated_workspace: None,
                     id: "waiting_task".into(),
                     task: "pending task".into(),
                 },
@@ -554,10 +561,12 @@ fn planner_followup_context_is_omitted_when_there_is_no_active_work() {
             original_goal: "test goal".into(),
             nodes: vec![
                 Node {
+                    isolated_workspace: None,
                     id: "first".into(),
                     task: "first".into(),
                 },
                 Node {
+                    isolated_workspace: None,
                     id: "second".into(),
                     task: "second".into(),
                 },
@@ -622,6 +631,7 @@ fn planner_source_availability_tracks_the_current_result_not_previous_publicatio
         &mut candidate,
         &crate::compiler::GraphPatch {
             nodes: vec![crate::compiler::NodeEdit {
+                isolated_workspace: None,
                 id: "source".into(),
                 task: Some("An ordinary node id".into()),
                 delete: false,
@@ -839,10 +849,12 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
             original_goal: "test".into(),
             nodes: vec![
                 Node {
+                    isolated_workspace: None,
                     id: "keep".into(),
                     task: "keep".into(),
                 },
                 Node {
+                    isolated_workspace: None,
                     id: "pending".into(),
                     task: "pending".into(),
                 },

@@ -805,6 +805,7 @@ pub(super) fn graph(names: &[&str], edges: &[(&str, &str, bool)]) -> Graph {
         nodes: names
             .iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: (*name).into(),
                 task: (*name).into(),
             })
@@ -2008,6 +2009,79 @@ fs.writeFileSync(process.env.GTEST_STATE+'/.cache/runtime','cache should not for
     assert_eq!(
         fs::read_to_string(rebuilt_state.join(".env/version")).unwrap(),
         "4"
+    );
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn dag_turn_private_node_with_only_shared_parents_uses_the_frozen_baseline() {
+    for authority in [false, true] {
+        let mut plan = graph(&["shared", "private"], &[("shared", "private", false)]);
+        for node in &mut plan.nodes {
+            node.isolated_workspace = Some(node.id == "private");
+        }
+        let mut policy = state_policy();
+        if authority {
+            policy.authority.insert("private".into(), "shared".into());
+        }
+        let (_temp, source, mut rt) = setup(
+            plan.clone(),
+            policy,
+            "if(!fs.existsSync('input.txt')) throw Error('missing shared files');",
+        );
+        let config = rt.state.config.clone().unwrap();
+        rt.create(plan, config).unwrap();
+        rt.set_route("graph").unwrap();
+        rt.approve().unwrap();
+        let shared = rt.jobs().unwrap().remove(0);
+        assert!(shared.source_direct);
+        fs::write(source.join("input.txt"), "shared").unwrap();
+        rt.finish(&shared.execution, Ok((String::new(), "done".into())))
+            .unwrap();
+        let mut jobs = rt.jobs().unwrap();
+        if authority {
+            assert!(jobs.is_empty());
+            assert_eq!(rt.state.nodes["private"].status, "blocked");
+        } else {
+            let private = jobs.remove(0);
+            assert!(!private.source_direct);
+            assert_eq!(private.environment_input, rt.state.environment_baseline);
+            run(&mut rt, &private);
+        }
+    }
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn dag_blocked_private_admission_releases_the_slot_for_a_shared_consumer() {
+    let mut plan = graph(
+        &["A", "fixed", "reader", "after"],
+        &[
+            ("A", "fixed", false),
+            ("A", "reader", false),
+            ("fixed", "after", false),
+        ],
+    );
+    for node in &mut plan.nodes {
+        node.isolated_workspace = Some(node.id != "reader");
+    }
+    let (_temp, _source, mut rt) = setup(
+        plan,
+        policy(),
+        "fs.writeFileSync('.env/version','1');",
+    );
+    rt.state.config.as_mut().unwrap().max_parallel = 1;
+    let root = rt.jobs().unwrap().remove(0);
+    run(&mut rt, &root);
+    // The critical path cannot relocate A's fixed environment. The reader
+    // only needs A's files, but was outside the initial one-slot window.
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.nodes["fixed"].status, "blocked");
+    assert_eq!(rt.state.nodes["after"].status, "blocked");
+    assert_eq!(rt.state.phase, "publishing");
+    assert_eq!(
+        rt.state.publication.as_ref().unwrap().heads,
+        [rt.state.nodes["A"].head.clone().unwrap()]
     );
 }
 

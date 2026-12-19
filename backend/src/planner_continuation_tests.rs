@@ -44,6 +44,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
                     nodes: ["a", "b", "c", "d", "join"]
                         .into_iter()
                         .map(|name| Node {
+                            isolated_workspace: None,
                             id: name.into(),
                             task: name.into(),
                         })
@@ -245,6 +246,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
                 original_goal: "shared Planner continuation".into(),
                 nodes: (0..count)
                     .map(|index| Node {
+                        isolated_workspace: None,
                         id: format!("worker{index}"),
                         task: format!("work {index}"),
                     })
@@ -446,6 +448,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
                 Graph {
                     original_goal: "goal".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "worker".into(),
                         task: "work".into(),
                     }],

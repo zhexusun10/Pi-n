@@ -36,6 +36,7 @@ fn new_graph_runs_require_composite_evidence_and_retain_managed_workspaces() {
     let mut graph = single();
     for name in ["parallel-a", "parallel-b"] {
         graph.nodes.push(Node {
+            isolated_workspace: None,
             id: name.into(),
             task: name.into(),
         });

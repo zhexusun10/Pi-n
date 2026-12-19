@@ -33,11 +33,14 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = React.memo(({
   const run = state.config ?? config;
   const maxParallel = normalizeMaxParallel(run.maxParallel);
   const count = state.graph.nodes.length;
-  // Match workspace_policy.rs: the scheduler chooses per ready group, not per
-  // topology layer. A low worker cap can rule out a private batch altogether.
-  const isolate = run.isolateParallelNodes !== false;
-  const strict = isolate && run.strictWorkspaceIsolation === true;
-  const adaptive = isolate && !strict && Math.min(count, maxParallel) >= 4;
+  const planned = state.graph.nodes.some(node => node.isolatedWorkspace !== undefined);
+  const privateNodes = planned ? state.graph.nodes.filter(node => node.isolatedWorkspace) : [];
+  const sharedNodes = planned ? state.graph.nodes.filter(node => !node.isolatedWorkspace) : [];
+  // Only unannotated historical runs can still have a frozen batch policy.
+  const legacyRun = !planned ? state.config : null;
+  const sharedOnly = legacyRun && "isolateParallelNodes" in legacyRun && legacyRun.isolateParallelNodes === false;
+  const privateOnly = legacyRun && !sharedOnly && "strictWorkspaceIsolation" in legacyRun && legacyRun.strictWorkspaceIsolation === true;
+  const legacy = !planned && !sharedOnly && !privateOnly && Math.min(count, maxParallel) >= 4;
   const feedbackActive = state.graph.edges.some(edge => edge.feedback);
 
   const content = (
@@ -79,17 +82,21 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = React.memo(({
             <span><Gauge size={14} aria-hidden="true" />{t("并发上限")} <strong>{maxParallel}</strong></span>
           </div>
           <div className="approval-policy">
-            {!strict && <div>
+            {!privateOnly && (!planned || sharedNodes.length > 0) && <div>
               <h3><FolderPen size={16} aria-hidden="true" />{t("共享源项目")}
-                {adaptive && <small>{t("同批可启动 1–3 个节点")}</small>}
+                {planned && <small title={sharedNodes.map(node => node.id).join(", ")}>{t("节点数：{0}", sharedNodes.length)}</small>}
+                {legacy && <small>{t("同批可启动 1–3 个节点")}</small>}
               </h3>
               <p>{t("节点直接修改项目文件，执行失败时不会自动回滚。")}</p>
             </div>}
-            {(strict || adaptive) && <div>
+            {(privateOnly || privateNodes.length > 0 || legacy) && <div>
               <h3><Layers size={16} aria-hidden="true" />{t("独立工作区")}
-                {adaptive && <small>{t("同批可启动 4 个及以上节点")}</small>}
+                {planned && <small title={privateNodes.map(node => node.id).join(", ")}>{t("节点数：{0}", privateNodes.length)}</small>}
+                {legacy && <small>{t("同批可启动 4 个及以上节点")}</small>}
               </h3>
-              <p>{t("节点基于私有源快照工作，整批成功后统一写回项目文件。")}</p>
+              <p>{planned
+                ? t("节点基于私有源快照工作。共享节点需要上游成果时按需写回，其余成果在分支完成后写回。")
+                : t("节点基于私有源快照工作，整批成功后统一写回项目文件。")}</p>
               <p>{t("写回跳过 Git 和 Pi^n 内部文件，不创建提交，不改变分支或暂存区。")}</p>
             </div>}
           </div>

@@ -85,8 +85,23 @@ impl Runtime {
             })
             .collect::<Result<Vec<_>, _>>()?;
         if batch_workspaces {
+            // Feedback is a file input, not a forward edge or a transfer of
+            // the sender's writable directory. Shared inputs are in source.
+            for head in state.feedback_inputs.values() {
+                if !parent_heads.contains(head) {
+                    parent_heads.push(head.clone());
+                }
+            }
             parent_heads
                 .retain(|head| !head.is_empty() && !self.state.published_heads.contains(head));
+        }
+        if request.target == DispatchTarget::SharedSource
+            && !parent_heads.is_empty()
+            && self.state.planner_workspaces()
+        {
+            return Err(
+                "Cannot start a shared consumer before its private inputs are published".into(),
+            );
         }
         let recovery = self.select_recovery(&request)?;
         let Some((location, workspace)) = self.assign_workspace(&request, &recovery)? else {
@@ -136,7 +151,7 @@ impl Runtime {
             run_id: self.state.run_id.clone(),
             parent_heads,
             require_parent_heads: request.target == DispatchTarget::Private
-                && self.has_private_input(&request.parents),
+                && (!state.feedback_inputs.is_empty() || self.has_private_input(&request.parents)),
             config,
             task: input.task,
             literal_slash: input.literal_slash,
@@ -162,12 +177,13 @@ impl Runtime {
             },
             copy_from_workspace: workspace.copy_from,
             history_edit: state.edit_execution_id.is_some(),
-            feedback_source: self
-                .state
-                .graph
-                .edges
-                .iter()
-                .any(|edge| edge.feedback && edge.from == node.id),
+            feedback_source: !state.standalone_followup()
+                && self
+                    .state
+                    .graph
+                    .edges
+                    .iter()
+                    .any(|edge| edge.feedback && edge.from == node.id),
             feedback_delivery_id,
             materialize_source: workspace.materialize && !request.source_direct,
             source_direct: request.source_direct,

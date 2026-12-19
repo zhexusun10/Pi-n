@@ -263,7 +263,7 @@ test("Code Mode summarizes activity and keeps handled failures on the script car
   assert.ok(summary.text.includes(t("浏览 {0} 个文件", 10)));
   assert.equal(summary.icon, "codemode");
   assert.ok(!summary.text.includes(t("{0} 次失败或取消", 1)));
-  assert.ok(summary.text.includes(t("运行 1 条命令")));
+  assert.ok(summary.text.includes(t("1 条命令")));
   assert.ok(!summary.text.includes(t("调用 1 个工具")));
   const card = (expanded: boolean) => renderToStaticMarkup(createElement(ToolCallCard, { item: group[0], expanded }));
   const preview = card(false);
@@ -472,7 +472,7 @@ for (const tool of ["Bash", "Code Mode"]) test(`background ${tool} launch receip
       finalResponseSuppressed: false, seenFirstUser: false, pendingUserStart: false, assistantStartIndex: 0,
       userMessageStarts: new Set(), compacting: false,
     }, { showUserTurns: false, skipFirstUser: false }, tail).currentItems;
-  const card = (item: TranscriptItem) => renderToStaticMarkup(createElement(ToolCallCard, { item, defaultExpanded: true }));
+  const card = (item: TranscriptItem, defaultExpanded = true) => renderToStaticMarkup(createElement(ToolCallCard, { item, defaultExpanded }));
   const live = (events: PlannerAgentEvent[]) => {
     const consume = createPlannerTurn();
     return events.reduce((prev, event) => consume({ type: "planner", event }, false).stream!(prev), initialPlannerStream).items;
@@ -484,7 +484,7 @@ for (const tool of ["Bash", "Code Mode"]) test(`background ${tool} launch receip
     assert.equal(item.truncated, false);
     assert.equal(item.durationMs, undefined);
     const html = card(item);
-    assert.ok(html.includes(t("已转后台")));
+    assert.ok(html.includes(t("后台")));
     assert.ok(!html.includes(t("完成")));
     assert.ok(!html.includes(t("输出状态:")));
   }
@@ -500,7 +500,10 @@ for (const tool of ["Bash", "Code Mode"]) test(`background ${tool} launch receip
     const shell = parse([{ ...final, piNBodyOmitted: true, piNRawRange: [500, 900], result: { details: final.result.details } }]);
     const expanded = applyHydratedCardPatches(shell, extractHydratedCardPatches(line(final), shell));
     assert.equal(expanded[0].isError, status === "error");
-    assert.ok(card(expanded[0]).includes(label));
+    for (const html of [card(shell[0], false), card(expanded[0])]) {
+      assert.match(html, /tool-status background/);
+      assert.ok(html.includes(label));
+    }
     if (status === "interrupted") assert.doesNotMatch(card(expanded[0]), /tool-status error/);
     for (const items of [parse([...launched, final, receipt]), live([...launched, final, receipt])]) {
       assert.equal(items.length, 1);
@@ -509,11 +512,20 @@ for (const tool of ["Bash", "Code Mode"]) test(`background ${tool} launch receip
       assert.deepEqual(items[0].args, args);
       assert.equal(items[0].durationMs, 1200);
       assert.equal(items[0].truncated, exitCode === 0);
+      assert.match(card(items[0]), /tool-status background/);
       assert.ok(card(items[0]).includes(label));
       assert.ok(!card(items[0]).includes("Started background"));
     }
   }
   if (bash) {
+    const done = { ...receipt, result: { details: { bashStatus: "completed" as const, exitCode: 0 } } };
+    for (const events of [[receipt, done], [done, receipt], [done]]) {
+      for (const [item] of [parse(events), live(events)]) {
+        const html = card(item);
+        assert.equal(html.includes("tool-status background"), events.includes(receipt));
+        assert.ok(html.includes(t("完成")));
+      }
+    }
     const rpcReceipt = { ...receipt, result: { ...receipt.result, details: { bashStatus: "background", jobId: "abc" } } };
     assert.equal(parse([start, rpcReceipt])[0].status, "background");
     for (const details of [{ bashStatus: "completed" as const, exitCode: 0 }, { exitCode: 0 }, {}]) {
@@ -717,14 +729,15 @@ test("consecutive transcript errors render as a compact counted card with full e
 
 test("live activity summary bars show activity icons instead of a spinner", () => {
   const activities: Array<[TranscriptItem, string, string]> = [
-    [{ id: "thought", type: "thinking", role: "assistant", status: "running" }, "sparkles", "正在思考…"],
-    [{ id: "command", type: "tool_call", role: "assistant", toolName: "bash", status: "running" }, "square-terminal", "正在运行 1 条命令"],
+    [{ id: "thought", type: "thinking", role: "assistant", status: "running" }, "sparkles", "思考"],
+    [{ id: "command", type: "tool_call", role: "assistant", toolName: "bash", status: "running" }, "square-terminal", "1 条命令"],
   ];
   for (const [child, icon, label] of activities) {
     const html = renderToStaticMarkup(createElement(ActivitySummaryRow, {
       item: { id: "summary", type: "activity_summary", role: "assistant", status: "running", summaryItems: [child] },
     }));
-    assert.ok(html.includes(t(label)), "the bar still reports ongoing activity");
+    assert.ok(html.includes(t(label)));
+    assert.match(html, /aria-busy="true"/);
     assert.match(html, new RegExp(`lucide-${icon}\\b`));
     assert.doesNotMatch(html, /\bspin\b|lucide-loader/);
   }

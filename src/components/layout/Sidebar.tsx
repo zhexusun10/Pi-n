@@ -3,10 +3,10 @@ import { ambientHookSummary } from "../../services/ambientHookMessage";
 import { t } from "../../i18n";
 import React, { useState } from "react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
-import { Plus, Settings2, Moon, Sun, Trash2, Copy, Split, Loader2, createLucideIcon, RotateCcw, Search, Pin, PinOff, Check, ChevronDown } from "lucide-react";
+import { Plus, Settings2, Moon, Sun, Trash2, Copy, Hash, Split, Forward, Loader2, createLucideIcon, RotateCcw, Search, Pin, PinOff, Check, ChevronDown } from "lucide-react";
 import { DEFAULT_PIN_DOT_COLOR, PIN_DOT_COLORS, type PinDotColor, type PlanMode, type ProjectItem } from "../../types";
 import { readStorageString, STORAGE_KEYS, storedPinColor, writeStorageString } from "../../services/appStorage";
-import { toggleDarkMode, useDarkMode, useThemePreference } from "../../services/displayPreferences";
+import { toggleDarkMode, useCompileModeHidden, useDarkMode, useThemePreference } from "../../services/displayPreferences";
 import { SidebarFrame } from "./SidebarFrame";
 import type { RunIndicator } from "../../services/runIndicators";
 import { groupSidebarRuns } from "../../features/conversation/sidebarGroups";
@@ -25,6 +25,7 @@ import { PiBrandMark } from "../ui/PiBrandMark";
 import { sidebarScrollbarProps } from "../ui/edgeScrollbar";
 import { branchAheadBehind, useWorkspaceBranchStatus } from "../../hooks/useWorkspaceBranchStatus";
 import { WorkspaceBranchMenuSection } from "./WorkspaceBranchMenuSection";
+import type { BranchRun } from "../ConversationBranches";
 
 export { normalizeWorkspacePath } from "../../services/workspaceConversations";
 
@@ -299,9 +300,10 @@ function useTodayStart() {
   return today;
 }
 
-function pinColorLabel(color: PinDotColor): string {
+function PinColorLabel({ color }: { color: PinDotColor }) {
+  const dark = useDarkMode();
   switch (color) {
-    case "black": return t("黑色");
+    case "black": return dark ? t("浅灰色") : t("黑色");
     case "coral": return t("珊瑚红");
     case "blue": return t("蓝色");
     case "yellow": return t("黄色");
@@ -470,7 +472,7 @@ interface SidebarProps {
   runIndicators: Record<string, RunIndicator>;
   onLoadRun: (runId: string) => void;
   onCopyRunPrompt: (runId: string, provisionalPrompt?: string) => void;
-  onBranchRun?: (runId: string) => void;
+  onBranchRun?: BranchRun;
   onCancelPendingPromptCopy: () => void;
   onPinRun?: (runId: string, color: PinDotColor) => void;
   onUnpinRun?: (runId: string) => void;
@@ -1211,6 +1213,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   );
 
   const isMenuProjectArchived = Boolean(projectContextMenu?.project.archived);
+  const hideCompileMode = useCompileModeHidden();
   const isMenuRunArchived = Boolean(runContextMenu && archivedRunIds?.has(runContextMenu.runId));
   const isMenuRunPending = Boolean(runContextMenu?.runId.startsWith("pending-"));
   const menuRunPinColor = runContextMenu && !isMenuRunArchived ? pinnedRuns[runContextMenu.runId] : undefined;
@@ -1510,7 +1513,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               setRunContextMenu(null);
             }}
           >
-            <Copy size={14} />
+            <Hash size={14} />
             <span>{t("复制对话ID")}</span>
           </button>
           <button
@@ -1527,23 +1530,25 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             <Copy size={14} />
             <span>{t("复制提示词")}</span>
           </button>
-          {onBranchRun && runModes[runContextMenu.runId] === "serial" && (
-            <button
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              className="context-menu-item"
-              disabled={isMenuRunPending}
-              onClick={() => {
-                setRunContextMenu(null);
-                if (isMenuRunArchived) setArchivedRunsWorkspace(null);
-                onBranchRun(runContextMenu.runId);
-              }}
-            >
-              <Split size={14} className="conversation-branch-icon" />
-              <span>{t("创建分支")}</span>
-            </button>
-          )}
+          {onBranchRun && runModes[runContextMenu.runId] === "serial" &&
+            (["serial", "graph"] as const).map(mode => mode === "graph" && hideCompileMode ? null : (
+              <button
+                key={mode}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                className="context-menu-item"
+                disabled={isMenuRunPending}
+                onClick={() => {
+                  setRunContextMenu(null);
+                  if (isMenuRunArchived) setArchivedRunsWorkspace(null);
+                  onBranchRun(runContextMenu.runId, undefined, mode);
+                }}
+              >
+                {mode === "graph" ? <Forward size={14} /> : <Split size={14} className="conversation-branch-icon" />}
+                <span>{mode === "graph" ? t("转到 Compile") : t("创建分支")}</span>
+              </button>
+            ))}
           {!isMenuRunArchived && onPinRun && onUnpinRun && (
             menuRunPinColor ? (
               <>
@@ -1585,7 +1590,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       onClick={() => pinFromMenu(color)}
                     >
                       <span className={`context-menu-pin-swatch is-color-${color}`} aria-hidden="true" />
-                      <span>{pinColorLabel(color)}</span>
+                      <span><PinColorLabel color={color} /></span>
                       {menuRunPinColor === color && (
                         <Check size={13} className="context-menu-check" aria-hidden="true" />
                       )}
@@ -1616,7 +1621,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                     onClick={() => pinFromMenu(color)}
                   >
                     <span className={`context-menu-pin-swatch is-color-${color}`} aria-hidden="true" />
-                    <span>{pinColorLabel(color)}</span>
+                    <span><PinColorLabel color={color} /></span>
                   </button>
                 ))}
               </ContextMenuSubmenu>

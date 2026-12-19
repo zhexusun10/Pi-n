@@ -31,6 +31,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","content":[
                     Graph {
                         original_goal: name.into(),
                         nodes: vec![Node {
+                            isolated_workspace: None,
                             id: "task".into(),
                             task: "wait".into(),
                         }],
@@ -242,6 +243,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","content":[
             nodes: ["a_slow", "z_fast", "after_fast"]
                 .into_iter()
                 .map(|name| Node {
+                    isolated_workspace: None,
                     id: name.into(),
                     task: "Write your result".into(),
                 })
@@ -465,6 +467,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","content":[
             nodes: ["owner", "slow", "related", "review", "consumer"]
                 .into_iter()
                 .map(|name| Node {
+                    isolated_workspace: None,
                     id: name.into(),
                     task: name.into(),
                 })

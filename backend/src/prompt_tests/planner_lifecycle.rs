@@ -57,6 +57,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
     };
     let draft = plan(config.clone(), None);
     assert_eq!(draft.phase, "awaiting_approval");
+    assert_eq!(draft.graph.nodes[0].isolated_workspace, Some(false));
     assert!(!draft.approved);
     assert!(!service.driving.load(Ordering::SeqCst));
     let mut enabled = config;
@@ -123,6 +124,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
             Graph {
                 original_goal: "test".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "keep".into(),
                     task: "keep".into(),
                 }],
@@ -225,6 +227,7 @@ fn manual_graph_edits_after_reject_create_approvable_graph_drafts() {
     let graph = Graph {
         original_goal: "test".into(),
         nodes: vec![Node {
+            isolated_workspace: None,
             id: "task".into(),
             task: "original prompt".into(),
         }],
@@ -488,6 +491,7 @@ fn failed_planner_revision_keeps_graph_and_refreshes_source_for_later_nodes() {
         let graph = Graph {
             original_goal: "original graph".into(),
             nodes: vec![Node {
+                isolated_workspace: None,
                 id: "worker".into(),
                 task: "original task".into(),
             }],

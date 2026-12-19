@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fixtureSummaries, fixtureFileChanges } from "./fixtures/current-api.mjs";
+import { fixtureSummaries, fixtureFileChanges, fixtureExecutionPage } from "./fixtures/current-api.mjs";
 import { registerConversationHistory, line, assistant, startTool, endTool } from "./fixtures/conversation-history-ui.mjs";
 
 const { newPage, stream, ui } = registerConversationHistory(import.meta.url);
@@ -110,6 +110,70 @@ for (const [mode, turn] of [
       await working.waitFor({ state: "detached" });
       assert.deepEqual(errors, []);
     } finally { releaseOutput(); finalPage.resolve(); await context.close(); }
+  });
+}
+
+for (const mode of ["serial", "graph"]) {
+  test(`${mode}: editing a follow-up keeps Working in place until the replacement starts`, async () => {
+    const { context, page, errors } = await newPage(route => {
+      const body = route.request().postDataJSON();
+      const running = body.executionId === "replacement";
+      const result = fixtureExecutionPage(body, [{ runId: body.runId, executions: [
+        { id: body.executionId, status: running ? "running" : "completed", output: running ? "" : assistant("Earlier reply") },
+      ] }]);
+      return route.fulfill({ json: { result } });
+    });
+    try {
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await page.goto(`${ui.origin}/__workspace-footer?mode=${mode}&turn=follow-up`);
+      await page.getByText("Earlier reply", { exact: true }).waitFor();
+      const attempt = (id, n) => ({ id, node: "task", attempt: n, revision: n, sessionId: "session",
+        status: "completed", startedAt: n, completedAt: n + 1, worktree: "/mock", output: "" });
+      const executions = [attempt("previous", 1), attempt("original", 2)];
+      const events = [
+        { type: "started", sequence: 1, execution: executions[0] },
+        { type: "invalidated", sequence: 2, target: "task", instruction: "Original follow-up", human: true },
+        { type: "started", sequence: 3, execution: executions[1], message_sequences: [2] },
+      ];
+      const update = (snapshot, pending) => page.evaluate(({ snapshot, pending }) => {
+        window.audit.setBatchSnapshot(snapshot);
+        window.audit.setPending(pending);
+      }, { snapshot, pending });
+      const status = page.locator(".workspace-details > [role=status]");
+      // Cover both unknown usage and a session with an extra cache-warming row.
+      const runMetrics = mode === "serial" ? { sessionUsage: { session: {
+        input: 2000, output: 400, cacheRead: 1000, cacheWrite: 0,
+        warming: { requests: 1, inputTokens: 110, cacheRead: 100, consumedTokens: 11, totalTokens: 111, costUsd: 0.01 },
+      } } } : undefined;
+      await update({ executions, events, runMetrics }, true);
+      await page.getByText("Original follow-up", { exact: true }).waitFor();
+      assert.match(await status.getAttribute("aria-label"), /^Worked for/, "do not start Working under the old reply");
+      await page.locator(".workspace-details-trigger").first().click();
+      const detailsHeight = () => page.locator(".workspace-details-body").evaluate(el => el.offsetHeight);
+      const height = await detailsHeight();
+
+      // Edits have a dispatch anchor instead of a pendingMessages entry.
+      events.push({ type: "conversation_edited", sequence: 4, target: "task", nodes: ["task"],
+        instruction: "Edited follow-up", old_instruction: "Original follow-up", from_execution_id: "original", from_event_sequence: 2 });
+      const branch = { executions, events, runMetrics, supersededExecutionIds: ["original"] };
+      await update({ ...branch, nodes: { task: { status: "dirty", editExecutionId: "original", pendingMessages: [] } } }, false);
+      await page.getByText("Edited follow-up", { exact: true }).waitFor();
+      assert.equal(await status.getAttribute("aria-label"), "Working…", "do not flash the previous attempt's duration");
+      const top = () => status.locator(".working-indicator-inner").evaluate(el => el.getBoundingClientRect().top);
+      const pendingTop = await top();
+      assert.equal(await detailsHeight(), height, "the pending edit must not collapse the usage rows");
+
+      const replacement = { ...attempt("replacement", 3), status: "running", completedAt: null };
+      await update({ ...branch, nodes: { task: { status: "running" } },
+        executions: [...executions, replacement],
+        events: [...events, { type: "started", sequence: 5, execution: replacement, message_sequences: [] }],
+      }, false);
+      await page.locator('[data-execution-id="replacement"]').waitFor({ state: "attached" });
+      assert.equal(await status.getAttribute("aria-label"), "Working…");
+      assert.ok(Math.abs(await top() - pendingTop) < 1, "the replacement must occupy its placeholder's space");
+      assert.equal(await detailsHeight(), height, "starting the replacement must not resize session details");
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
   });
 }
 
@@ -827,6 +891,37 @@ test("switching conversations on a large viewport stays anchored to the newest r
   } finally { await context.close(); }
 });
 
+test("reopening a cached execution skips card entrances across catch-up pages but not live output", async () => {
+  const cached = assistant("Cached reply");
+  const first = cached + startTool("first", "echo first") + endTool("first", "first");
+  let data = first + startTool("second", "echo second");
+  const { context, page, errors } = await newPage(async route => {
+    if (!route.request().url().endsWith("/get_execution_output")) return route.fulfill({ json: { result: {} } });
+    const { runId, executionId, offset } = route.request().postDataJSON();
+    const end = offset < first.length ? first.length : data.length;
+    return route.fulfill({ json: { result: { runId, executionId, content: data.slice(offset, end),
+      startOffset: offset, nextOffset: end, totalBytes: data.length, complete: end === data.length, status: "running" } } });
+  });
+  try {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto(`${ui.origin}/__history?case=nodeEntry&mode=serial`, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => !!window.audit?.enterNode);
+    await page.evaluate(async ({ cached, bytes }) => {
+      const { executionTranscriptCache } = await import("/src/services/transcriptCache.ts");
+      executionTranscriptCache.set("node-entry:worker-exec", { text: cached, offset: cached.length, complete: false });
+      window.audit.setOutputBytes(bytes);
+      window.audit.enterNode();
+    }, { cached, bytes: data.length });
+    const cards = page.locator(".tool-call-card");
+    await cards.nth(1).waitFor({ state: "attached" });
+    assert.equal(await page.locator(".tool-call-card.appear-active, .card-reveal.entering").count(), 0);
+    data += startTool("live", "echo live");
+    await cards.nth(2).waitFor({ state: "attached" });
+    assert.equal(await cards.nth(2).evaluate(card => card.classList.contains("appear-active")), true);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("entering an ongoing execution skips card entrance on existing running cards while animating later live cards", { timeout: 30_000 }, async () => {
   const initial = line({ type: "message_start", message: { role: "assistant", content: [] } })
     + line({ type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } })
@@ -847,9 +942,9 @@ test("entering an ongoing execution skips card entrance on existing running card
     } catch {}
   });
   try {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.goto(`${ui.origin}/__history?case=nodeEntry&mode=serial`, { waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => !!window.audit?.enterNode);
-    await page.addStyleTag({ content: ".appear-active, .card-reveal.entering { animation-duration: 10s !important; }" });
     await page.evaluate(bytes => {
       window.audit.setOutputBytes(bytes);
       window.audit.enterNode();
@@ -865,7 +960,7 @@ test("entering an ongoing execution skips card entrance on existing running card
 
     data = initial + startTool("live-after-entry", "echo live");
     const toolCard = page.locator(".tool-call-card");
-    await toolCard.waitFor();
+    await toolCard.waitFor({ state: "attached" });
     const liveState = await toolCard.evaluate(card => ({
       appearActive: card.classList.contains("appear-active"),
       revealEntering: !!card.closest(".card-reveal")?.classList.contains("entering"),

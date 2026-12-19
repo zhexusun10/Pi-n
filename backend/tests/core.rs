@@ -14,6 +14,7 @@ fn graph() -> Graph {
         nodes: ["spec", "frontend", "backend", "review"]
             .iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: (*name).into(),
                 task: format!("Implement {name}"),
             })
@@ -181,6 +182,7 @@ fn arbitrary_node_ids_map_to_safe_path_components() {
     ] {
         let graph = Graph {
             nodes: vec![Node {
+                isolated_workspace: None,
                 id: name.clone(),
                 task: "task".into(),
             }],
@@ -203,6 +205,7 @@ fn arbitrary_node_ids_map_to_safe_path_components() {
     // Empty IDs are presence errors, not format errors.
     let graph = Graph {
         nodes: vec![Node {
+            isolated_workspace: None,
             id: String::new(),
             task: "task".into(),
         }],
@@ -217,6 +220,7 @@ fn arbitrary_node_ids_map_to_safe_path_components() {
         assert_eq!(node_id(&name), name);
         let graph = Graph {
             nodes: vec![Node {
+                isolated_workspace: None,
                 id: name,
                 task: "task".into(),
             }],
@@ -260,6 +264,7 @@ fn compiler_reports_each_transitive_dependency() {
         nodes: ["server", "server_tests", "web", "web_tests", "acceptance"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -357,6 +362,7 @@ fn compiler_warns_about_identical_tasks_without_rejecting_the_graph() {
         ]
         .into_iter()
         .map(|(name, task)| Node {
+            isolated_workspace: None,
             id: name.into(),
             task: task.into(),
         })
@@ -395,6 +401,7 @@ fn compiler_changed_advisories_compare_candidate_facts_without_history() {
         nodes: [("a", "Same"), ("b", "Same"), ("review", "Use <FEEDBACK>")]
             .into_iter()
             .map(|(name, task)| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: task.into(),
             })
@@ -419,6 +426,7 @@ fn compiler_changed_advisories_compare_candidate_facts_without_history() {
     let mut unrelated = before.clone();
     unrelated.nodes.reverse();
     unrelated.nodes.push(Node {
+        isolated_workspace: None,
         id: "docs".into(),
         task: "Documentation".into(),
     });
@@ -459,6 +467,7 @@ fn compiler_describes_feedback_invalidation_without_following_feedback_edges() {
     let mut candidate = graph();
     for name in ["inspect", "delivery"] {
         candidate.nodes.push(Node {
+            isolated_workspace: None,
             id: name.into(),
             task: format!("Implement {name}"),
         });
@@ -552,6 +561,7 @@ fn unremovable_published_nodes_report_a_removal_diagnostic_at_the_tool_boundary(
     assert!(removed[0].message.contains("review"));
     assert!(removed[0].message.contains("already published"));
     candidate.nodes.push(Node {
+        isolated_workspace: None,
         id: "review".into(),
         task: "Review again".into(),
     });
@@ -627,10 +637,12 @@ fn compiler_does_not_warn_about_valid_isolated_nodes() {
         original_goal: "Two independent outputs".into(),
         nodes: vec![
             Node {
+                isolated_workspace: None,
                 id: "first".into(),
                 task: "First output".into(),
             },
             Node {
+                isolated_workspace: None,
                 id: "second".into(),
                 task: "Second output".into(),
             },
@@ -671,6 +683,7 @@ fn compiler_rejects_meaningless_feedback() {
     let arbitrary = Graph {
         original_goal: "g".into(),
         nodes: vec![Node {
+            isolated_workspace: None,
             id: "../../escape".into(),
             task: "task".into(),
         }],
@@ -800,6 +813,7 @@ fn exhausted_feedback_continues_downstream_without_rework_or_text_injection() {
         let mut graph = graph();
         for name in ["delivery", "also_delivery"] {
             graph.nodes.push(Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: format!("Implement {name}"),
             });
@@ -939,6 +953,7 @@ fn exhausted_feedback_does_not_wait_for_running_siblings() {
         nodes: ["owner", "review", "related", "consumer"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -1000,6 +1015,7 @@ fn exhausted_budget_does_not_mask_execution_or_protocol_failures() {
         let mut runtime = Runtime::open(temp.path()).unwrap();
         let mut graph = graph();
         graph.nodes.push(Node {
+            isolated_workspace: None,
             id: "consumer".into(),
             task: "consume".into(),
         });
@@ -1537,6 +1553,7 @@ fn human_resolved_workspace_is_imported_before_fresh_execution() {
         Graph {
             original_goal: "Resolve a composed workspace".into(),
             nodes: vec![Node {
+                isolated_workspace: None,
                 id: "worker".into(),
                 task: "Complete the work".into(),
             }],

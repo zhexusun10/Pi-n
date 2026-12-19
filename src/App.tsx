@@ -10,7 +10,7 @@ import { runHasActiveExecutions } from "./lib/runPhase";
 import { runtimeService } from "./services/runtime";
 import { ComposerModels } from "./services/composerCommands";
 import { landingDraftKey } from "./services/landingDraft";
-import { applyAccentColor, useAccentColor, useCustomAccentHex, useCustomAccentSecondaryHex, useCustomLandingBackground, useLandingBackground } from "./services/displayPreferences";
+import { applyAccentColor, useAccentColor, useCompileModeHidden, useCustomAccentHex, useCustomAccentSecondaryHex, useCustomLandingBackground, useLandingBackground } from "./services/displayPreferences";
 import { DesktopTitlebar, useDesktopTitlebar } from "./components/layout/DesktopTitlebar";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ConversationBranches } from "./components/ConversationBranches";
@@ -110,9 +110,11 @@ export default function App() {
   const { Workbench, workbenchLoadFailed, waitingForConversation, showLandingView, showWorkbenchLoadStatus } = workbench;
   const conversation = useConversationActions({ state, operations, session, planner, settings, workspace, workbench });
   const inherited = useMemo(() => state.events.find(event => event.type === "conversation_branched"), [state.events]);
+  const hideCompileMode = useCompileModeHidden();
   const branches = useMemo(() => state.planType === "serial"
-    ? { runId: state.runId, inherited, branch: conversation.branchRun } : null,
-    [state.planType, state.runId, inherited, conversation.branchRun]);
+    ? { runId: state.runId, inherited, branch: conversation.branchRun, allowCompile: !hideCompileMode }
+    : inherited ? { runId: state.runId, inherited } : null,
+    [state.planType, state.runId, inherited, conversation.branchRun, hideCompileMode]);
   const graph = useGraphActions(state, planner, operations);
   const { startPlanGoal, handlePlanGoal, continuePlanner } = usePlannerLifecycle({
     state, operations, planner, session, isBootstrapReady, envOverrides,

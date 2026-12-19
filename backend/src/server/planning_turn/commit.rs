@@ -7,7 +7,18 @@ pub(super) fn commit(
     turn: &Turn,
     candidate: Candidate,
 ) -> ApiResult<Snapshot> {
-    let Candidate { graph, metrics } = candidate;
+    let Candidate { mut graph, metrics } = candidate;
+    // Only historical/imported graphs without any workspace choices use
+    // batch scheduling. An omitted field in a new plan means shared source,
+    // even if every node omitted it. Normalize before revision analysis.
+    if turn.input.request.mode == "graph" {
+        graph.normalize_workspaces(
+            turn.input.kind.initial()
+                || turn.input.original_graph.as_ref().is_some_and(|old| {
+                    old.nodes.is_empty() || old.planner_workspaces()
+                }),
+        );
+    }
     let mut summary = PlanningSummary {
         status: Some("success".into()),
         total_planning_duration: turn.input.started.elapsed().as_secs_f64(),

@@ -13,7 +13,7 @@ import { transcriptRetry } from "../services/transcriptRetry";
 import { liveOutputDelay, startVisibilityPolling } from "../services/visibilityPolling";
 import { isRuntimeEventsConnected, notifyExecutionSettled, RUNTIME_EVENTS_OUTPUT_WATCHDOG_MS, subscribeExecutionOutput, subscribeRuntimeEventsStatus } from "../services/runtimeEvents";
 import { cacheTranscriptWindow, executionTranscriptCache, executionTranscriptKey, transcriptFromCache } from "../services/transcriptCache";
-import { appendTranscriptPage, normalizeTranscriptProjection, prependTranscriptPage, renderTranscriptWindow, validateTranscriptPrepend, windowFromPage, type TranscriptProjectionMode, type TranscriptWindow } from "../services/transcriptWindow";
+import { appendTranscriptPage, coversTranscriptWindow, normalizeTranscriptProjection, prependTranscriptPage, renderTranscriptWindow, retainTranscriptCoverage, targetTranscriptProjection, validateTranscriptPrepend, windowFromPage, type TranscriptProjectionMode, type TranscriptWindow } from "../services/transcriptWindow";
 import { isTranscriptPinned, markTranscriptPrepend, markTranscriptPrependIfReading, olderPageFits, onTranscriptScroll, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, transcriptScrollParent } from "../services/transcriptScroll";
 import { INITIAL_TRANSCRIPT_BYTES, OLDER_TRANSCRIPT_BYTES, SUMMARY_INITIAL_TRANSCRIPT_BYTES, SUMMARY_OLDER_TRANSCRIPT_BYTES, transcriptAutoFillBudget, TRANSCRIPT_REVEAL_FALLBACK_MS } from "../services/transcriptPaging";
 import { observeElementResize } from "../services/sharedResizeObserver";
@@ -31,7 +31,7 @@ export { executionTranscriptCache } from "../services/transcriptCache";
 
 type Props = {
   runId: string;
-  execution: Execution;
+  execution: Pick<Execution, "id" | "node" | "status" | "completedAt" | "outputBytes">;
   endOffset?: number;
   /** A reply appended to a visible conversation can keep its empty slot while loading. */
   loadInPlace?: boolean;
@@ -108,9 +108,7 @@ function sameInlineAttachments(a?: readonly InlineSteerAttachment[], b?: readonl
 }
 
 export const ExecutionTranscript = memo(function ExecutionTranscript(props: Props) {
-  return <WorkspaceImageProvider runId={props.runId} executionId={props.execution.id}>
-    <ViewportExecutionHistory key={`${props.runId}:${props.execution.id}:${props.endOffset ?? "full"}`} {...props} />
-  </WorkspaceImageProvider>;
+  return <ViewportExecutionHistory key={`${props.runId}:${props.execution.id}:${props.endOffset ?? "full"}`} {...props} />;
 }, (prev, next) =>
   prev.runId === next.runId &&
   prev.execution.id === next.execution.id &&
@@ -210,7 +208,10 @@ function ExecutionHistory({
   onInlineUserTurnsChange, onEditUser, liveSteers, inlineSteerAttachments, cardsCollapsed = false, cardsTransition = "idle",
 }: Props & { onDeferredReveal?: () => void }) {
   const deferredReveal = Boolean(onDeferredReveal);
-  const inherited = useContext(ConversationBranches)?.inherited?.execution_id === execution.id;
+  const branch = useContext(ConversationBranches)?.inherited;
+  const inherited = branch?.execution_id === execution.id;
+  // A transfer has a log ID for paging, but no workspace of its own.
+  const transfer = inherited && branch.planner_history_bytes !== undefined;
   const fullCacheKey = `${runId}:${execution.id}${endOffset !== undefined ? `:${endOffset}` : ""}`;
   const cardsCacheKey = executionTranscriptKey(fullCacheKey, "cards");
   const summaryCacheKey = executionTranscriptKey(fullCacheKey, "summary");
@@ -241,13 +242,9 @@ function ExecutionHistory({
   // Keep summary mode through an active expand animation so an arriving fetch
   // never swaps DOM mid-flight. In settled expanded mode, request the compact
   // `cards` shell projection unless a raw window is already loaded or requested.
-  const targetProjection: TranscriptProjectionMode | undefined = fullRequested
-    ? undefined
-    : (Boolean(cardsCollapsed) || cardsTransition === "expanding")
-      ? (window && currentProjection !== "summary" ? currentProjection : "summary")
-      : (window && currentProjection === undefined
-        ? undefined
-        : (settled && !cardsUnsupported ? "cards" : undefined));
+  const targetProjection = targetTranscriptProjection(window, {
+    full: fullRequested, summary: cardsCollapsed || cardsTransition === "expanding", cards: settled && !cardsUnsupported,
+  });
   useEffect(() => {
     if (!cardsCollapsed) setFullRequested(false);
   }, [cardsCollapsed]);
@@ -383,7 +380,7 @@ function ExecutionHistory({
   const upgradeLiveSummaryToFull = useStableCallback((syncCommit: boolean): Promise<void> | undefined => {
     if (settled) return undefined;
     const currentWin = windowRef.current;
-    if (!currentWin || normalizeTranscriptProjection(currentWin) !== "summary") return undefined;
+    if (!currentWin || currentWin.keepProjection || normalizeTranscriptProjection(currentWin) !== "summary") return undefined;
     const commitWin = (win: TranscriptWindow) => {
       if (syncCommit) {
         try { flushSync(() => publish(win)); }
@@ -393,7 +390,7 @@ function ExecutionHistory({
       }
     };
     const cachedFull = transcriptFromCache(executionTranscriptCache.get(fullCacheKey));
-    if (cachedFull && cachedFull.end >= currentWin.end) {
+    if (cachedFull && coversTranscriptWindow(cachedFull, currentWin)) {
       commitWin(cachedFull);
       return undefined;
     }
@@ -415,8 +412,11 @@ function ExecutionHistory({
       if (signal.aborted) return;
       if (page.runId !== runId || page.executionId !== execution.id) return;
       const win = windowFromPage(page, page.status !== "running");
-      if (normalizeTranscriptProjection(win) === undefined) {
-        commitWin(win);
+      const latest = windowRef.current;
+      // A newer live poll can win the race. Discard the stale prefetch and
+      // let the regular reader retry at handoff instead of pinning a mode.
+      if (latest && normalizeTranscriptProjection(latest) === "summary" && win.end >= latest.end && !normalizeTranscriptProjection(win)) {
+        commitWin(retainTranscriptCoverage(win, latest));
       }
     }).catch(() => { /* Best-effort live upgrade; normal polling runs on idle. */ })
       .finally(() => {
@@ -452,7 +452,7 @@ function ExecutionHistory({
   useEffect(() => {
     if (cardsTransition !== "expanding") return;
     const currentWin = windowRef.current;
-    if (!currentWin || normalizeTranscriptProjection(currentWin) !== "summary") return;
+    if (!currentWin || currentWin.keepProjection || normalizeTranscriptProjection(currentWin) !== "summary") return;
     if (!settled) {
       void upgradeLiveSummaryToFull(false);
       return;
@@ -483,10 +483,14 @@ function ExecutionHistory({
       const win = windowFromPage(page, true);
       const actualProj = normalizeTranscriptProjection(win);
       if (prefetchProj === "cards" && actualProj !== "cards") setCardsUnsupported(true);
-      executionTranscriptCache.set(executionTranscriptKey(fullCacheKey, actualProj), cacheTranscriptWindow(win));
+      const latest = windowRef.current;
+      if (normalizeTranscriptProjection(latest) !== "summary") return;
+      const upgrade = retainTranscriptCoverage(win, latest);
+      if (upgrade !== win) publish(upgrade);
+      else executionTranscriptCache.set(executionTranscriptKey(fullCacheKey, actualProj), cacheTranscriptWindow(win));
     }).catch(() => { /* Best-effort transition prefetch; normal fetch runs on idle. */ });
     return () => abort.abort();
-  }, [cardsTransition, settled, cardsUnsupported, fullCacheKey, runId, execution.id, endOffset, lifetime, upgradeLiveSummaryToFull]);
+  }, [cardsTransition, settled, cardsUnsupported, fullCacheKey, runId, execution.id, endOffset, lifetime, publish, upgradeLiveSummaryToFull]);
 
   const initialReady = useAutoTranscriptHistory(wrapperRef, hasOlder, loadingOlder, error, window,
     preserveReading => { void loadOlder(preserveReading, false); }, ready, window ? window.end - window.start : 0, holdingOlder,
@@ -525,10 +529,11 @@ function ExecutionHistory({
     setHoldingOlder(false);
     const current = windowRef.current;
     const targetCacheKey = executionTranscriptKey(fullCacheKey, targetProjection);
-    const targetCached = (!current || normalizeTranscriptProjection(current) !== targetProjection)
+    const candidate = (!current || normalizeTranscriptProjection(current) !== targetProjection)
       ? (transcriptFromCache(executionTranscriptCache.get(targetCacheKey))
         ?? (targetProjection === "cards" ? transcriptFromCache(executionTranscriptCache.get(fullCacheKey)) : null))
       : current;
+    const targetCached = candidate && coversTranscriptWindow(candidate, current) ? candidate : null;
     if (targetCached && targetCached !== current) {
       publish(targetCached);
     }
@@ -586,7 +591,13 @@ function ExecutionHistory({
         const canAppend = before !== null && latest !== null && normalizeTranscriptProjection(latest) === pageProj;
         const next = canAppend
           ? appendTranscriptPage(latest, page, settled || page.status !== "running")
-          : windowFromPage(page, settled || page.status !== "running");
+          : retainTranscriptCoverage(windowFromPage(page, settled || page.status !== "running"), latest);
+        if (!canAppend && next.keepProjection) {
+          publish(next);
+          // Restart at the retained cursor even if a simultaneous live
+          // upgrade already switched to our target projection.
+          return normalizeTranscriptProjection(next) === targetProjection ? 0 : null;
+        }
         if (targetProjection === "summary" && pageProj !== "summary") setFullRequested(true);
         if (targetProjection === "cards" && pageProj !== "cards") setCardsUnsupported(true);
         if (!before) {
@@ -649,7 +660,7 @@ function ExecutionHistory({
       abort.abort();
       stop();
     };
-  }, [runId, execution.id, execution.status, settled, retry, publish, lifetime, endOffset, targetProjection, fullCacheKey, recordPage]);
+  }, [runId, execution.id, execution.status, settled, retry, publish, lifetime, endOffset, targetProjection, window?.keepProjection, fullCacheKey, recordPage]);
 
   const requestFullTranscript = useCallback(() => setFullRequested(true), []);
 
@@ -722,6 +733,7 @@ function ExecutionHistory({
     {awaitingOutput && !window && showHistoryLoader ? <div key="loading" className="transcript-loading" style={deferredReveal ? { minHeight: 120 } : undefined} role="status" aria-label={t("正在加载历史记录…")}>
       <Loader2 size={14} className="spin" aria-hidden="true" />
     </div> : <div key="output" className="execution-transcript-content" style={{ opacity: showOutput ? 1 : 0 }}>
+      <WorkspaceImageProvider runId={runId} executionId={transfer ? undefined : execution.id}>
       <ExecutionEnd.Provider value={inherited || endOffset !== undefined ? null : execution.completedAt}>
       <TranscriptCatchUp.Provider value={catchingUp}>
       {/* A terminal page can beat the snapshot. Lay out its reply tools now so
@@ -753,7 +765,8 @@ function ExecutionHistory({
       emptyText={execution.status === "running" || execution.status === "paused" ? "" : t("该节点没有产生日志输出")} />
       </TranscriptCatchUp.Provider>
       </ExecutionEnd.Provider>
+      </WorkspaceImageProvider>
     </div>}
-    {inherited && endOffset === undefined && <BranchDivider />}
+    {inherited && endOffset === undefined && <BranchDivider compile={transfer} />}
   </div>;
 }

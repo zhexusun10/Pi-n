@@ -1,6 +1,8 @@
-//! Choose isolation at idle boundaries and bound shared-source replenishment.
+//! Planner-directed workspace selection and legacy batch isolation.
 use super::*;
 
+// Unannotated graphs predate per-node selection. Keep their original dispatch
+// contract, including the replenishment bound, when replaying or resuming.
 const SHARED_SOURCE_BATCH_LIMIT: usize = 3;
 
 impl Config {
@@ -51,8 +53,21 @@ impl Runtime {
     /// Retain failed partial work against allocation without hiding it from repair.
     pub(super) fn allocation_workspace_reserved(&self, path: &Path, owner: Option<&str>) -> bool {
         let feedback_senders = self.state.resolved_feedback_sender_ids();
+        let dag = self.state.planner_workspaces();
         (self.batch_workspaces()
             && self.state.executions.iter().any(|execution| {
+                // Superseding an unfinished attempt does not restore the seal
+                // of the previous owner, even when it was the same node.
+                if dag
+                    && matches!(execution.status.as_str(), "failed" | "resolved")
+                    && self.state.superseded_execution_ids.contains(&execution.id)
+                    && Self::same_workspace_path(Path::new(&execution.worktree), path)
+                    && self
+                        .state.workspace_owner(execution)
+                        .is_some_and(|e| e.id == execution.id)
+                {
+                    return true;
+                }
                 let is_latest_completed = execution.status == "completed"
                     && self
                         .state
@@ -101,9 +116,7 @@ impl Runtime {
         {
             return None;
         }
-        let previous = self.state.executions.iter().rev().find(|execution| {
-            execution.node == node && !self.state.superseded_execution_ids.contains(&execution.id)
-        })?;
+        let previous = self.state.latest_attempt(node)?;
         if previous.status != "failed" {
             return None;
         }
@@ -179,9 +192,7 @@ impl Runtime {
         {
             return None; // old partial files were invalidated, only history survives
         }
-        let previous = self.state.executions.iter().rev().find(|execution| {
-            execution.node == node && !self.state.superseded_execution_ids.contains(&execution.id)
-        })?;
+        let previous = self.state.latest_attempt(node)?;
         let queued =
             state.continuation || (state.human_instruction && !state.pending_messages.is_empty());
         let repaired_merger = self.repaired_node_merger(node).is_some();
@@ -231,41 +242,13 @@ impl Runtime {
     /// Completed inputs, recovery capture, history edits and source writers stay
     /// behind the publication barrier. No isolation decision is made here.
     pub(super) fn private_continuation_during_publication(&self, node: &str) -> bool {
-        if !matches!(self.state.phase.as_str(), "publishing" | "merging")
-            || self.state.isolated_workspaces != Some(true)
-        {
-            return false;
-        }
-        let (Some(publication), Some(handoff), Some(previous), Some(state)) = (
-            self.state.publication.as_ref(),
-            self.state.batch_handoff.as_ref(),
-            self.unfinished_private_execution(node),
-            self.state.nodes.get(node),
-        ) else {
-            return false;
-        };
-        state.head.is_none()
-            && state.feedback_workspace.is_none()
-            && Path::new(&previous.worktree).is_dir()
-            && !self.path_is_running(Path::new(&previous.worktree))
-            && self
-                .planner_workspace_owner(previous)
-                .is_some_and(|owner| owner.id == previous.id)
-            && !self.state.executions.iter().any(|execution| {
-                Self::same_workspace_path(
-                    Path::new(&execution.worktree),
-                    Path::new(&previous.worktree),
-                ) && (execution.status == "running"
-                    || handoff.recovery_execution_ids.contains(&execution.id)
-                    || execution
-                        .after
-                        .as_ref()
-                        .is_some_and(|head| publication.heads.contains(head)))
-            })
-            && self.state.events.iter().any(|event| {
-                matches!(&event.kind,
-                EventKind::Prepared { execution_id, .. } if execution_id == &previous.id)
-            })
+        self.unfinished_private_execution(node)
+            .is_some_and(|previous| self.state.retry_during_publication(previous))
+    }
+
+    pub(super) fn private_continuation_clear_of(&self, node: &str, heads: &[String]) -> bool {
+        self.unfinished_private_execution(node)
+            .is_some_and(|previous| self.state.prepared_retry_clear_of(previous, heads, &[]))
     }
 
     /// Use the same complete topology layers as the overview, not the worker
@@ -301,8 +284,9 @@ impl Runtime {
     }
 
     pub(super) fn has_private_input(&self, parents: &[String]) -> bool {
+        let dag = self.state.planner_workspaces();
         parents.iter().any(|parent| {
-            self.state.private_batch.contains(parent)
+            (dag || self.state.private_batch.contains(parent))
                 && self.state.nodes[parent].head.as_ref().is_some_and(|head| {
                     !head.is_empty() && !self.state.published_heads.contains(head)
                 })
@@ -368,9 +352,7 @@ impl Runtime {
         {
             return false;
         }
-        let Some(previous) = self.state.executions.iter().rev().find(|execution| {
-            execution.node == node && !self.state.superseded_execution_ids.contains(&execution.id)
-        }) else {
+        let Some(previous) = self.state.latest_attempt(node) else {
             return false;
         };
         if previous.status != "failed" {
@@ -460,6 +442,43 @@ impl Runtime {
             return Ok(());
         }
         Ok(())
+    }
+
+    pub(super) fn private_recovery_available(&self, ready: &[Node]) -> Result<bool, String> {
+        for node in ready {
+            if let Some(previous) = self.retained_private_continuation(&node.id) {
+                if self
+                    .state.workspace_owner(previous)
+                    .is_none_or(|owner| owner.id != previous.id)
+                {
+                    return Err("Retained unfinished workspace was reassigned; refusing to resume another execution's files".into());
+                }
+                if self.path_is_running(Path::new(&previous.worktree)) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) fn include_pending_result(&self, heads: &mut BTreeSet<String>) {
+        // A business entry is a separate writer: its accepted result advances
+        // current code without rewriting any node execution's historical `after`.
+        if let Some(result) = self
+            .state
+            .result_execution
+            .as_ref()
+            .filter(|execution| execution.status == "completed")
+            .and_then(|execution| execution.result.as_ref())
+        {
+            let head = &result.code_ref;
+            if !head.is_empty()
+                && self.state.published_head.as_ref() != Some(head)
+                && !self.state.published_heads.contains(head)
+            {
+                heads.insert(head.clone());
+            }
+        }
     }
 
     /// Shared source workers may refill free slots without draining siblings.
@@ -565,22 +584,11 @@ impl Runtime {
         {
             return Ok(None);
         }
-        // Private siblings may refill slots and retry independently. Only a
-        // source/result writer or the same physical directory is a barrier;
-        // delivery, not execution, waits for the whole topology batch.
+        // Private siblings may refill slots and retry independently.
+        // Delivery still waits for every member and all live writers.
         if private_dispatch {
-            for node in ready {
-                if let Some(previous) = self.retained_private_continuation(&node.id) {
-                    if self
-                        .planner_workspace_owner(previous)
-                        .is_none_or(|owner| owner.id != previous.id)
-                    {
-                        return Err("Retained unfinished workspace was reassigned; refusing to resume another execution's files".into());
-                    }
-                    if self.path_is_running(Path::new(&previous.worktree)) {
-                        return Ok(None);
-                    }
-                }
+            if !self.private_recovery_available(ready)? {
+                return Ok(None);
             }
             let recovered_source = self.shared_source_workspace()
                 && self
@@ -597,8 +605,8 @@ impl Runtime {
                     .unwrap_or(false);
             // Restarting after a source prerequisite resets the source head
             // below, so budget a new snapshot, not the old pinned baseline.
-            let Some(mut events) = self.private_environment_events(
-                &repository, mode, recovered_source, ready, alternatives, preflight,
+            let preflight::Availability::Ready(mut events) = self.private_environment_events(
+                &repository, mode, recovered_source, ready, alternatives, None, preflight,
             )? else {
                 return Ok(None);
             };
@@ -640,27 +648,10 @@ impl Runtime {
             }
             return Ok(None);
         }
-        let mut heads = self.state.undelivered_private_heads(
-            (!self.state.private_batch.is_empty()).then_some(self.state.private_batch.as_slice()),
-            Some(&repository),
-        );
-        // A business entry is a separate writer: its accepted result advances
-        // current code without rewriting any node execution's historical `after`.
-        if let Some(result) = self
-            .state
-            .result_execution
-            .as_ref()
-            .filter(|execution| execution.status == "completed")
-            .and_then(|execution| execution.result.as_ref())
-        {
-            let head = &result.code_ref;
-            if !head.is_empty()
-                && self.state.published_head.as_ref() != Some(head)
-                && !self.state.published_heads.contains(head)
-            {
-                heads.insert(head.clone());
-            }
-        }
+        let scope = (!self.state.private_batch.is_empty())
+            .then(|| self.state.private_batch.iter().cloned().collect());
+        let mut heads = self.state.undelivered_private_heads(scope.as_ref(), Some(&repository));
+        self.include_pending_result(&mut heads);
         // Never create new recovery-capture handoffs. The worker can still
         // replay an old durable handoff, but new delivery contains results only.
         if !heads.is_empty() {
@@ -692,14 +683,12 @@ impl Runtime {
             return Ok(Some(repository));
         }
 
-        // Wide groups wait for an idle source. Replenishment never snapshots
-        // or relocates a live writer's directory.
-        // The ready group is already dependency/feedback filtered and slot-capped.
         let isolated = self.starts_private_batch(ready.len());
         let nodes: Vec<_> = ready.iter().map(|node| node.id.clone()).collect();
         let mut events = if isolated {
-            let Some(mut prepared) = self.private_environment_events(&repository, mode, true, ready, &[], preflight)?
-            else {
+            let preflight::Availability::Ready(mut prepared) = self.private_environment_events(
+                &repository, mode, true, ready, &[], None, preflight,
+            )? else {
                 return Ok(None);
             };
             prepared.push(EventKind::PrivateBatchSelected {
@@ -761,7 +750,7 @@ impl Runtime {
                     claimed.is_none_or(|claimed| *index > claimed)
                         && execution.status == "completed"
                         && !self.state.superseded_execution_ids.contains(&execution.id)
-                        && !self.execution_was_source_direct(execution)
+                        && !self.state.is_standalone(execution)
                 });
         let Some((_, execution)) = candidate else {
             return Ok(None);

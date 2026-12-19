@@ -10,6 +10,9 @@ export interface TranscriptWindow {
   end: number;
   total: number;
   settled: boolean;
+  /** A bounded detail read could not cover this mounted history. Keep paging
+   * its projection and hydrate individual card bodies instead. */
+  keepProjection?: boolean;
   summaryOnly?: boolean;
   projection?: TranscriptProjectionMode;
   steerOffsets?: Record<string, number>;
@@ -34,6 +37,20 @@ export function normalizeTranscriptProjection(value: { summaryOnly?: boolean; pr
   return undefined;
 }
 
+/** Toggling presentation need not downgrade an already loaded projection.
+ * If a detail page was too short, keep the wider reader for this mount. */
+export function targetTranscriptProjection(
+  current: TranscriptWindow | null | undefined,
+  options: { full: boolean; summary: boolean; cards: boolean },
+): TranscriptProjectionMode | undefined {
+  const projection = normalizeTranscriptProjection(current);
+  if (current?.keepProjection) return projection;
+  if (options.full) return undefined;
+  if (options.summary) return current ? projection : "summary";
+  if (current && !projection) return undefined;
+  return options.cards ? "cards" : undefined;
+}
+
 export function windowFromPage(page: TranscriptPage, settled: boolean): TranscriptWindow {
   const start = page.startOffset;
   const projection = normalizeTranscriptProjection(page);
@@ -50,6 +67,21 @@ export function windowFromPage(page: TranscriptPage, settled: boolean): Transcri
     ...(page.steerOffsets !== undefined ? { steerOffsets: page.steerOffsets } : {}),
     ...(page.steerOffsetsAuthoritative !== undefined ? { steerOffsetsAuthoritative: page.steerOffsetsAuthoritative } : {}),
   };
+}
+
+/** Projection sizes differ, but their cursors always refer to the raw log.
+ * Compare against the latest window: an older page or a live update may have
+ * landed while the replacement was in flight. */
+export function coversTranscriptWindow(candidate: TranscriptWindow, current: TranscriptWindow | null | undefined): boolean {
+  return !current || (candidate.start <= current.start && candidate.end >= current.end);
+}
+
+/** A compact page can represent far more history than a detailed tail.
+ * Never splice their strings at raw offsets. If the upgrade would remove
+ * rows, keep the original reader and let it fetch any newly reported bytes. */
+export function retainTranscriptCoverage(next: TranscriptWindow, current: TranscriptWindow | null | undefined): TranscriptWindow {
+  if (!current || coversTranscriptWindow(next, current)) return next;
+  return { ...current, keepProjection: true, total: Math.max(current.total, next.total) };
 }
 
 export function appendTranscriptPage(window: TranscriptWindow, page: TranscriptPage, settled: boolean): TranscriptWindow {

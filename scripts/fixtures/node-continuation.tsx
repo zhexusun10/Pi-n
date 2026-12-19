@@ -16,6 +16,7 @@ function Fixture() {
   const completed = completionPhase === "completed";
   const planner = mode === "planner";
   const publicationMerger = mode === "publication-merger" || mode === "publication-main";
+  const writer = publicationMerger ? params.get("writer") : null;
   const nodeMerger = mode === "node-merger";
   const mergerMode = publicationMerger || nodeMerger;
   const [mergerStatus, setMergerStatus] = useState(params.get("mergerStatus") || "failed");
@@ -39,6 +40,17 @@ function Fixture() {
     nodes: { task: { status, canResume: !finalizing && !completed, revision: 0, instruction: "", error: status === "failed" ? "failure" : undefined } },
     executions: [{ id: "exec", node: "task", status, revision: 0, attempt: 1, output: "", startedAt: 1,
       completedAt: finalizing ? null : 2, sessionId: "session", worktree: "/mock", before: "", after: "" }] } as Snapshot;
+  const duringWriteback = mode === "graph" && params.has("writeback");
+  if (duringWriteback) {
+    state.phase = "publishing";
+    state.canResume = false;
+    state.nodes.task.canResume = params.get("writeback") === "disjoint";
+    state.graph.nodes[0].isolatedWorkspace = true;
+    state.executions[0].worktree = "/private/task";
+    state.batchHandoff = { recoveryExecutionIds: [] };
+    state.publication = { repository: "/mock", heads: ["head"], status: "publishing",
+      head: null, error: null, startedAt: 3, completedAt: null };
+  }
   if (mergerMode) {
     const publicationFailed = publicationMerger && mergerStatus === "failed";
     state.phase = publicationMerger ? (mergerRunning ? "merging" : publicationFailed ? "publication_failed" : "completed")
@@ -54,6 +66,16 @@ function Fixture() {
     }
     state.mergers = [{ ...state.executions[0], id: "merger-execution", node: publicationMerger ? "merger" : "merge:task",
       status: mergerStatus, sessionId: "merger-session", completedAt: mergerRunning ? null : 2 }];
+    if (writer) {
+      state.batchHandoff = { recoveryExecutionIds: [] };
+      state.graph.nodes[0].isolatedWorkspace = true;
+      state.graph.nodes.push({ id: "worker", task: "Live worker", isolatedWorkspace: writer !== "shared" });
+      state.nodes.worker = { status: "running", revision: 0, head: null, instruction: "", error: null };
+      state.executions[0].worktree = "/private/input";
+      state.executions[0].after = "head";
+      state.executions.push({ ...state.executions[0], id: "live", node: "worker", status: "running",
+        completedAt: null, after: null, worktree: writer === "shared" ? "/mock" : `/private/${writer}` });
+    }
     if (publicationMerger) state.publication = {
       repository: "/mock", heads: ["head"], status: mergerRunning ? "merging" : publicationFailed ? "failed" : "completed",
       head: null, error: publicationFailed ? "Publication interrupted" : null, startedAt: 1, completedAt: null,
@@ -69,8 +91,8 @@ function Fixture() {
       onContinuePlanner={() => setCalls(previous => [...previous, "resume_planner"])}
       onRequestConfirmation={noop} onControl={(action, extra) => setCalls(previous => [...previous, extra?.node ? `${action}:${extra.node}` : action])}
       onOpenEditor={noop} onOpenApproval={noop} onOpenFile={noop}
-      repoInfo={null} config={config} active={finalizing || mergerRunning} locked={false} pendingRequest={false}
-      publishing={publicationMerger && mergerRunning} publicationFailed={publicationMerger && mergerStatus === "failed"}
+      repoInfo={null} config={config} active={finalizing || mergerRunning || !!writer || duringWriteback} locked={false} pendingRequest={false}
+      publishing={duringWriteback || (publicationMerger && mergerRunning)} publicationFailed={publicationMerger && mergerStatus === "failed"}
       nodes={[]} edges={[]} nodeTypes={{}} edgeTypes={{}} tokens={tokens} /></div></>;
 }
 createRoot(document.getElementById("root")!).render(<Fixture />);

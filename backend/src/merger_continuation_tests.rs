@@ -24,6 +24,7 @@ fn setup_with_command(
             graph: Graph {
                 original_goal: "merger continuation".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "test".into(),
                 }],
@@ -503,9 +504,9 @@ if (input.trim() === "Resolve merge conflicts") {
     let graph = Graph {
         original_goal: "merge repair and publish".into(),
         nodes: vec![
-            Node { id: "left".into(), task: "LEFT".into() },
-            Node { id: "right".into(), task: "RIGHT".into() },
-            Node { id: "join".into(), task: "JOIN_TASK".into() },
+            Node { isolated_workspace: None, id: "left".into(), task: "LEFT".into() },
+            Node { isolated_workspace: None, id: "right".into(), task: "RIGHT".into() },
+            Node { isolated_workspace: None, id: "join".into(), task: "JOIN_TASK".into() },
         ],
         edges: vec![
             Edge { from: "left".into(), to: "join".into(), feedback: false },
@@ -745,7 +746,7 @@ fn stop_node_named_like_merger_never_stops_parallel_target_and_reserved_merger_s
     let (merge_like_id, build_id, spaces_id) = {
         let mut runtime = service.runtime.lock().unwrap();
         for name in ["merge:build", "build", "  "] {
-            runtime.state.graph.nodes.push(Node { id: name.into(), task: name.into() });
+            runtime.state.graph.nodes.push(Node { isolated_workspace: None, id: name.into(), task: name.into() });
             runtime.state.nodes.insert(name.into(), NodeState::default());
         }
         let make = |name: &str| Execution {
@@ -1628,10 +1629,10 @@ if (input.trim() === "Resolve merge conflicts") {
     let graph = Graph {
         original_goal: "3-way fan-in with node merger repair".into(),
         nodes: vec![
-            Node { id: "left".into(), task: "left".into() },
-            Node { id: "right".into(), task: "right".into() },
-            Node { id: "extra".into(), task: "extra".into() },
-            Node { id: "join".into(), task: "run join".into() },
+            Node { isolated_workspace: None, id: "left".into(), task: "left".into() },
+            Node { isolated_workspace: None, id: "right".into(), task: "right".into() },
+            Node { isolated_workspace: None, id: "extra".into(), task: "extra".into() },
+            Node { isolated_workspace: None, id: "join".into(), task: "run join".into() },
         ],
         edges: vec![
             Edge { from: "left".into(), to: "join".into(), feedback: false },
@@ -1725,9 +1726,9 @@ if (input.trim() === "Resolve merge conflicts") {
     let g2 = Graph {
         original_goal: "preserve history after merger repair".into(),
         nodes: vec![
-            Node { id: "left".into(), task: "left".into() },
-            Node { id: "right".into(), task: "right".into() },
-            Node { id: "join".into(), task: "join".into() },
+            Node { isolated_workspace: None, id: "left".into(), task: "left".into() },
+            Node { isolated_workspace: None, id: "right".into(), task: "right".into() },
+            Node { isolated_workspace: None, id: "join".into(), task: "join".into() },
         ],
         edges: vec![
             Edge { from: "left".into(), to: "join".into(), feedback: false },

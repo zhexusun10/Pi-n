@@ -11,6 +11,7 @@ fn graphs_larger_than_64_nodes_compile() {
         original_goal: "Large graph".into(),
         nodes: (0..128)
             .map(|i| Node {
+                isolated_workspace: None,
                 id: format!("node_{i}"),
                 task: "Execute task".into(),
             })

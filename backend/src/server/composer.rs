@@ -702,10 +702,12 @@ mod tests {
                     original_goal: "test".into(),
                     nodes: vec![
                         Node {
+                            isolated_workspace: None,
                             id: "a".into(),
                             task: "test".into(),
                         },
                         Node {
+                            isolated_workspace: None,
                             id: "b".into(),
                             task: "test".into(),
                         },
@@ -719,6 +721,7 @@ mod tests {
             .unwrap();
         let mut preview = runtime.state.graph.clone();
         preview.nodes.push(Node {
+            isolated_workspace: None,
             id: "preview".into(),
             task: "Uncommitted task".into(),
         });
@@ -786,6 +789,7 @@ mod tests {
                 graph: Graph {
                     original_goal: "test".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "a".into(),
                         task: "test".into(),
                     }],
@@ -857,6 +861,7 @@ mod tests {
                 graph: Graph {
                     original_goal: "Original user prompt".into(),
                     nodes: vec![Node {
+                        isolated_workspace: None,
                         id: "a".into(),
                         task: "test".into(),
                     }],

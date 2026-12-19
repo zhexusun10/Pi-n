@@ -85,7 +85,7 @@ export function summarizeActivityGroup(
   let listCount = 0;
   let searchCount = 0;
   let readCount = 0;
-  let writeCount = 0;
+  let pendingWrite = false;
   let editCount = 0;
   let bashCount = 0;
   let webCount = 0;
@@ -94,8 +94,6 @@ export function summarizeActivityGroup(
   let otherToolCount = 0;
   let compactionCount = 0;
   let errorCount = 0;
-  let writeRunning = false;
-  let bashRunning = false;
   let isRunning = false;
 
   const readPaths = new Set<string>();
@@ -149,13 +147,14 @@ export function summarizeActivityGroup(
         if (isConfirmedFileCreation(item)) {
           if (path) createdPaths.add(path);
           else createdWithoutPathCount += 1;
+        } else if (item.status === "running") {
+          // A write may turn out to be another creation. Don't add a temporary
+          // second category (or inflate the existing count) before its result.
+          pendingWrite = true;
+        } else if (path) {
+          writePaths.add(path);
         } else {
-          writeCount += 1;
-          if (item.status === "running") writeRunning = true;
-          if (item.toolPhase !== "generating") {
-            if (path) writePaths.add(path);
-            else writeWithoutPathCount += 1;
-          }
+          writeWithoutPathCount += 1;
         }
       } else if (fileTool === "edit") {
         editCount += 1;
@@ -166,7 +165,6 @@ export function summarizeActivityGroup(
         }
       } else if (fileTool === "bash") {
         bashCount += 1;
-        if (item.status === "running") bashRunning = true;
       } else if (WEB_TOOLS.has(toolName)) {
         webCount += 1;
       } else if (toolName === "read_graph") {
@@ -209,16 +207,13 @@ export function summarizeActivityGroup(
     const normalizedToolName = toolName.toLowerCase();
     const fileTool = fileToolKind(normalizedToolName);
     const args = singleTool.args || {};
-    const toolRunning = singleTool.status === "running";
     const generating = singleTool.toolPhase === "generating";
 
     if (fileTool === "bash") {
       const command = generating ? undefined : compactText(args.command);
       return {
         icon: "terminal",
-        text: command
-          ? (toolRunning ? tr("正在运行 {0}", command) : tr("运行 {0}", command))
-          : (toolRunning ? tr("正在运行 1 条命令") : tr("运行 1 条命令")),
+        text: command ? tr("运行 {0}", command) : tr("运行 1 条命令"),
         isRunning,
         hasError,
         itemCount: items.length,
@@ -229,9 +224,7 @@ export function summarizeActivityGroup(
       const path = generating ? undefined : inlineFilePath(singleTool);
       return {
         icon: "read",
-        text: path
-          ? (toolRunning ? tr("正在浏览 {0}", path) : tr("浏览 {0}", path))
-          : tr("浏览 1 个文件"),
+        text: path ? tr("浏览 {0}", path) : tr("浏览 1 个文件"),
         isRunning,
         hasError,
         itemCount: items.length,
@@ -249,7 +242,7 @@ export function summarizeActivityGroup(
     if (fileTool === "edit") {
       const path = generating ? undefined : inlineFilePath(singleTool);
       if (path) {
-        const text = toolRunning ? tr("正在编辑 {0}", path) : tr("编辑 {0}", path);
+        const text = tr("编辑 {0}", path);
         return { icon: "edit", text, isRunning, hasError, itemCount: items.length };
       }
     }
@@ -258,9 +251,7 @@ export function summarizeActivityGroup(
       const detail = generating ? undefined : webSearchDetail(args);
       return {
         icon: "web",
-        text: detail
-          ? (toolRunning ? tr("正在搜索 {0}", detail) : tr("搜索 {0}", detail))
-          : tr("搜索网络"),
+        text: detail ? tr("搜索 {0}", detail) : tr("搜索网络"),
         isRunning,
         hasError,
         itemCount: items.length,
@@ -270,7 +261,7 @@ export function summarizeActivityGroup(
     if (otherToolCount === 1 && toolName && normalizedToolName !== "tool") {
       return {
         icon: "tool",
-        text: toolRunning ? tr("正在调用 {0}", toolName) : tr("调用 {0}", toolName),
+        text: tr("调用 {0}", toolName),
         isRunning,
         hasError,
         itemCount: items.length,
@@ -305,12 +296,15 @@ export function summarizeActivityGroup(
       label: createdCount === 1 ? tr("新建 1 个文件") : tr("新建 {0} 个文件", createdCount),
     });
   }
+  const writeCount = writePaths.size + writeWithoutPathCount;
   if (writeCount > 0) {
-    const count = Math.max(1, writePaths.size + writeWithoutPathCount);
-    const label = writeRunning
-      ? (count === 1 ? tr("正在写入 1 个文件") : tr("正在写入 {0} 个文件", count))
-      : (count === 1 ? tr("写入 1 个文件") : tr("写入 {0} 个文件", count));
-    segments.push({ icon: "write", count, label });
+    segments.push({
+      icon: "write",
+      count: writeCount,
+      label: writeCount === 1 ? tr("写入 1 个文件") : tr("写入 {0} 个文件", writeCount),
+    });
+  } else if (pendingWrite && !createdCount) {
+    segments.push({ icon: "write", count: 1, label: tr("写入中") });
   }
   if (editCount > 0) {
     const count = Math.max(1, editPaths.size + editWithoutPathCount);
@@ -321,13 +315,12 @@ export function summarizeActivityGroup(
     });
   }
   if (bashCount > 0) {
-    segments.push({
-      icon: "terminal",
-      count: bashCount,
-      label: bashCount === 1
-        ? (bashRunning ? tr("正在运行 1 条命令") : tr("运行 1 条命令"))
-        : tr("运行 {0} 条命令", bashCount),
-    });
+    // A live group can pause between commands. Switching between "Running"
+    // and "Ran" on each result moves the arrow and all following labels.
+    const label = groupOpen
+      ? (bashCount === 1 ? tr("1 条命令") : tr("{0} 条命令", bashCount))
+      : (bashCount === 1 ? tr("运行 1 条命令") : tr("运行 {0} 条命令", bashCount));
+    segments.push({ icon: "terminal", count: bashCount, label });
   }
   if (webCount > 0) {
     segments.push({
@@ -381,7 +374,7 @@ export function summarizeActivityGroup(
   if (segments.length === 0) {
     return {
       icon: "thinking",
-      text: isRunning ? tr("正在思考…") : tr("思考"),
+      text: tr("思考"),
       isRunning,
       hasError,
       itemCount: items.length,

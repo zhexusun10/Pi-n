@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { t } from "../../../i18n";
 import type { Config, Execution } from "../../../types";
 import { graphCardIds, selectedMergerNode } from "../../../lib/graphNodeIdentity";
-import { isNodeWorking, nodeDependenciesCompleted } from "../../../lib/nodeWorking";
+import { hasPendingNodeInput, isNodeWorking, nodeDependenciesCompleted } from "../../../lib/nodeWorking";
 import { getMergerSystemPrompt } from "../../../services/mergerPrompt";
 import { runtimeService } from "../../../services/runtime";
 import { nodeConversationExecutions, type ConversationTurnShape } from "../../../services/conversationBranch";
@@ -85,7 +85,8 @@ export function useSelectedNodeState(options: UseSelectedNodeStateParams) {
   const execution: Execution | undefined = selectedMerger ?? attempts.find(item => item.id === attemptId) ?? attempts.at(-1);
   const allExecutions = useMemo(() => [...state.executions, ...(state.mergers ?? [])], [state.executions, state.mergers]);
   const { session: executionSession, usage: executionUsage, context: executionContext, showTokens: showExecutionTokenUsage } =
-    useExecutionSession(allExecutions, execution, state.runMetrics);
+    useExecutionSession(allExecutions, execution, state.runMetrics,
+      execution === attempts.at(-1) ? selectedState?.editExecutionId : undefined);
   // Superseded attempts count too: an edited node is not a never-run node.
   const isUnrunNode = !!selectedNode && !isMerger && !state.executions.some(item => item.node === selectedNode.id);
   const snapshotModelInfo = useMemo(() => execution ? resolveExecutionModelAndThinking(
@@ -101,14 +102,14 @@ export function useSelectedNodeState(options: UseSelectedNodeStateParams) {
   // A Merger has its own process, independent of the node's preparation cycle.
   const readyForDispatch = state.approved && !!selectedNode &&
     nodeDependenciesCompleted(state.graph, state.nodes, selectedNode.id);
+  const latest = nodeTurns.at(-1);
+  const unassigned = !!latest && !latest.executions.length && !latest.userMessage?.executionId;
   const isSelectedNodeWorking = selectedMerger
     ? selectedMergerRunning || (pendingRequest && !completedMergerReadOnly && !selectedMergerContinuable)
-    : isNodeWorking(selectedState?.status, execution, pendingRequest, nodeMessages.at(-1),
-      state.paused, readyForDispatch, (selectedState?.pendingMessages?.length ?? 0) > 0);
+    : isNodeWorking(selectedState?.status, execution, pendingRequest, unassigned ? latest.userMessage : undefined,
+      state.paused, readyForDispatch, hasPendingNodeInput(selectedState));
   const isSelectedNodeCompacting = isSelectedNodeWorking && !!execution?.id && !!compactingAttempts[execution.id];
-  const latest = nodeTurns.at(-1);
-  const waitingForNodeExecution = !!latest && latest.executions.length === 0 &&
-    latest.userMessage?.delivery !== "steered" && !latest.userMessage?.executionId &&
+  const waitingForNodeExecution = unassigned && latest.userMessage?.delivery !== "steered" &&
     (isSelectedNodeWorking || (pendingRequest && !latest.userMessage?.delivery));
   return {
     cardIds, publicationMergerSelected, isNodeMergerSelected, nodeMergerTarget, selectedMerger, selectedMergerRunning,

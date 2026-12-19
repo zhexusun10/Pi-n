@@ -344,6 +344,7 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
         event.preventDefault();
       }}
       aria-expanded={isExpanded}
+      aria-busy={summary.isRunning}
     >
       <span className="activity-summary-icon-wrap" aria-hidden="true">
         {renderSummaryIcon(summary.icon)}

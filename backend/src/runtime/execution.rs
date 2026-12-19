@@ -5,6 +5,7 @@ use super::*;
 use crate::compiler::DependencyIndex;
 
 mod admission;
+mod dag;
 mod retry;
 use admission::{Admission, Environment, Location, Recovery, Request, Session, Workspace};
 
@@ -24,6 +25,7 @@ struct DispatchBatch {
     undelivered_feedback_turns: BTreeSet<String>,
     resolved_repository: PathBuf,
     target: DispatchTarget,
+    planned_private: Option<BTreeSet<String>>,
     budget: Option<disk::Budget>,
 }
 
@@ -85,6 +87,45 @@ impl Runtime {
         self.collect_dispatch(mode, pending_sources, jobs, None, None)
     }
 
+    fn scheduling_decision(
+        &mut self,
+        pending_sources: &[&str],
+    ) -> Result<scheduler::Decision, String> {
+        let decision_start = std::time::Instant::now();
+        let children = DependencyIndex::children(&self.state.graph);
+        let busy_feedback = self.busy_feedback_nodes(&children, pending_sources);
+        let mut decision = scheduler::decide(
+            &self.state,
+            &children,
+            &busy_feedback,
+            self.state
+                .config
+                .as_ref()
+                .ok_or("Missing config")?
+                .max_parallel,
+            self.is_serial(),
+        );
+        if trace_enabled() {
+            eprintln!(
+                "[Pi^n] [Scheduler] decision_us={} ready={} slots={available}",
+                decision_start.elapsed().as_micros(),
+                decision.ready.len(),
+                available = decision.slots
+            );
+        }
+        self.emit_outputs(
+            decision
+                .blocked
+                .drain(..)
+                .map(|node| EventKind::Blocked {
+                    node,
+                    error: "Required upstream branch failed or is blocked".into(),
+                })
+                .collect(),
+        )?;
+        Ok(decision)
+    }
+
     pub(crate) fn collect_dispatch(
         &mut self,
         mode: DispatchMode,
@@ -93,10 +134,11 @@ impl Runtime {
         baselines: Option<&mut crate::file_changes::DeferredBaselines>,
         preflight: Option<&mut BatchPreflight>,
     ) -> Result<(), String> {
+        let dag = self.batch_workspaces() && self.state.planner_workspaces();
         let current_batch_only = mode == DispatchMode::CurrentPrivateBatch;
         let publishing = matches!(self.state.phase.as_str(), "publishing" | "merging");
         if current_batch_only
-            && (self.state.private_batch.is_empty()
+            && ((!dag && self.state.private_batch.is_empty())
                 || self.state.phase != "running"
                 || self.state.stop_requested)
         {
@@ -114,8 +156,13 @@ impl Runtime {
             return Ok(());
         }
         self.require_current_file_contract()?;
-        if !publishing {
+        if !publishing || dag {
             self.drain_feedback()?;
+        }
+        if dag {
+            return self.dispatch_dag(mode, pending_sources, jobs, baselines, preflight);
+        }
+        if !publishing {
             self.restore_private_batch()?;
         }
         if current_batch_only {
@@ -145,37 +192,17 @@ impl Runtime {
         } else {
             None
         };
-        let decision_start = std::time::Instant::now();
-        let children = DependencyIndex::children(&self.state.graph);
-        let busy_feedback = self.busy_feedback_nodes(&children, pending_sources);
+        let decision = self.scheduling_decision(pending_sources)?;
+        let mut inline = BatchPreflight::inline();
+        let slot = preflight.unwrap_or(&mut inline);
+
+        // Serial and unannotated historical graphs keep their recorded policy.
         let scheduler::Decision {
             parents: dependencies,
-            blocked,
             mut ready,
             slots: available,
-        } = scheduler::decide(
-            &self.state,
-            &children,
-            &busy_feedback,
-            config.max_parallel,
-            self.is_serial(),
-        );
-        if trace_enabled() {
-            eprintln!(
-                "[Pi^n] [Scheduler] decision_us={} ready={} slots={available}",
-                decision_start.elapsed().as_micros(),
-                ready.len()
-            );
-        }
-        self.emit_outputs(
-            blocked
-                .into_iter()
-                .map(|node| EventKind::Blocked {
-                    node,
-                    error: "Required upstream branch failed or is blocked".into(),
-                })
-                .collect(),
-        )?;
+            ..
+        } = decision;
         if publishing {
             ready.retain(|node| self.private_continuation_during_publication(&node.id));
         } else if current_batch_only {
@@ -273,13 +300,10 @@ impl Runtime {
             Err(_) if self.active() => return Ok(()),
             Err(error) => return Err(error),
         };
-        let mut inline = BatchPreflight::inline();
-        let slot = preflight.unwrap_or(&mut inline);
         let resolved_repository = match resolved_repository {
             Some(repository) => repository,
             None => {
-                let Some(repository) = self.prepare_execution_batch(&ready, &alternatives, mode, slot)?
-                else {
+                let Some(repository) = self.prepare_execution_batch(&ready, &alternatives, mode, slot)? else {
                     return Ok(());
                 };
                 // A later node may fail admission after the batch committed.
@@ -288,12 +312,10 @@ impl Runtime {
                 repository
             }
         };
-        let mut config = self.state.effective_config().ok_or("Missing config")?;
+        let config = self.state.effective_config().ok_or("Missing config")?;
         let target = if self.is_serial() {
             DispatchTarget::Serial
         } else if !publishing && self.shared_source_workspace() {
-            // Retain private E/L evidence in the Run, but never bind it to source.
-            config.environment = None;
             DispatchTarget::SharedSource
         } else {
             DispatchTarget::Private
@@ -317,6 +339,7 @@ impl Runtime {
             undelivered_feedback_turns,
             resolved_repository,
             target,
+            planned_private: None,
             budget,
         };
         self.bind_dispatch_batch(batch, &config, jobs, baselines)?;
@@ -346,13 +369,16 @@ impl Runtime {
         Ok(())
     }
 
+    /// Returns whether admission durably blocked a candidate. Busy workspaces
+    /// and temporary disk limits are not progress and must not trigger a spin.
     fn bind_dispatch_batch(
         &mut self,
         batch: DispatchBatch,
         config: &Config,
         jobs: &mut Vec<Job>,
         mut baselines: Option<&mut crate::file_changes::DeferredBaselines>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
+        let mut blocked = false;
         let DispatchBatch {
             ready,
             mut slots,
@@ -360,43 +386,60 @@ impl Runtime {
             undelivered_feedback_turns,
             resolved_repository,
             target,
+            planned_private,
             mut budget,
         } = batch;
         let mut deferred: Option<disk::Shortage> = None;
         let batch_workspaces = target != DispatchTarget::Serial;
-        let shared_source = target == DispatchTarget::SharedSource;
-        let source_direct_run = shared_source
-            || (!batch_workspaces
-                && (self.state.phase == "followup"
-                    || self.state.nodes.values().any(|node| {
-                        node.pending_messages
-                            .first()
-                            .is_some_and(|message| message.source_direct)
-                    })));
-        let materialize_source = target == DispatchTarget::Private
-            && (!workspace::is_standard_git(&resolved_repository)
-                || self.latest_source_head().is_empty())
+        // Keep the private environment in Run history, not in source jobs.
+        let mut source_config = config.clone();
+        source_config.environment = None;
+        let serial_followup = !batch_workspaces
+            && (self.state.phase == "followup"
+                || self.state.nodes.values().any(|node| {
+                    node.pending_messages
+                        .first()
+                        .is_some_and(|message| message.source_direct)
+                }));
+        // DAG jobs bind a sealed snapshot before admission. Only legacy
+        // private groups materialize their source in the worker.
+        let materialize_source = planned_private.is_none()
+            && target == DispatchTarget::Private
+            && (self.latest_source_head().is_empty() || !workspace::is_standard_git(&resolved_repository))
             && self.job_source_is_fresh(&resolved_repository)?;
         for node in ready {
             if slots == 0 {
                 break;
             }
-            let source_direct_run = source_direct_run
+            let target = match &planned_private {
+                Some(ids) if ids.contains(&node.id) => DispatchTarget::Private,
+                Some(_) => DispatchTarget::SharedSource,
+                None => target,
+            };
+            let shared = target == DispatchTarget::SharedSource;
+            let source_direct_run = shared || serial_followup
                 || (!batch_workspaces
                     && self.state.nodes[&node.id].continuation
                     && self.state.nodes[&node.id].source_direct_recovery);
-            let joining = target == DispatchTarget::Private
+            let joining = planned_private.is_none()
+                && target == DispatchTarget::Private
                 && !self.state.private_batch.is_empty()
                 && !self.state.private_batch.contains(&node.id)
                 && self.retained_private_continuation(&node.id).is_none();
+            let parents = dependencies.remove(&node.id).unwrap_or_default();
+            let pipelined = if planned_private.is_some() {
+                !shared && self.has_private_input(&parents)
+            } else {
+                joining || self.state.private_pipeline.contains(&node.id)
+            };
             let request = Request {
                 node: &node,
-                pipelined: joining || self.state.private_pipeline.contains(&node.id),
-                config,
+                pipelined,
+                config: if shared { &source_config } else { config },
                 target,
-                budget: budget.as_ref(),
+                budget: budget.as_ref().filter(|_| !shared),
                 repository: &resolved_repository,
-                parents: dependencies.remove(&node.id).unwrap_or_default(),
+                parents,
                 feedback_undelivered: undelivered_feedback_turns.contains(&node.id),
                 source_direct: source_direct_run,
                 materialize_source,
@@ -406,12 +449,15 @@ impl Runtime {
                 // A fixed native environment may require the next shared
                 // dispatch. Optional overlap must not turn that into failure.
                 Admission::Blocked(_) if joining => continue,
-                Admission::Blocked(error) => self.emit(EventKind::Blocked {
-                    node: node.id,
-                    error,
-                })?,
+                Admission::Blocked(error) => {
+                    self.emit(EventKind::Blocked {
+                        node: node.id,
+                        error,
+                    })?;
+                    blocked = true;
+                }
                 Admission::Ready { mut events, mut job } => {
-                    let permit = if let Some(budget) = &mut budget {
+                    let permit = if let Some(budget) = budget.as_mut().filter(|_| !shared) {
                         match budget.claim(&job) {
                             Ok(permit) => permit,
                             Err(shortage) => {
@@ -451,7 +497,7 @@ impl Runtime {
                 self.emit(shortage.event())?;
             }
         }
-        Ok(())
+        Ok(blocked)
     }
 
     fn select_recovery(&self, request: &Request<'_>) -> Result<Recovery<'_>, String> {
@@ -508,7 +554,10 @@ impl Runtime {
                 .find(|execution| {
                     execution.node == node.id
                         && execution.completed_at.is_some()
-                        && anchor.is_none_or(|id| execution.id == id)
+                        && anchor.map_or_else(
+                            || !self.state.superseded_execution_ids.contains(&execution.id),
+                            |id| execution.id == id,
+                        )
                 })
                 .ok_or("No previous node session to continue")?;
             if let Some(input) = self.state.nodes[&node.id]
@@ -560,12 +609,7 @@ impl Runtime {
             && self.state.nodes[&node.id].feedback_continuation.is_none()
             && self.state.nodes[&node.id].edit_execution_id.is_none();
         let input_previous = recover_input
-            .then(|| {
-                self.state.executions.iter().rev().find(|execution| {
-                    execution.node == node.id
-                        && !self.state.superseded_execution_ids.contains(&execution.id)
-                })
-            })
+            .then(|| self.state.latest_attempt(&node.id))
             .flatten()
             .filter(|execution| matches!(execution.status.as_str(), "failed" | "resolved"));
         let retry_input = input_previous.and_then(|previous| self.bound_node_input(previous));
@@ -671,7 +715,7 @@ impl Runtime {
             }
         }
         let feedback_workspace = if batch_workspaces {
-            None // prior private results are already in the batch's source baseline
+            None // Graph jobs use sealed input heads, never the sender's live directory.
         } else {
             self.state.nodes[&node.id].feedback_workspace.clone()
         };
@@ -685,7 +729,7 @@ impl Runtime {
             .then(|| self.terminal_workspace_for(&node.id))
             .flatten()
             .and_then(|terminal| {
-                let owner = self.planner_workspace_owner(terminal)?;
+                let owner = self.state.workspace_owner(terminal)?;
                 if owner.id == terminal.id {
                     return Some(terminal);
                 }
@@ -731,9 +775,7 @@ impl Runtime {
         } else if let Some(merger) = &repaired_merger {
             if parent_names.len() > 1 {
                 workspace_lineage.extend(self.dependency_ancestors(&node.id));
-            } else if let Some(previous) = self.state.executions.iter().rev().find(|exec| {
-                exec.node == node.id && !self.state.superseded_execution_ids.contains(&exec.id)
-            }) {
+            } else if let Some(previous) = self.state.latest_attempt(&node.id) {
                 workspace_lineage.extend(previous.workspace_lineage.iter().cloned());
             }
             merger.worktree.clone()
@@ -750,7 +792,7 @@ impl Runtime {
             // This is a handoff of the current terminal owner, not idle
             // allocation. Unrelated jobs still cannot recycle this slot.
             if self
-                .planner_workspace_owner(terminal)
+                .state.workspace_owner(terminal)
                 .is_some_and(|owner| owner.id == terminal.id)
                 && !self.workspace_reserved(path, Some(&node.id))
             {
@@ -815,8 +857,8 @@ impl Runtime {
             let inherited_parent = parent_executions.iter().find(|execution| {
                 let path = Path::new(&execution.worktree);
                 self.has_single_consumer(&execution.node)
-                    && self
-                        .planner_workspace_owner(execution)
+                    && self.state
+                        .workspace_owner(execution)
                         .is_some_and(|owner| owner.id == execution.id)
                     && path.is_dir()
                     && !self.workspace_reserved(path, Some(&node.id))
@@ -824,8 +866,8 @@ impl Runtime {
             let available_parent = inherited_parent.or_else(|| {
                 parent_executions.iter().find(|execution| {
                     self.has_single_consumer(&execution.node)
-                        && self
-                            .planner_workspace_owner(execution)
+                        && self.state
+                            .workspace_owner(execution)
                             .is_some_and(|owner| owner.id == execution.id)
                         && !self.workspace_reserved(Path::new(&execution.worktree), Some(&node.id))
                 })
@@ -899,7 +941,7 @@ impl Runtime {
         };
         // Even after a merge repair or rework, finishing a pipelined join
         // must never advance a parent's head for its other consumers.
-        if request.pipelined {
+        if request.pipelined || self.state.planner_workspaces() {
             workspace_lineage.clear();
         }
         workspace_lineage.insert(node.id.clone());
@@ -1434,7 +1476,7 @@ impl Runtime {
         match result {
             Ok((head, output)) => {
                 let mut composite = None;
-                let node_environment = if stale || self.shared_source_workspace() {
+                let node_environment = if stale || self.state.execution_in_source(execution) {
                     None
                 } else {
                     self.environments()?
@@ -1480,7 +1522,10 @@ impl Runtime {
                     .graph
                     .edges
                     .iter()
-                    .find(|edge| !stale && edge.feedback && edge.from == execution.node);
+                    .find(|edge| !stale && edge.feedback && edge.from == execution.node)
+                    // The worker and completion must agree even across a pause
+                    // or another node starting while this conversation runs.
+                    .filter(|_| !self.state.is_standalone(execution));
                 let feedback_source = feedback_edge.is_some();
                 if feedback_source {
                     if let Err(error) = engine::feedback(&output) {

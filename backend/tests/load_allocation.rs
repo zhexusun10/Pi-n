@@ -52,6 +52,7 @@ fn load_of_large_current_logs_never_materializes_transcript_text() {
                     nodes: ["one", "two"]
                         .into_iter()
                         .map(|id| Node {
+                            isolated_workspace: None,
                             id: id.into(),
                             task: "test".into(),
                         })

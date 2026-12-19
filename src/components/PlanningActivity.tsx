@@ -16,7 +16,7 @@ import type { EditTranscriptUser } from "./TranscriptRow";
 import { VirtualizedTranscript } from "./VirtualizedTranscript";
 import { cacheTranscriptWindow, composePlanningOutput, planningTranscriptCache, planningTranscriptKey, transcriptFromCache } from "../services/transcriptCache";
 import { activePlannerOutput, plannerOutputStartsAtActiveGoal, type PlannerEdit } from "../lib/plannerOutput";
-import { appendTranscriptPage, normalizeTranscriptProjection, prependTranscriptPage, validateTranscriptPrepend, windowFromPage, type TranscriptProjectionMode, type TranscriptWindow } from "../services/transcriptWindow";
+import { appendTranscriptPage, coversTranscriptWindow, normalizeTranscriptProjection, prependTranscriptPage, retainTranscriptCoverage, targetTranscriptProjection, validateTranscriptPrepend, windowFromPage, type TranscriptProjectionMode, type TranscriptWindow } from "../services/transcriptWindow";
 import { markTranscriptPrepend, markTranscriptPrependIfReading, olderPageFits, onTranscriptScroll, transcriptScrollParent } from "../services/transcriptScroll";
 import { INITIAL_TRANSCRIPT_BYTES, OLDER_TRANSCRIPT_BYTES, SUMMARY_INITIAL_TRANSCRIPT_BYTES, SUMMARY_OLDER_TRANSCRIPT_BYTES, transcriptAutoFillBudget, TRANSCRIPT_REVEAL_FALLBACK_MS } from "../services/transcriptPaging";
 import { utf8Bytes } from "../lib/BoundedLruCache";
@@ -116,15 +116,10 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
   const hasProjectedSegments = [...segments.current.values()].some(w => Boolean(normalizeTranscriptProjection(w)));
   const hasFullLoaded = segments.current.size > 0 && !hasSummarySegments;
   const useSummaryOnly = (Boolean(cardsCollapsed) || cardsTransition === "expanding") && !fullRequested && !hasFullLoaded;
-  const targetProjectionFor = useCallback((planningId: string, existing?: TranscriptWindow): TranscriptProjectionMode | undefined => {
-    if (fullRequested) return undefined;
-    const existingProj = normalizeTranscriptProjection(existing);
-    if (useSummaryOnly) {
-      return existing && existingProj !== "summary" ? existingProj : "summary";
-    }
-    if (existing && existingProj === undefined) return undefined;
-    return planningId !== activeLiveId && !cardsUnsupported ? "cards" : undefined;
-  }, [fullRequested, useSummaryOnly, activeLiveId, cardsUnsupported]);
+  const targetProjectionFor = useCallback((planningId: string, existing?: TranscriptWindow) =>
+    targetTranscriptProjection(existing, {
+      full: fullRequested, summary: useSummaryOnly, cards: planningId !== activeLiveId && !cardsUnsupported,
+    }), [fullRequested, useSummaryOnly, activeLiveId, cardsUnsupported]);
   useEffect(() => {
     if (!cardsCollapsed) setFullRequested(false);
   }, [cardsCollapsed]);
@@ -289,7 +284,7 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
   const upgradeLivePlanningSummaryToFull = useStableCallback((syncCommit: boolean): Promise<void> | undefined => {
     if (!activeLiveId) return undefined;
     const seg = segments.current.get(activeLiveId);
-    if (!seg || normalizeTranscriptProjection(seg) !== "summary") return undefined;
+    if (!seg || seg.keepProjection || normalizeTranscriptProjection(seg) !== "summary") return undefined;
     const commitWin = (id: string, win: TranscriptWindow) => {
       if (syncCommit) {
         try { flushSync(() => publish(id, win)); }
@@ -299,7 +294,7 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
       }
     };
     const cachedLive = transcriptFromCache(planningTranscriptCache.get(planningTranscriptKey(runId, activeLiveId, false)));
-    if (cachedLive && cachedLive.end >= seg.end) {
+    if (cachedLive && coversTranscriptWindow(cachedLive, seg)) {
       commitWin(activeLiveId, cachedLive);
       return undefined;
     }
@@ -317,8 +312,9 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
       .then(page => {
         if (signal.aborted || page.planningId !== targetId || page.role !== "planner") return;
         const win = windowFromPage(page, false);
-        if (normalizeTranscriptProjection(win) === undefined) {
-          commitWin(targetId, win);
+        const latest = segments.current.get(targetId);
+        if (latest && normalizeTranscriptProjection(latest) === "summary" && win.end >= latest.end && !normalizeTranscriptProjection(win)) {
+          commitWin(targetId, retainTranscriptCoverage(win, latest));
         }
       })
       .catch(() => { /* Best-effort live upgrade; normal polling runs on idle. */ })
@@ -363,7 +359,7 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
     const targets = planningIds.filter(id => {
       if (id === activeLiveId) return false;
       const seg = segments.current.get(id);
-      if (!seg || normalizeTranscriptProjection(seg) !== "summary") return false;
+      if (!seg || seg.keepProjection || normalizeTranscriptProjection(seg) !== "summary") return false;
       const proj: TranscriptProjectionMode | undefined = !cardsUnsupported ? "cards" : undefined;
       return !planningTranscriptCache.get(planningTranscriptKey(runId, id, proj ?? false))
         && !planningTranscriptCache.get(planningTranscriptKey(runId, id, false));
@@ -381,12 +377,16 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
           const win = windowFromPage(page, !page.running);
           const actualProj = normalizeTranscriptProjection(win);
           if (proj === "cards" && actualProj !== "cards") setCardsUnsupported(true);
-          planningTranscriptCache.set(planningTranscriptKey(runId, id, actualProj ?? false), cacheTranscriptWindow(win));
+          const latest = segments.current.get(id);
+          if (normalizeTranscriptProjection(latest) !== "summary") return;
+          const upgrade = retainTranscriptCoverage(win, latest);
+          if (upgrade !== win) publish(id, upgrade);
+          else planningTranscriptCache.set(planningTranscriptKey(runId, id, actualProj ?? false), cacheTranscriptWindow(win));
         })
         .catch(() => { /* Best-effort transition prefetch. */ });
     }
     return () => abort.abort();
-  }, [cardsTransition, key, runId, activeLiveId, cardsUnsupported, lifetime, upgradeLivePlanningSummaryToFull]);
+  }, [cardsTransition, key, runId, activeLiveId, cardsUnsupported, lifetime, publish, upgradeLivePlanningSummaryToFull]);
 
   // Planner turns are separate logs. Without this, opening a reviewed Run
   // whose latest turn fills two viewports would mount only the review and hide
@@ -482,7 +482,8 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
           if (!sameMode) {
             const targetCached = transcriptFromCache(planningTranscriptCache.get(planningTranscriptKey(runId, planningId, targetProj ?? false)))
               ?? (targetProj === "cards" ? transcriptFromCache(planningTranscriptCache.get(planningTranscriptKey(runId, planningId, false))) : null);
-            if (targetCached && (normalizeTranscriptProjection(targetCached) === targetProj || (targetProj === "cards" && normalizeTranscriptProjection(targetCached) === undefined))) {
+            if (targetCached && coversTranscriptWindow(targetCached, existing) &&
+                (normalizeTranscriptProjection(targetCached) === targetProj || (targetProj === "cards" && normalizeTranscriptProjection(targetCached) === undefined))) {
               publish(planningId, targetCached);
               if (planningId !== liveId && targetCached.settled && targetCached.end === targetCached.total) continue;
             }
@@ -516,7 +517,11 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
           const canAppend = currentSameMode !== undefined && latest !== undefined && normalizeTranscriptProjection(latest) === pageProj;
           const next = canAppend
             ? appendTranscriptPage(latest, page, settled)
-            : windowFromPage(page, settled);
+            : retainTranscriptCoverage(windowFromPage(page, settled), latest);
+          if (!canAppend && next.keepProjection) {
+            publish(planningId, next);
+            continue;
+          }
           if (targetProj === "summary" && pageProj !== "summary") setFullRequested(true);
           if (targetProj === "cards" && pageProj !== "cards") setCardsUnsupported(true);
           if (!currentSameMode) {

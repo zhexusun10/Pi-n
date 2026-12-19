@@ -36,6 +36,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
             nodes: ["change", "other"]
                 .into_iter()
                 .map(|name| Node {
+                    isolated_workspace: None,
                     id: name.into(),
                     task: name.into(),
                 })
@@ -401,10 +402,12 @@ fn parallel_first_batch_materializes_the_plain_directory_once() {
                 original_goal: "test".into(),
                 nodes: vec![
                     Node {
+                        isolated_workspace: None,
                         id: "left".into(),
                         task: "left".into(),
                     },
                     Node {
+                        isolated_workspace: None,
                         id: "right".into(),
                         task: "right".into(),
                     },

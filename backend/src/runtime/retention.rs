@@ -372,7 +372,8 @@ impl Runtime {
         let Some(config) = self.state.config.as_ref() else {
             return 0;
         };
-        if !config.isolate_parallel_nodes {
+        let planned = self.state.planner_workspaces();
+        if !planned && !config.isolate_parallel_nodes {
             return 0;
         }
         let ready: Vec<&str> = self
@@ -381,6 +382,9 @@ impl Runtime {
             .nodes
             .iter()
             .filter(|node| {
+                if planned && node.isolated_workspace != Some(true) {
+                    return false;
+                }
                 let Some(state) = self.state.nodes.get(&node.id) else {
                     return false;
                 };
@@ -399,7 +403,7 @@ impl Runtime {
             })
             .map(|node| node.id.as_str())
             .collect();
-        if config.isolates_batch(ready.len()) {
+        if planned || config.isolates_batch(ready.len()) {
             ready.len()
         } else {
             ready

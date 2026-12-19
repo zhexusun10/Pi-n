@@ -154,7 +154,8 @@ export function useConversationEdits({
 
     const isPlannerHistoryInitial = routeType === "graph" && !targetMsg.node &&
       targetMsg.piMessageTimestamp === undefined && targetMsg.id.startsWith("planner-history-") &&
-      stripNodePrefix(targetMsg.text) === state.graph.originalGoal.trim();
+      stripNodePrefix(targetMsg.text) === state.graph.originalGoal.trim() &&
+      !state.events.some(event => event.type === "conversation_branched" && event.planner_history_bytes !== undefined);
     const isInitialGoal = targetMsg.id === "msg-initial-goal" || isPlannerHistoryInitial || (!targetMsg.node && (
       (sessionEntries.length > 0 && sessionEntries[0].id === targetMsg.id) ||
       effectiveMessages[0]?.id === targetMsg.id

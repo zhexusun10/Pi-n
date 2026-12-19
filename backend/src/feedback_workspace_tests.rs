@@ -40,6 +40,7 @@ fn graph(names: &[&str]) -> Graph {
         nodes: names
             .iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: (*name).into(),
                 task: (*name).into(),
             })
@@ -809,6 +810,7 @@ fn fan_in_tracked_file_conflict_invokes_git_merger() {
         nodes: ["left", "right", "join"]
             .iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: (*name).into(),
                 task: (*name).into(),
             })

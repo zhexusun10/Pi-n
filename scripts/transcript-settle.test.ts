@@ -103,6 +103,7 @@ test("steered Bash stays live through follow-ups and replay without rewriting th
   assert.ok(render(waiting.slice(2), false).includes(t("后台执行中…")), "tail starts after launch");
   assert.equal(render([...waiting, { type: "pi_n_process_exited" }], false).match(/tool-status interrupted/g)?.length, 2);
   const complete = render([...waiting, end, promoted], false);
+  assert.equal(complete.match(/tool-status background/g)?.length, 1);
   assert.equal(complete.match(/tool-status success/g)?.length, 1);
   assert.doesNotMatch(complete, /tool-status running/);
 

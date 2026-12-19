@@ -667,7 +667,7 @@ test("workspace removal commits backend deletion before pruning indexes and surv
   }
 });
 
-test("Compile reaches the plan with isolated workspaces enabled without a size warning", { timeout: 30_000 }, async () => {
+test("Compile reaches the plan without restoring retired workspace settings or showing a size warning", { timeout: 30_000 }, async () => {
   const repository = "C:\\Projects\\Alpha";
   let config = { repository, model: "test/model", maxParallel: 1, maxFeedback: 3, isolateParallelNodes: true };
   const empty = {
@@ -751,7 +751,7 @@ test("Compile reaches the plan with isolated workspaces enabled without a size w
     await page.locator('.task-node[data-node-id="task"]').waitFor();
     assert.equal(planRequests.length, 1);
     assert.equal(planRequests[0].mode, "graph");
-    assert.equal(planRequests[0].config.isolateParallelNodes, true);
+    assert.ok(!("isolateParallelNodes" in planRequests[0].config));
     assert.equal(await alert.count(), 0);
     assert.deepEqual(errors, []);
   } finally {

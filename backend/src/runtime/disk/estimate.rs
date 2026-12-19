@@ -11,11 +11,19 @@ pub(in crate::runtime) struct Inputs {
 }
 
 impl Inputs {
-    pub fn for_batch(runtime: &Runtime, ready: &[Node], alternatives: &[Node]) -> Self {
+    pub fn for_batch(
+        runtime: &Runtime,
+        ready: &[Node],
+        alternatives: &[Node],
+        planned_private: Option<&BTreeSet<String>>,
+    ) -> Self {
         let state = &runtime.state;
         let mut nodes = BTreeMap::new();
         let mut can_reuse = false;
         for node in ready.iter().chain(alternatives) {
+            if planned_private.is_some_and(|ids| !ids.contains(&node.id)) {
+                continue;
+            }
             let current = &state.nodes[&node.id];
             // Only rule out reuse for new roots. Continuations and handoffs
             // need the scheduler's physical ownership checks first.
@@ -28,12 +36,16 @@ impl Inputs {
             if let Some(head) = &current.head {
                 heads.insert(head.clone());
             }
+            heads.extend(current.feedback_inputs.values().cloned());
             if let Some(feedback) = &current.feedback_workspace {
                 heads.extend(feedback.sources().map(|source| source.head));
             }
         }
         for edge in state.graph.edges.iter().filter(|edge| !edge.feedback) {
             if let Some(heads) = nodes.get_mut(&edge.to) {
+                if state.nodes[&edge.to].standalone_followup() {
+                    continue;
+                }
                 can_reuse = true;
                 if let Some(head) = &state.nodes[&edge.from].head {
                     heads.insert(head.clone());

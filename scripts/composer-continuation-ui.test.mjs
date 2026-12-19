@@ -79,6 +79,27 @@ test("empty composer continues without submitting a message; drafts and stop ret
       assert.equal(await page.getByTestId("calls").textContent(), action,
         `${mode} recovery uses the existing lifecycle action once, without a user message`);
     }
+    for (const writeback of ["overlap", "disjoint"]) {
+      await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__node-continuation?mode=graph&writeback=${writeback}`);
+      await page.locator(".pane-bottom-chat textarea").waitFor();
+      assert.equal(await continueButton.count(), writeback === "disjoint" ? 1 : 0,
+        "node retry follows backend eligibility during publication");
+      if (writeback === "disjoint") {
+        await continueButton.click();
+        assert.equal(await page.getByTestId("calls").textContent(), "resume_node:task");
+      }
+    }
+    for (const writer of ["private", "shared", "input"]) {
+      await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__node-continuation?mode=publication-main&writer=${writer}`);
+      await page.locator(".pane-bottom-chat textarea").waitFor();
+      const retry = page.getByRole("button", { name: "重试回写", exact: true });
+      assert.equal(await retry.isEnabled(), writer === "private", `footer retry with ${writer} writer`);
+      assert.equal(await continueButton.count(), writer === "private" ? 1 : 0, `composer retry with ${writer} writer`);
+      if (writer === "private") {
+        await continueButton.click();
+        assert.equal(await page.getByTestId("calls").textContent(), "retry_publication");
+      }
+    }
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__node-continuation?mode=node-merger&paused=1`);
     assert.equal(await page.getByRole("button", { name: "继续当前 Agent（不会追加消息）" }).count(), 0,
       "a Merger composer cannot bypass the backend's per-node recovery hint");

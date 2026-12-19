@@ -28,7 +28,7 @@ async function readLog(read: (offset: number, limit: number, end?: number) => Pr
   return chunks.join("");
 }
 
-function humanTurns(snapshot: Snapshot) {
+function humanTurns(snapshot: Snapshot, transferred: boolean) {
   const turns = [{ text: snapshot.graph.originalGoal, time: 0 }];
   const review = reviewPlanningIds(snapshot.events);
   const withdrawnSequences = new Set(snapshot.events.filter(e => e.type === "steers_withdrawn")
@@ -42,7 +42,11 @@ function humanTurns(snapshot: Snapshot) {
     if ((e.type === "steered" && withdrawnSequences.has(e.sequence)) ||
       (e.type === "planner_steer_submitted" && e.request_id && withdrawnPlannerIds.has(e.request_id))) continue;
     if (e.planning?.goal && !review.has(e.planning.planningId) && !seenPlanning.has(e.planning.planningId)) {
-      if (seenPlanning.size || e.planning.goal !== snapshot.graph.originalGoal) turns.push({ text: e.planning.goal, time: e.timestamp });
+      // A transferred Run's opening was in Direct. Its first Planner goal
+      // is always a separate instruction, even if the text is repeated.
+      if (transferred || seenPlanning.size || e.planning.goal !== snapshot.graph.originalGoal) {
+        turns.push({ text: e.planning.goal, time: e.timestamp });
+      }
       seenPlanning.add(e.planning.planningId);
     }
     if (e.instruction && (["steered", "node_messaged", "planner_steer_submitted", "merger_continued"].includes(e.type) ||
@@ -62,10 +66,13 @@ function humanTurns(snapshot: Snapshot) {
 async function renderConversation(id: string, trace: boolean) {
   const snapshot = await runtimeService.exportHistory(id);
   if (snapshot.runId !== id) throw new Error(t("执行记录与请求不匹配"));
-  const turns = trace ? [] : humanTurns(snapshot);
+  const branch = snapshot.events.find(event => event.type === "conversation_branched");
+  const inheritedId = branch?.execution_id;
+  const transferred = branch?.planner_history_bytes !== undefined;
+  const turns = trace ? [] : humanTurns(snapshot, transferred);
   const messages = turns.map(({ text, time }) => ({ role: "User", text: ambientHookSummary(text), time }));
-  const remaining = [...turns];
-  const inheritedId = snapshot.events.find(event => event.type === "conversation_branched")?.execution_id;
+  // The Direct header isn't a receipt for a later Planner reply.
+  const remaining = transferred ? turns.filter(turn => turn.time !== 0) : [...turns];
   const logs: { kind: string; id: string; content: string }[] = [];
   const add = (kind: string, source: string, content: string, time: number) => {
     if (trace) { logs.push({ kind, id: source, content }); return; }
@@ -90,6 +97,14 @@ async function renderConversation(id: string, trace: boolean) {
       } else if (item.role === "assistant") messages.push({ role: "Assistant", text: item.content, time });
     }
   };
+  const readExecution = (executionId: string, endOffset?: number) => readLog(async (offset, limit, end) => {
+    const page = await runtimeService.getExecutionOutput(id, executionId, offset, undefined, false, false, undefined, limit, end);
+    if (page.runId !== id || page.executionId !== executionId) throw new Error(t("执行记录与请求不匹配"));
+    return page;
+  }, endOffset);
+  if (inheritedId && branch?.planner_history_bytes !== undefined) {
+    add("execution", inheritedId, await readExecution(inheritedId, branch.planner_history_bytes), branch.timestamp);
+  }
   const planners = new Set(plannerTurnIds(snapshot.events));
   if (snapshot.planningId || snapshot.planning?.planningId) planners.add((snapshot.planningId || snapshot.planning?.planningId)!);
   if (trace) {
@@ -109,11 +124,7 @@ async function renderConversation(id: string, trace: boolean) {
   const attempts: ConversationExecution[] = trace ? [...snapshot.executions] :
     [...new Set(snapshot.executions.map(exec => exec.node))].flatMap(node => nodeConversationExecutions(snapshot, node));
   for (const exec of [...attempts, ...(snapshot.mergers ?? [])] as ConversationExecution[]) {
-    const content = await readLog(async (offset, limit, end) => {
-      const page = await runtimeService.getExecutionOutput(id, exec.id, offset, undefined, false, false, undefined, limit, end);
-      if (page.runId !== id || page.executionId !== exec.id) throw new Error(t("执行记录与请求不匹配"));
-      return page;
-    }, exec.historyEndOffset);
+    const content = await readExecution(exec.id, exec.historyEndOffset);
     // A retained edit prefix must never fall back to the uncut attempt's output.
     add("execution", exec.id, exec.historyEndOffset === undefined ? content || exec.output || "" : content, exec.startedAt);
   }

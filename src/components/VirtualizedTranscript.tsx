@@ -20,6 +20,8 @@ import { CodeModeViews } from "./ToolCallCard";
 import { TranscriptStreamOrder } from "./TranscriptStreamOrder";
 import type { CardsTransitionPhase } from "./ActivitySummaryRow";
 import { markCardsPresented } from "../services/cardAnimations";
+import { TranscriptCatchUp } from "../hooks/useTranscriptCatchUp";
+import { useAutoExpandCot } from "../services/displayPreferences";
 import { TRANSCRIPT_VIEWPORT_BUFFER } from "../services/transcriptPaging";
 import { observeElementResize } from "../services/sharedResizeObserver";
 import type { InlineSteerAttachment, LiveSteerMarker } from "../lib/pendingSteers";
@@ -143,7 +145,7 @@ const TRANSCRIPT_BOTTOM_THRESHOLD = 20;
  * collapsed across full and prepended parses). */
 function annotateSegmentItems(
   items: TranscriptItem[], previousItems: TranscriptItem[],
-  mode: "live" | "prepend" | "fresh", settled: boolean, inline: boolean,
+  mode: "live" | "prepend" | "fresh", allowAppear: boolean, inline: boolean,
   liveThinkingIds: Set<string>, liveThinkingKeys: Set<string>,
   suppressInitialAppear = false,
 ): TranscriptItem[] {
@@ -151,11 +153,11 @@ function annotateSegmentItems(
   return items.map(item => {
     const isNewInLiveChunk = previousIds !== null && !previousIds.has(item.id);
     if ((item.type === "thinking" || item.type === "tool_call" || item.type === "compaction" || item.type === "notice") && item.animateAppear === undefined) {
-      const shouldAnimate = !settled && (inline || suppressInitialAppear ? isNewInLiveChunk : (item.status === "running" || isNewInLiveChunk));
+      const shouldAnimate = allowAppear && (inline || suppressInitialAppear ? isNewInLiveChunk : (item.status === "running" || isNewInLiveChunk));
       item = { ...item, animateAppear: shouldAnimate };
     }
     if (item.role === "user" && item.animateAppear === undefined) {
-      item = { ...item, animateAppear: !settled && previousItems.length > 0 && isNewInLiveChunk };
+      item = { ...item, animateAppear: allowAppear && previousItems.length > 0 && isNewInLiveChunk };
     }
     if (item.type !== "thinking") return item;
     const key = `${item.thinkingContentIndex ?? 0}_${item.content?.trim() || ""}`;
@@ -240,6 +242,11 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
 }) => {
   const [editingUser, setEditingUser] = useState<string | null>(null);
   const [userDraft, setUserDraft] = useState("");
+  const autoExpandCot = useAutoExpandCot();
+  // Catch-up pages append to a cached window just like live output. Record
+  // their provenance now, even for cards that virtualize into view later.
+  const catchingUp = React.useContext(TranscriptCatchUp);
+  const allowAppear = !settled && !catchingUp;
   const animateNotices = showNotices === undefined && cardsTransition !== "idle";
   const effectiveShowNotices = showNotices ?? (!cardsCollapsed || animateNotices);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -402,7 +409,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
         if (cached) {
           Object.assign(state, cached.state);
           state.parsedChars = cached.parsedChars;
-          state.items = annotateSegmentItems(cached.items, [], "fresh", settled, inline,
+          state.items = annotateSegmentItems(cached.items, [], "fresh", allowAppear, inline,
             liveThinkingIdsRef.current, liveThinkingKeysRef.current, suppressInitialAppear);
           state.pendingTools = new Map(state.items.filter(item => item.type === "tool_call" && item.status === "running" && item.toolCallId)
             .map(item => [item.toolCallId!, item]));
@@ -415,7 +422,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
           const parsed = parseTranscriptChunkLines(lines, [], state.pendingTools, state, segmentOptions);
           state.byteOffset = parsed.endByteOffset;
           state.parsedChars = lastNewline + 1;
-          state.items = annotateSegmentItems(parsed.currentItems, [], "fresh", settled, inline,
+          state.items = annotateSegmentItems(parsed.currentItems, [], "fresh", allowAppear, inline,
             liveThinkingIdsRef.current, liveThinkingKeysRef.current, suppressInitialAppear);
         }
         changed = true;
@@ -468,7 +475,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
           const lines = chunkToProcess.slice(0, lastNewline).split("\n");
           const items = parsePrependedTranscriptChunk(lines, segment.startOffset, previousItems, state.pendingTools, state, segmentOptions);
           const merged = annotateSegmentItems(items, previousItems,
-            "prepend", settled, inline, liveThinkingIdsRef.current, liveThinkingKeysRef.current, suppressInitialAppear);
+            "prepend", allowAppear, inline, liveThinkingIdsRef.current, liveThinkingKeysRef.current, suppressInitialAppear);
           state.items = shareJson(previousItems, merged);
           // The prepended bytes end exactly where the old window began, so the
           // old parse cursor stays valid after shifting by the prepend length.
@@ -488,7 +495,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
               state.pendingTools, state, segmentOptions);
             state.byteOffset = parsed.endByteOffset;
             state.parsedChars += chunk.length;
-            state.items = annotateSegmentItems(parsed.currentItems, previousItems, "live", settled, inline,
+            state.items = annotateSegmentItems(parsed.currentItems, previousItems, "live", allowAppear, inline,
               liveThinkingIdsRef.current, liveThinkingKeysRef.current, suppressInitialAppear);
             if ((state.source === liveSource || state.source === previousLiveSource) &&
                 hasNewAssistantText(previousItems, state.items)) liveTextVersionRef.current += 1;
@@ -621,7 +628,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
         userMessageStartsRef.current = state.userMessageStarts;
         compactingRef.current = state.compacting;
         noticeTrackerRef.current = state.noticeTracker ?? {};
-        itemsRef.current = annotateSegmentItems(cached.items, [], "fresh", settled, inline,
+        itemsRef.current = annotateSegmentItems(cached.items, [], "fresh", allowAppear, inline,
           liveThinkingIdsRef.current, liveThinkingKeysRef.current, suppressInitialAppear);
         for (const item of itemsRef.current) if (item.type === "thinking" && item.status === "running") {
           liveThinkingIdsRef.current.add(item.id);
@@ -697,11 +704,11 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       if (isIncrementalLive && previousItems[index] === item) return item;
       const isNewInLiveChunk = isIncrementalLive && !previousIds!.has(item.id);
       if ((item.type === "thinking" || item.type === "tool_call" || item.type === "compaction" || item.type === "notice") && item.animateAppear === undefined) {
-        const shouldAnimate = !settled && (inline || suppressInitialAppear ? isNewInLiveChunk : (item.status === "running" || isNewInLiveChunk));
+        const shouldAnimate = allowAppear && (inline || suppressInitialAppear ? isNewInLiveChunk : (item.status === "running" || isNewInLiveChunk));
         item = { ...item, animateAppear: shouldAnimate };
       }
       if (item.role === "user" && item.animateAppear === undefined) {
-        item = { ...item, animateAppear: !settled && previousItems.length > 0 && isNewInLiveChunk };
+        item = { ...item, animateAppear: allowAppear && previousItems.length > 0 && isNewInLiveChunk };
       }
       if (item.type !== "thinking") return item;
       const key = `${item.thinkingContentIndex ?? 0}_${item.content?.trim() || ""}`;
@@ -736,7 +743,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
     }
     lastRawOutputRef.current = rawOutput;
     return itemsRef.current !== previousItems;
-  }, [showUserTurns, skipFirstUser, skipLeadingUserTurn, userTurnTextsKey, userTurnRequestIdsKey, executionId, dividerKey, startOffset, settled, liveSource, inline, suppressInitialAppear, parseCacheKey]);
+  }, [showUserTurns, skipFirstUser, skipLeadingUserTurn, userTurnTextsKey, userTurnRequestIdsKey, executionId, dividerKey, startOffset, settled, liveSource, inline, suppressInitialAppear, allowAppear, parseCacheKey]);
 
   const computeCompacting = (): boolean => {
     if (segmentedRef.current) {
@@ -849,7 +856,11 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
   // log omitted the user row, insert the fallback at the revision boundary,
   // without changing the byte offsets or the parser's cached items.
   const projected = useMemo(() => {
-    let rows = settled ? settleInterruptedItems(parsedItems) : parsedItems;
+    // A terminal snapshot can precede the final tool results. Until the last
+    // page arrives, don't mark tools interrupted or expose a lone command
+    // that the next call will replace with a compact count.
+    const outputComplete = settled && !pendingReply;
+    let rows = outputComplete ? settleInterruptedItems(parsedItems) : parsedItems;
     const starts = new Map(segmentStartsRef.current);
     const insertions: Array<{ index: number; rows: TranscriptItem[] }> = [];
     let added = 0;
@@ -882,7 +893,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       ? (firstSegmentSource ? (segmentStatesRef.current.get(firstSegmentSource)?.startOffset ?? 0) > 0 : false)
       : startOffset > 0;
     const raw = visibleTranscriptRows(rows, starts, {
-      collapseCards: cardsCollapsed, live: !settled, pendingReply, canPrepend, showNotices: effectiveShowNotices, animateNotices,
+      collapseCards: cardsCollapsed, live: !outputComplete, pendingReply, canPrepend, showNotices: effectiveShowNotices, animateNotices,
     });
     if (!cardsCollapsed || previousSummariesRef.current.length === 0) return raw;
     const stabilized = stabilizeActivitySummaryIds(raw.rows, previousSummariesRef.current);
@@ -914,7 +925,11 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
     if (!onHydrateItems) return;
     const needed: TranscriptItem[] = [];
     const consider = (item: TranscriptItem) => {
-      if (!item.bodyOmitted || item.hydrating || !expandedRows.current.get(item.id)) return;
+      if (!item.bodyOmitted || item.hydrating) return;
+      // A wide summary can remain mounted in detailed mode. A live thinking
+      // card may already be open when its omitted final body arrives.
+      const autoOpen = item.type === "thinking" && autoExpandCot && item.defaultExpanded;
+      if (!(expandedRows.current.get(item.id) ?? autoOpen)) return;
       const ranges = itemHydrationRanges(item);
       if (ranges.length === 0) return;
       const key = hydrationKeyForItem(item) ?? item.id;
@@ -939,7 +954,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       }
     }
     if (needed.length > 0) onHydrateItems(needed);
-  }, [items, onHydrateItems, expansionVersion]);
+  }, [items, onHydrateItems, expansionVersion, autoExpandCot]);
   // Missing revisions keep a boundary before the next loaded revision, even
   // when their rows have not loaded or have been virtualized out of the DOM.
   const sourceStarts: Array<{ source: string; index: number }> = [];

@@ -128,7 +128,12 @@ export function SettingsSelect<T extends string>({ id, menuClassName, label, val
       disabled={disabled || !initial} aria-label={label} aria-describedby={`${listId}-value`}
       aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined}
       aria-activedescendant={open ? `${listId}-${activeIndex}` : undefined}
-      onKeyDown={onKeyDown} onBlur={() => setActive(null)} onClick={event => {
+      onKeyDown={onKeyDown} onBlur={() => setActive(null)}
+      onMouseDown={event => {
+        // WebKit can blur the trigger before click, closing the menu only to reopen it.
+        if (open && event.button === 0) event.preventDefault();
+      }}
+      onClick={event => {
         event.currentTarget.focus({ preventScroll: true });
         setActive(open ? null : initial.value);
       }}>

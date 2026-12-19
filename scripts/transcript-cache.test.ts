@@ -375,6 +375,26 @@ test("reply end times survive replay without changing checkpoint identities", ()
   assert.ok(items.every(item => item.reply?.checkpoint?.timestamp === 10));
 });
 
+test("compact tool summaries wait for the final output page before showing inline details", () => {
+  const command = "rg -n some_long_argument src/services/transcriptLayout.ts";
+  const call = (id: string) => [
+    { type: "tool_execution_start", toolCallId: id, toolName: "bash", args: { command } },
+    { type: "tool_execution_end", toolCallId: id, toolName: "bash", result: { content: [] } },
+  ].map(event => JSON.stringify(event) + "\n").join("");
+  const render = (output: string, awaitingOutput: boolean) => renderToStaticMarkup(createElement(VirtualizedTranscript, {
+    output, inline: true, cardsCollapsed: true, settled: true, awaitingOutput,
+  }));
+  const pending = render(call("a"), true);
+  assert.match(pending, /activity-summary-text/);
+  assert.ok(!pending.includes(command));
+  assert.ok(!render(call("a") + call("b"), false).includes(command));
+  assert.ok(render(call("a"), false).includes(command));
+
+  const writing = JSON.stringify({ type: "tool_execution_start", toolCallId: "w", toolName: "write", args: { path: "new.ts" } }) + "\n";
+  assert.match(render(writing, true), /aria-busy="true"/);
+  assert.doesNotMatch(render(writing, false), /aria-busy="true"/);
+});
+
 test("/goal reviews and background Bash wakes show reply actions only after the visible turn finishes", () => {
   const line = (event: unknown) => JSON.stringify(event) + "\n";
   const answer = (timestamp: number, text: string) => line({ type: "message_end", message: {

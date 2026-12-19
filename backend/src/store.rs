@@ -1548,7 +1548,7 @@ mod load_snapshot_tests {
             "repository": "repo", "model": "test/model"
         })).unwrap();
         store.append(&mut state, EventKind::Created {
-            graph: Graph { nodes: vec![crate::model::Node { id: "task".into(), task: "work".into() }],
+            graph: Graph { nodes: vec![crate::model::Node { isolated_workspace: None, id: "task".into(), task: "work".into() }],
                 ..Default::default() }, config, planning_id: None, planning: None,
         }).unwrap();
         let execution = |id: &str, bytes: usize| serde_json::from_value(serde_json::json!({

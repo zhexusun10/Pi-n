@@ -126,10 +126,7 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                         node.result = None;
                         node.error = None;
                         node.baseline_head = None;
-                        node.feedback_workspace = None;
                         node.clear_turn_directive();
-                        node.continuation = false;
-                        node.shared_workspace = false;
                     }
                 }
                 state.publication = None;
@@ -254,27 +251,27 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
         EventKind::ExecutionBatchStarted {
             nodes, isolated, ..
         } => {
-            let source_followup = !isolated
-                && !nodes.is_empty()
+            let followup = !nodes.is_empty()
                 && nodes.iter().all(|name| {
-                    state.nodes.get(name).is_some_and(|node| {
-                        node.pending_messages
-                            .first()
-                            .is_some_and(|message| message.source_direct)
-                            || (node.continuation || node.edit_execution_id.is_some())
-                                && node.source_direct_recovery
-                    })
+                    state
+                        .nodes
+                        .get(name)
+                        .is_some_and(NodeState::standalone_followup)
                 });
+            // A private follow-up still owes a write-back, but it does not
+            // reopen the graph. Do not hide fresh work added by a revision.
+            let standalone = followup && state.planner_workspaces() && state.only_standalone_work();
             state.isolated_workspaces = Some(*isolated);
-            if !(source_followup
-                && state
+            if *isolated
+                || !followup
+                || state
                     .publication
                     .as_ref()
-                    .is_some_and(|publication| publication.status == "completed"))
+                    .is_none_or(|p| p.status != "completed")
             {
                 state.publication = None;
             }
-            state.phase = "running".into();
+            state.phase = if standalone { "followup" } else { "running" }.into();
         }
         EventKind::BatchHandoffRequested {
             recovery_execution_ids,
@@ -467,21 +464,28 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             fresh_restart,
         } => {
             let node = state.nodes.get_mut(&execution.node).unwrap();
-            let source_direct = ((node.continuation || node.edit_execution_id.is_some())
-                && node.source_direct_recovery)
-                || node.pending_messages.iter().any(|message| {
-                    message.source_direct
-                        && message_sequences
-                            .as_ref()
-                            .is_some_and(|sequences| sequences.contains(&message.sequence))
+            // Only messages claimed by this execution contribute to its intent.
+            let mut standalone = node.source_direct_recovery;
+            if let Some(sequences) = message_sequences {
+                let claimed = node.pending_messages.extract_if(.., |message| {
+                    let take = sequences.contains(&message.sequence);
+                    standalone |= take && message.source_direct;
+                    take
                 });
-            node.pending_messages.retain(|message| {
-                message_sequences
-                    .as_ref()
-                    .is_none_or(|sequences| !sequences.contains(&message.sequence))
-            });
+                if node.feedback_inputs.is_empty() {
+                    claimed.for_each(drop);
+                } else {
+                    node.feedback_claims.extend(claimed);
+                }
+            }
+            if standalone {
+                state.standalone_execution_ids.insert(execution.id.clone());
+            }
             node.source_direct_recovery = false;
-            if source_direct && state.isolated_workspaces == Some(false) {
+            if standalone
+                && state.isolated_workspaces == Some(false)
+                && !state.graph.planner_workspaces()
+            {
                 state.phase = "followup".into();
             }
             // Refilling a private batch does not end the active Planner draft.
@@ -516,6 +520,9 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             state.executions.push(execution.clone());
             if state.phase == "needs_attention" {
                 state.phase = if state.paused { "paused" } else { "running" }.into();
+            }
+            if standalone {
+                return true;
             }
             // Running an upstream node removes the reason its dependency
             // descendants were blocked: they return to waiting and the
@@ -735,11 +742,17 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                 });
             if let Some((node_name, lineage, result)) = completed {
                 if !superseded {
+                    // Shared writers return no commit. Two empty heads cannot
+                    // prove that an in-graph edit left downstream inputs intact.
+                    // Standalone post-delivery turns have no baseline at all.
                     let changed = state
                         .nodes
                         .get(&node_name)
                         .and_then(|node| node.baseline_head.as_deref())
-                        .is_some_and(|baseline| baseline != head.as_str());
+                        .is_some_and(|baseline| {
+                            baseline != head.as_str()
+                                || (head.is_empty() && state.planner_workspaces())
+                        });
                     let dependents: Vec<String> =
                         if changed && !state.nodes[&node_name].shared_workspace {
                             crate::compiler::downstream(&state.graph, &node_name)
@@ -749,6 +762,7 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                         } else {
                             Vec::new()
                         };
+                    state.record_feedback_dependencies(&node_name, head);
                     if let Some(node) = state.nodes.get_mut(&node_name) {
                         node.status = "completed".into();
                         node.head = Some(head.clone());
@@ -757,6 +771,7 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                         node.baseline_head = None;
                         node.shared_workspace = false;
                         node.feedback_workspace = None;
+                        node.clear_feedback_inputs();
                         node.feedback_continuation = None;
                     }
                     // A downstream execution on the inherited workspace advances
@@ -784,15 +799,17 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                             node.status = if unstarted { "waiting" } else { "dirty" }.into();
                             node.error = None;
                             node.head = None;
+                            node.result = None;
                             node.baseline_head = None;
                             node.clear_turn_directive();
-                            node.feedback_workspace = None;
                             if !unstarted {
                                 node.revision += 1;
                             }
                         }
                     }
-                    if changed {
+                    // An independent private follow-up may finish while a
+                    // source handoff is running or awaiting explicit retry.
+                    if changed && state.batch_handoff.is_none() {
                         state.publication = None;
                     }
                     // A request accepted while this writer was still active is
@@ -845,6 +862,21 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                     metrics.clone(),
                 );
             }
+            // A later preparation-only retry must never resurrect messages
+            // from an earlier attempt that reached the model.
+            if !superseded && !state.nodes[node].feedback_claims.is_empty() {
+                // The current Failed event is appended after projection.
+                let unstarted = state.executions.iter().rev()
+                    .find(|e| Some(&e.id) == execution_id.as_ref())
+                    .is_some_and(|e| {
+                        e.pid.is_none() && e.output_bytes == 0
+                            && (error.kind() == FailureKind::SessionStart
+                                || state.execution_is_preparation_only(e))
+                    });
+                if !unstarted {
+                    state.nodes.get_mut(node).unwrap().feedback_claims.clear();
+                }
+            }
         }
         EventKind::Blocked { node, error } => {
             let node = state.nodes.get_mut(node).unwrap();
@@ -865,7 +897,6 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             execution.status = "resolved".into();
             execution.completed_at = Some(event.timestamp);
             let target = execution.node.clone();
-            state.publication = None;
             for name in nodes {
                 let never_executed = !state
                     .executions
@@ -885,6 +916,7 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                     node.revision += 1;
                 }
                 if *name == target {
+                    node.source_direct_recovery = state.standalone_execution_ids.contains(execution_id);
                     if let Some(input) = &mut node.feedback_workspace {
                         // A batch is composed in a separate target slot. Its
                         // sender commits remain immutable recovery evidence.
@@ -898,7 +930,12 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                     }
                 }
             }
-            state.phase = if state.paused { "paused" } else { "running" }.into();
+            // Resolving this private preparation does not settle or replace
+            // a different branch's failed handoff. Retry owns its exact heads.
+            if state.phase != "publication_failed" {
+                state.publication = None;
+                state.phase = if state.paused { "paused" } else { "running" }.into();
+            }
         }
         EventKind::FeedbackContinuationQueued { node, continuation } => {
             let node = state
@@ -953,19 +990,17 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                     return true;
                 }
             }
+            let publishing = matches!(state.phase.as_str(), "publishing" | "merging");
             if *source_direct {
-                // Source-direct follow-up: only the target re-runs in the user's
-                // directory. Publication, downstream heads and pending feedback
-                // stay untouched, and the run enters an explicit `followup` phase.
+                // This is a standalone turn even when it will run privately.
+                // Do not replace the phase of an independent write-back.
                 let node = state.nodes.get_mut(target).unwrap();
                 node.status = "dirty".into();
                 node.error = None;
                 if *human {
                     node.revision += 1;
                 }
-                // A source-direct result is not a tracked Git change: keep the
-                // generic `Finished` handler from dirtying descendants or
-                // clearing the publication (an absent baseline means unchanged).
+                // No dependency comparison or downstream invalidation.
                 node.baseline_head = None;
                 node.instruction = instruction.clone();
                 node.instruction_images = images.clone();
@@ -973,13 +1008,18 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                 node.human_instruction = true;
                 node.shared_workspace = false;
                 node.feedback_workspace = None;
-                state.phase = if state.paused { "paused" } else { "followup" }.into();
+                node.clear_feedback_inputs();
+                if !publishing {
+                    state.phase = if state.paused {
+                        "paused"
+                    } else if state.planner_workspaces() && !state.only_standalone_work() {
+                        "running"
+                    } else {
+                        "followup"
+                    }.into();
+                }
                 return true;
             }
-            // Runtime admits only a disjoint retained private writer during
-            // publication. Its message must not cancel the in-flight handoff
-            // or replace the publication generation/phase.
-            let publishing = matches!(state.phase.as_str(), "publishing" | "merging");
             if !publishing {
                 state.publication = None;
             }
@@ -999,23 +1039,36 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                 if name != target {
                     node.head = None;
                     node.baseline_head = None;
+                    node.result = None;
                     node.clear_turn_directive();
-                    node.feedback_workspace = None;
                 }
                 if *human && !unstarted {
                     node.revision += 1;
                 }
             }
+            let dag = state.planner_workspaces();
             let target_node = state.nodes.get_mut(target).unwrap();
             target_node.shared_workspace = false;
             if workspace.is_some() || !*human {
-                target_node.feedback_workspace = workspace.clone();
                 target_node.feedback_continuation = None;
+                target_node.clear_feedback_inputs();
+                target_node.feedback_workspace = None;
+                if let Some(input) = workspace {
+                    if dag {
+                        // Keep the target's own result/session. The feedback
+                        // commits are additional inputs, not a live cwd handoff.
+                        target_node.bind_feedback_inputs(input);
+                    } else {
+                        target_node.head = Some(input.head.clone());
+                        target_node.feedback_workspace = Some(input.clone());
+                    }
+                }
             }
-            if let Some(input) = workspace {
-                target_node.head = Some(input.head.clone());
-            }
-            if human_message {
+            if human_message && !target_node.feedback_inputs.is_empty() {
+                // A failed repair still owns its original reviewer text and
+                // byte boundaries. The new user turn is already in the FIFO.
+                target_node.human_instruction = true;
+            } else if human_message {
                 // A user follow-up continues from the target's current result.
                 // A shared-workspace follow-up already edits the terminal result,
                 // so completed descendants remain valid and are not rescheduled.
@@ -1088,6 +1141,7 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                 node.error = None;
                 node.revision += 1;
                 node.feedback_workspace = None;
+                node.clear_feedback_inputs();
                 node.feedback_continuation = None;
                 node.continuation = false;
                 node.source_direct_recovery = *source_direct && name == target;
@@ -1112,7 +1166,7 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             }
             state.phase = if state.paused {
                 "paused"
-            } else if *source_direct {
+            } else if *source_direct && (!state.planner_workspaces() || state.only_standalone_work()) {
                 "followup"
             } else {
                 "running"
@@ -1281,6 +1335,9 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             // Initial composition leaves its still-running node alone; stale or
             // duplicate completions cannot revive a newer node generation.
             if let Some((name, revision)) = repaired_node {
+                let standalone = state.latest_attempt(&name).is_some_and(|e| {
+                    e.status == "failed" && e.revision == revision && state.is_standalone(e)
+                });
                 if let Some(node) = state.nodes.get_mut(&name) {
                     if node.revision == revision
                         && matches!(node.status.as_str(), "failed" | "blocked")
@@ -1288,6 +1345,7 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                         node.status = "dirty".into();
                         node.error = None;
                         node.revision += 1;
+                        node.source_direct_recovery = standalone;
                         if matches!(state.phase.as_str(), "failed" | "needs_attention") {
                             state.phase = if state.paused { "paused" } else { "running" }.into();
                         }

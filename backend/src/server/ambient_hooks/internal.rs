@@ -662,6 +662,7 @@ console.log(JSON.stringify({match:event.payload.status==='completed',summary:ent
             ..Default::default()
         };
         state.graph.nodes.push(Node {
+            isolated_workspace: None,
             id: "task".into(),
             task: "test".into(),
         });

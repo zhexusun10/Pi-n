@@ -188,7 +188,8 @@ export function EditableUserBubble({
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [imageMenu, setImageMenu] = useState<{ anchor: ContextMenuAnchor; index: number } | null>(null);
   const [visibleChars, setVisibleChars] = useState<number | null>(null);
-  const [editImages, setEditImages] = useState<EditableImageItem[]>([]);
+  // null means the draft hasn't taken over yet; [] means all images were removed.
+  const [editImages, setEditImages] = useState<EditableImageItem[] | null>(null);
   const [pasteError, setPasteError] = useState("");
   const editImagesRef = useRef<EditableImageItem[]>([]);
   const submittingRef = useRef(false);
@@ -219,7 +220,7 @@ export function EditableUserBubble({
   const displayedText = isTruncated ? readText.slice(0, effectiveLimit) + "…" : readText;
 
   const runId = useWorkspaceImageRunId();
-  const staticPreviewImages = useMemo<PreviewImageItem[]>(() =>
+  const staticPreviewImages = useMemo(() =>
     allImages.map((img, idx) => ({
       src: img.data.startsWith("data:") ? img.data : `data:${img.mimeType || "image/png"};base64,${img.data}`,
       runId,
@@ -232,7 +233,9 @@ export function EditableUserBubble({
   );
 
   const previewImages = useMemo<PreviewImageItem[]>(() => {
-    if (!editing) return staticPreviewImages;
+    // Keep the thumbnails mounted through the first editor layout. Removing them
+    // even before paint can clamp scrollTop when the conversation is pinned.
+    if (!editing || !editImages) return staticPreviewImages;
     return editImages.map((item) => ({
       src: item.src,
       runId,
@@ -243,7 +246,7 @@ export function EditableUserBubble({
     }));
   }, [editing, editImages, staticPreviewImages, runId]);
 
-  editImagesRef.current = editImages;
+  editImagesRef.current = editImages ?? [];
 
   useEffect(() => {
     mountedRef.current = true;
@@ -288,29 +291,17 @@ export function EditableUserBubble({
   };
 
   useLayoutEffect(() => {
+    setPasteError("");
     if (editing) {
       setCopied(false);
       setCopyHold(false);
-      setPasteError("");
-      setEditImages((prev) => {
-        revokeEditableImageUrls(prev);
-        return allImages.map((img, idx) => ({
-          id: `existing-${idx}`,
-          kind: "existing",
-          image: img,
-          src: img.data.startsWith("data:") ? img.data : `data:${img.mimeType || "image/png"};base64,${img.data}`,
-          originalPath: resolveOriginalImagePath(img, runId),
-          sessionOriginalKey: imageAttachmentFingerprint(img),
-          alt: img.name || t("图片 {0}", idx + 1),
-          name: img.name,
-        }));
-      });
+      setEditImages(allImages.map((image, idx) => ({
+        ...staticPreviewImages[idx], id: `existing-${idx}`, kind: "existing", image,
+      })));
     } else {
-      setPasteError("");
       setEditImages((prev) => {
-        if (prev.length === 0) return prev;
-        revokeEditableImageUrls(prev);
-        return [];
+        if (prev) revokeEditableImageUrls(prev);
+        return null;
       });
     }
   }, [editing]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -326,7 +317,7 @@ export function EditableUserBubble({
   }, [showEditor]);
 
   // Confirming the original message retries from the same conversation turn.
-  const hasContent = draft.trim().length > 0 || editImages.length > 0;
+  const hasContent = draft.trim().length > 0 || previewImages.length > 0;
 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     if (disabled || submittingRef.current) return;
@@ -401,14 +392,14 @@ export function EditableUserBubble({
     }
 
     if (accepted.length > 0) {
-      setEditImages((prev) => [...prev, ...accepted.map((entry) => entry.item)]);
+      setEditImages((prev) => prev && [...prev, ...accepted.map((entry) => entry.item)]);
       for (const entry of accepted) {
         if (!entry.needsDataUrlFallback) continue;
         const reader = new FileReader();
         reader.onload = () => {
           if (!mountedRef.current) return;
           const dataUrl = typeof reader.result === "string" ? reader.result : "";
-          setEditImages((prev) => prev.map((it) => (
+          setEditImages((prev) => prev && prev.map((it) => (
             it.id === entry.item.id && it.kind === "pasted"
               ? { ...it, src: dataUrl, previewIsObjectUrl: false }
               : it
@@ -424,6 +415,7 @@ export function EditableUserBubble({
     if (submittingRef.current) return;
     setPasteError("");
     setEditImages((prev) => {
+      if (!prev) return prev;
       const target = prev.find((item) => item.id === id);
       if (target) revokeEditableImageUrls([target]);
       const next = prev.filter((item) => item.id !== id);
@@ -560,7 +552,7 @@ export function EditableUserBubble({
                       className="chat-user-image-remove-btn"
                       onClick={(event) => {
                         event.stopPropagation();
-                        const target = editImages[idx];
+                        const target = editImages?.[idx];
                         if (target) handleRemoveEditImage(target.id);
                       }}
                       disabled={submitting}
@@ -694,10 +686,11 @@ export function EditableUserBubble({
             >
               {showCopied ? <Check size={13} /> : <Copy size={13} />}
             </button>
-            {onEdit && !disabled && (
+            {onEdit && (
               <button
                 type="button"
                 className="chat-message-edit-btn"
+                disabled={disabled}
                 onClick={beginEdit}
                 aria-label={t("修改消息并回退重试")}
               >

@@ -90,6 +90,7 @@ if (process.env.PI_N_MODE === 'planner') {
             Graph {
                 original_goal: "Original user goal".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "first".into(),
                     task: "first".into(),
                 }],
@@ -118,7 +119,7 @@ fn after_review_graph_edits_preserve_results_until_inputs_change() {
         let first = rt.jobs().unwrap().remove(0);
         rt.finish(&first.execution, Ok((String::new(), "done".into()))).unwrap();
         let mut next = rt.state.graph.clone();
-        next.nodes.push(Node { id: "next".into(), task: "next".into() });
+        next.nodes.push(Node { isolated_workspace: None, id: "next".into(), task: "next".into() });
         next.edges.push(Edge { from: "first".into(), to: "next".into(), feedback: false });
         rt.revise_graph(next.clone(), Default::default()).unwrap();
         rt.emit(EventKind::PlannerReviewFinished { planning: Default::default(), approval_required: true }).unwrap();
@@ -156,7 +157,7 @@ fn partial_graph_dispatch_drains_the_committed_worker_before_pausing() {
     {
         let mut rt = service.runtime.lock().unwrap();
         let mut next = rt.state.graph.clone();
-        next.nodes.push(Node { id: "sibling".into(), task: "sibling".into() });
+        next.nodes.push(Node { isolated_workspace: None, id: "sibling".into(), task: "sibling".into() });
         rt.revise_graph(next, Default::default()).unwrap();
         rusqlite::Connection::open(rt.root.join("events.sqlite")).unwrap().execute_batch(
             "CREATE TRIGGER fail_second BEFORE INSERT ON events WHEN NEW.kind='started' AND EXISTS(SELECT 1 FROM events WHERE kind='started' AND run_id=NEW.run_id) BEGIN SELECT RAISE(ABORT,'second dispatch failed'); END;"
@@ -1039,6 +1040,7 @@ fn post_task_review_interruption_discards_candidate_and_never_retries_model() {
     runtime.emit(EventKind::PlannerReworkNoteInjected).unwrap();
     let mut candidate = runtime.state.graph.clone();
     candidate.nodes.push(Node {
+        isolated_workspace: None,
         id: "uncommitted".into(),
         task: "uncommitted".into(),
     });

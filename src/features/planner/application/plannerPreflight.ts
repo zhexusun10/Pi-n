@@ -3,15 +3,6 @@ import { planningModelRoles, modelRoles, providerIdForModel, roleModelConfig } f
 import type { Config, PlanMode } from "../../../types";
 import type { ProviderCatalog } from "../../../services/providerAuth";
 
-/** A retry before the first graph commit still belongs to the original Run. */
-export function withRunIsolation(config: Config, original: Config | null): Config {
-  return original ? {
-    ...config,
-    isolateParallelNodes: original.isolateParallelNodes,
-    strictWorkspaceIsolation: original.strictWorkspaceIsolation,
-  } : config;
-}
-
 /** Validation is synchronous: no draft, navigation or request ownership is
  * claimed until the selected repository and required roles pass together. */
 export function plannerPreflight(config: Config, mode: PlanMode, env: Record<string, string>,

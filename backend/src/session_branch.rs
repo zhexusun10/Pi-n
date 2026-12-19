@@ -656,8 +656,15 @@ fn prepare_user_branch(
 
     // /tree can select a node from an abandoned branch, so search the whole
     // durable tree instead of following only the current leaf's parent chain.
+    // A Direct prefix transferred to Compile is read-only. In particular,
+    // an equal-text Planner edit must never branch before the transfer.
+    let inherited = if planner {
+        header["piNInheritedEntries"].as_u64().unwrap_or(0) as usize
+    } else {
+        0
+    };
     let mut matches = Vec::new();
-    for entry in values.iter().skip(1) {
+    for entry in values.iter().skip(1).skip(inherited) {
         let content = user_text(entry);
         let matches_text = content.as_deref().is_some_and(|text| {
             // Pi appends resize hints after the private steer marker.

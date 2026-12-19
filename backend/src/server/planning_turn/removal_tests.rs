@@ -29,11 +29,78 @@ fn graph() -> Graph {
     Graph {
         original_goal: "work".into(),
         nodes: vec![Node {
+            isolated_workspace: None,
             id: "task".into(),
             task: "work".into(),
         }],
         edges: Vec::new(),
     }
+}
+
+#[test]
+fn dag_removing_last_explicit_workspace_preserves_shared_peer_as_previewed() {
+    let temp = tempfile::tempdir().unwrap();
+    let cfg = config(temp.path());
+    let service = primary(&temp.path().join("data"));
+    let mut plan = graph();
+    plan.nodes[0].isolated_workspace = Some(false);
+    plan.nodes.push(Node {
+        id: "manual".into(),
+        task: "manual".into(),
+        isolated_workspace: None,
+    });
+    let id = {
+        let mut rt = service.runtime.lock().unwrap();
+        rt.create(plan.clone(), cfg.clone()).unwrap();
+        rt.set_route("graph").unwrap();
+        rt.approve().unwrap();
+        let jobs = rt.jobs().unwrap();
+        assert_eq!(jobs.len(), 2);
+        for job in jobs {
+            assert!(job.source_direct);
+            if job.execution.node == "task" {
+                rt.finish(&job.execution, Err("failed".into())).unwrap();
+            } else {
+                rt.finish(&job.execution, Ok((String::new(), "done".into())))
+                    .unwrap();
+            }
+        }
+        assert!(rt.jobs().unwrap().is_empty());
+        assert_eq!(rt.state.phase, "needs_attention");
+        plan.nodes.remove(0);
+        assert_eq!(rt.planner_node_statuses(&plan)["manual"], "completed");
+        assert!(rt
+            .planner_revision_context()
+            .invalidated_completed(&plan)
+            .is_empty());
+        rt.state.run_id.clone()
+    };
+    let mut lifecycle = Lifecycle::acquire(&service, true).unwrap();
+    let request = TurnRequest {
+        goal: "delete task".into(),
+        literal_slash: false,
+        config: cfg,
+        mode: "graph",
+        images: None,
+        revision_run_id: Some(id),
+        background_review: false,
+        continue_planning_id: None,
+    };
+    let admitted = admission::admit(&lifecycle, request).unwrap();
+    let turn = preparation::prepare(&lifecycle, admitted).unwrap();
+    let candidate = execution::Candidate {
+        graph: plan,
+        metrics: None,
+    };
+    let state = commit::commit(&mut lifecycle, &turn, candidate).unwrap();
+    assert_eq!(state.graph.nodes[0].isolated_workspace, Some(false));
+    assert_eq!(state.nodes["manual"].status, "completed");
+    let peer = state
+        .executions
+        .iter()
+        .find(|e| e.node == "manual")
+        .unwrap();
+    assert!(!state.superseded_execution_ids.contains(&peer.id));
 }
 
 #[test]

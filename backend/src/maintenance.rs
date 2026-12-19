@@ -571,6 +571,7 @@ mod tests {
                 EventKind::Created {
                     graph: Graph {
                         nodes: vec![crate::model::Node {
+                            isolated_workspace: None,
                             id: "a".into(),
                             task: "work".into(),
                         }],
@@ -628,6 +629,7 @@ mod tests {
                         graph: Graph {
                             original_goal: "stale-test".into(),
                             nodes: vec![crate::model::Node {
+                                isolated_workspace: None,
                                 id: "a".into(),
                                 task: "a".into(),
                             }],

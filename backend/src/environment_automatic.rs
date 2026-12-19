@@ -443,6 +443,7 @@ mod tests {
         let graph = Graph {
             original_goal: "draft policy".into(),
             nodes: vec![Node {
+                isolated_workspace: None,
                 id: "A".into(),
                 task: "business".into(),
             }],

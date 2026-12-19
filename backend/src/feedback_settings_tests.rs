@@ -7,6 +7,7 @@ fn candidate(feedback: bool) -> Graph {
         nodes: ["a", "b", "c"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: format!("Work on {name}"),
             })

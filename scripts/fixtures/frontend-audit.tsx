@@ -84,11 +84,13 @@ function EditorFixture() {
 function BubbleFixture({ withImage = false }: { withImage?: boolean }) {
   const [draft, setDraft] = useState("Edited message");
   const [sent, setSent] = useState<string>();
+  const [disabled, setDisabled] = useState(false);
+  audit.setDisabled = setDisabled;
   const images = withImage ? [{ type: "image" as const, mimeType: "image/png",
     data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }] : undefined;
   audit.calls = audit.calls ?? 0;
   return <div className="chat-message-row user" style={{ maxWidth: 540 }}>
-    <EditableUserBubble text={sent ?? "Initial message"} images={images} timestamp={1} editing={sent === undefined}
+    <EditableUserBubble text={sent ?? "Initial message"} images={images} timestamp={1} editing={sent === undefined} disabled={disabled}
       draft={draft} onDraftChange={setDraft} onEdit={() => setSent(undefined)}
       onCancel={() => { audit.cancels = (audit.cancels ?? 0) + 1; }}
       onSend={async value => {

@@ -322,7 +322,7 @@ fn browser_poll_late_output_recomputes_run_and_node_recovery_hints() {
         runtime.state.run_id = Uuid::new_v4().to_string();
         runtime.state.approved = true;
         runtime.state.phase = "needs_attention".into();
-        runtime.state.graph.nodes.push(Node { id: "task".into(), task: "test".into() });
+        runtime.state.graph.nodes.push(Node { isolated_workspace: None, id: "task".into(), task: "test".into() });
         runtime.state.nodes.insert("task".into(), NodeState {
             status: "blocked".into(),
             error: Some("Workspace composition blocked: Merger failed: conflict".into()),
@@ -632,7 +632,7 @@ fn ambient_hook_sidebar_includes_writers_without_granting_delivery_access() {
         store.append(&mut state, EventKind::Created {
             graph: Graph {
                 original_goal: goal.into(),
-                nodes: vec![Node { id: "task".into(), task: goal.into() }],
+                nodes: vec![Node { isolated_workspace: None, id: "task".into(), task: goal.into() }],
                 edges: vec![],
             },
             config: serde_json::from_value(json!({"repository":path,"model":"test/model"})).unwrap(),
@@ -681,7 +681,7 @@ fn ambient_hook_draft_shows_only_the_selected_projects_existing_main_log() {
         rt.create(
             Graph {
                 original_goal: "plan".into(),
-                nodes: vec![Node { id: "first".into(), task: "review".into() }],
+                nodes: vec![Node { isolated_workspace: None, id: "first".into(), task: "review".into() }],
                 edges: vec![],
             },
             config,
@@ -746,6 +746,7 @@ fn ambient_hook_http_validates_project_and_delivers_once_to_a_direct_conversatio
             Graph {
                 original_goal: "task".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "test".into(),
                 }],

@@ -173,13 +173,50 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
 }
 
 .chat-bubble-tools button {
+  position: relative;
   width: 24px;
   border-radius: var(--radius-compact);
   flex-shrink: 0;
 }
 
+/* Use the accessible name in WebViews where native title hints are missing.
+   Queue controls already have their own shortcut hints. */
+.chat-bubble-tools > button[aria-label]:not([title], :disabled, [data-transcript-scrolling] *):is(:hover, :focus-visible)::after {
+  content: attr(aria-label);
+  position: absolute;
+  bottom: calc(100% + 5px - var(--tool-inset));
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--text-primary);
+  color: var(--bg-canvas);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.chat-user-message-card-wrapper .chat-bubble-tools > button::after {
+  right: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-bubble-tools > button:hover:not(:focus-visible)::after {
+    animation: bubble-tool-hint 120ms ease 250ms backwards;
+  }
+}
+
+@keyframes bubble-tool-hint {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 .chat-bubble-tools button:hover:not(:disabled, .copied) {
   color: var(--text-primary);
+}
+
+/* A pending request locks edits on other messages without shifting their tools. */
+.chat-message-edit-btn:disabled {
+  visibility: hidden;
 }
 
 .chat-message-copy-btn .lucide-copy {

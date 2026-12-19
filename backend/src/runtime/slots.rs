@@ -94,21 +94,7 @@ impl Runtime {
     }
 
     pub(crate) fn path_is_running(&self, path: &Path) -> bool {
-        self.state.result_execution.as_ref().is_some_and(|e| {
-            e.status == "running"
-                && e.input
-                    .layout
-                    .as_deref()
-                    .is_some_and(|layout| crate::path_identity::same_path(Path::new(layout), path))
-        }) || self
-            .state
-            .executions
-            .iter()
-            .chain(&self.state.mergers)
-            .any(|execution| {
-                execution.status == "running"
-                    && crate::path_identity::same_path(Path::new(&execution.worktree), path)
-            })
+        self.state.path_is_running(path)
     }
 
     pub(super) fn workspace_has_head(&self, path: &Path, head: &str) -> bool {
@@ -118,6 +104,14 @@ impl Runtime {
 
     pub(super) fn workspace_reserved(&self, path: &Path, owner: Option<&str>) -> bool {
         if self.path_is_running(path) {
+            return true;
+        }
+        if self.state.batch_handoff.is_some() && self.state.publication.as_ref().is_some_and(|p| {
+            self.state.executions.iter().any(|e| {
+                e.after.as_ref().is_some_and(|head| p.heads.contains(head))
+                    && Self::same_workspace_path(Path::new(&e.worktree), path)
+            })
+        }) {
             return true;
         }
         // Legacy Planner turns could write to multiple private slots. Never

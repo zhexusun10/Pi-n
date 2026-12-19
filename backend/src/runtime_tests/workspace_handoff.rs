@@ -8,6 +8,7 @@ fn dependency_chain_hands_off_one_workspace_and_earlier_node_messages_use_the_te
         nodes: ["a", "b", "c"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -132,6 +133,7 @@ fn fanout_allocates_one_workspace_per_parallel_branch_and_fanin_reclaims_extras(
         nodes: ["root", "left", "right", "join"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -249,6 +251,7 @@ fn graph_followup_on_terminal_workspace_updates_without_rerunning_descendants() 
         nodes: ["parent", "child", "independent"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -408,10 +411,12 @@ fn shadow_source_edits_do_not_block_downstream_handoff() {
         original_goal: "handoff".into(),
         nodes: vec![
             Node {
+                isolated_workspace: None,
                 id: "parent".into(),
                 task: "parent task".into(),
             },
             Node {
+                isolated_workspace: None,
                 id: "child".into(),
                 task: "child task".into(),
             },
@@ -492,6 +497,7 @@ fn feedback_delivers_review_bytes_to_source_and_forks_only_owner_history() {
         nodes: ["owner", "review"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })
@@ -594,10 +600,12 @@ fn completed_shadow_graph_intervention_accepts_source_changes() {
         original_goal: "test".into(),
         nodes: vec![
             Node {
+                isolated_workspace: None,
                 id: "parent".into(),
                 task: "parent task".into(),
             },
             Node {
+                isolated_workspace: None,
                 id: "child".into(),
                 task: "child task".into(),
             },
@@ -653,10 +661,12 @@ fn child_inherits_parent_files_with_a_fresh_task_and_session() {
         original_goal: "test".into(),
         nodes: vec![
             Node {
+                isolated_workspace: None,
                 id: "parent".into(),
                 task: "parent task".into(),
             },
             Node {
+                isolated_workspace: None,
                 id: "child".into(),
                 task: "child task".into(),
             },

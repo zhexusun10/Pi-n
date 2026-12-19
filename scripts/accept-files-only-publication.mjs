@@ -40,7 +40,7 @@ const model = createServer(async (request, response) => {
         { id: 'alpha', task: `${label} WRITE_ALPHA` }, { id: 'beta', task: `${label} WRITE_BETA` },
         { id: 'gamma', task: `${label} WRITE_GAMMA` },
         { id: 'join', task: `${label} JOIN_BRANCHES` }, { id: 'tail', task: `${label} WRITE_TAIL` },
-      ].map(arguments_ => ({ name: 'edit_graph', arguments: { nodes: [arguments_] } }));
+      ].map(node => ({ name: 'edit_graph', arguments: { nodes: [{ ...node, isolatedWorkspace: node.id !== 'join' }] } }));
       if (results.length === 6) tools = [
         { from: 'alpha', to: 'join' }, { from: 'beta', to: 'join' }, { from: 'gamma', to: 'join' },
       ].map(arguments_ => ({ name: 'edit_graph', arguments: { edges: [arguments_] } }));

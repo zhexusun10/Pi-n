@@ -456,6 +456,7 @@ mod tests {
         .unwrap();
         let nodes = (0..count)
             .map(|i| Node {
+                isolated_workspace: None,
                 id: format!("n{i}"),
                 task: "work".into(),
             })

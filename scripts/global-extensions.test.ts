@@ -274,6 +274,12 @@ test('graph node projects the handoff rule and replaces the path rule only with 
       const hooks = new Map<string, any>();
       workspacePolicy({ registerTool() {}, on(name: string, handler: any) { hooks.set(name, handler); } } as any);
       const hook = hooks.get('context_with_system');
+      if (role === 'planner') {
+        const messages = [{ role: 'user', content: 'Earlier request' }, { role: 'system', sections: { rules: oldRule } }];
+        assert.equal(await hook({ messages }, { sessionManager: { getHeader: () => ({}) } }), undefined,
+          'ordinary Planner histories must not be reordered or receive Node rules');
+        continue;
+      }
       if (role !== 'node' || agentKind !== 'node') {
         assert.equal(hook, undefined, `${role}/${agentKind} must not replace rules`);
         continue;
@@ -1092,7 +1098,9 @@ test('Code Mode uses native Bash with the session timeout and hides direct decla
         assert.ok(session.extensionRunner.getCommand('timeout'));
         assert.equal(!!session.extensionRunner.getCommand('bg'), role !== 'graph');
         if (usingCode) {
-          assert.equal(session.getToolDefinition('codemode')!.description.includes('"background":true'), role !== 'graph');
+          const description = session.getToolDefinition('codemode')!.description;
+          assert.match(description, /To discover tools, `return await api/);
+          assert.equal(description.includes('"background":true'), role !== 'graph');
           assert.equal(Object.hasOwn(bashSchema().properties, 'background'), false);
         }
         assert.equal(session.getToolDefinition('bash')!.description.includes('20 KiB'), !usingCode);
@@ -1106,7 +1114,13 @@ test('Code Mode uses native Bash with the session timeout and hides direct decla
           declared = getCurrentTools(context.messages).map(tool => tool.name);
           prompt = getCurrentSystemPrompt(context.messages);
           return fauxAssistantMessage([fauxToolCall('codemode', {
-            code: 'const r = await tools.bash({command:"printf %030720d 1; exit 7"}); return [r.output.length,r.exit_code,r.truncated]',
+            code: `
+              text(await api(["bash", "read"]));
+              text(await describeTool("bash"));
+              text(ALL_TOOLS.find(tool => tool.name === "bash").description);
+              const r = await tools.bash({command:"printf %030720d 1; exit 7"});
+              return [r.output.length,r.exit_code,r.truncated];
+            `,
           })], { stopReason: 'toolUse' });
         }, fauxAssistantMessage('done')]);
         await session.prompt('probe');
@@ -1133,8 +1147,14 @@ test('Code Mode uses native Bash with the session timeout and hides direct decla
         if (only) {
           assert.match(prompt, /<codemode>[\s\S]*### `bash`/);
           assert.doesNotMatch(prompt, /20 KiB|background=true/, 'the first script must see native Bash');
+          assert.doesNotMatch(prompt, /You can inspect PI_\*/);
         }
-        assert.match(getMessageText(getToolResult(harness, 'codemode')), /\[30720,7,false\]/);
+        const resultText = getMessageText(getToolResult(harness, 'codemode'));
+        assert.match(resultText, /\[30720,7,false\]/);
+        assert.equal(resultText.match(/\bbash\(args:/g)?.length, 3, 'api, describeTool and ALL_TOOLS retain Bash signatures');
+        assert.match(resultText, /Use read to examine files/);
+        assert.doesNotMatch(resultText, /You can inspect PI_\*/);
+        assert.match(bash.promptGuidelines!.join('\n'), /You can inspect PI_\*/, 'the registered tool stays intact');
         if (role === 'planner' && codeMode === 'only') {
           const ctx = session.extensionRunner.createToolContext('timer', undefined);
           const commandCtx = { hasUI: false, ui: { notify() {} } } as any;

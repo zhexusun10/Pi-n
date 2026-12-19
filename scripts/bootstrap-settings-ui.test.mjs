@@ -444,6 +444,33 @@ test('Integrations adds T3 only on click and offers a single executable in deskt
   } finally { await context.close(); }
 });
 
+test("Settings dropdowns close on a second click without changing the selection", async () => {
+  const { context, page } = await app(async (route, command, body) => {
+    if (command !== "pi_extensions") return false;
+    const result = body.operation === "mcp_catalog" ? { servers: [] } : { extensions: [], codeMode: "auto" };
+    await route.fulfill({ json: { result } });
+    return true;
+  });
+  try {
+    await openSettings(page);
+    for (const name of ["Code Mode", "Model", "Interface language"]) {
+      const field = page.getByRole("combobox", { name, exact: true }).first();
+      await field.click();
+      const value = await field.getAttribute("value");
+      assert.equal(await field.getAttribute("aria-expanded"), "true", name);
+      // Simulate macOS WebKit blurring the focused button on an uncanceled mousedown.
+      await field.evaluate(button => {
+        document.addEventListener("mousedown", event => {
+          if (!event.defaultPrevented) button.blur();
+        }, { once: true });
+      });
+      await field.click();
+      assert.equal(await field.getAttribute("aria-expanded"), "false", name);
+      assert.equal(await field.getAttribute("value"), value, name);
+    }
+  } finally { await context.close(); }
+});
+
 test("Harness offers four Code Mode options and persists the selection across Settings reopens", async () => {
   let codeMode;
   const writes = [];

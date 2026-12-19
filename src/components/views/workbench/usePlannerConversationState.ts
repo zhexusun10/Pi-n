@@ -49,6 +49,13 @@ export function usePlannerConversationState({
   effectiveMessages,
   revertedPlannerSteerIds,
 }: UsePlannerConversationStateParams) {
+  const transferLog = useMemo(() => {
+    if (routeType !== "graph") return;
+    const branch = state.events.find(event => event.type === "conversation_branched");
+    if (!branch?.execution_id || branch.planner_history_bytes === undefined) return;
+    return { id: branch.execution_id, node: "planner", status: "completed",
+      completedAt: null, outputBytes: branch.planner_history_bytes };
+  }, [routeType, state.events]);
   const followingLog = plannerStream.runId === state.runId ? plannerStream.recoveringPlanningId : undefined;
   const recoveredPlanningId = (isPlanning && followingLog) || restoredPlanningId;
   const backgroundReview = plannerStream.stage !== "planning" && state.events.some(event =>
@@ -153,7 +160,9 @@ export function usePlannerConversationState({
     () => plannerOutputStartsAtActiveGoal(activeSavedPlannerOutput, savedPlannerIds[0], plannerEdits),
     [activeSavedPlannerOutput, savedPlannerIds, plannerEdits],
   );
-  const skipFirstPersistedTurn = historyStartsAtBeginning && !firstPersistedUserIsSteer &&
+  // After a transfer the first Planner prompt is always a follow-up, even
+  // if its text is identical to the original Direct request.
+  const skipFirstPersistedTurn = !transferLog && historyStartsAtBeginning && !firstPersistedUserIsSteer &&
     skipsFirstPersistedTurn(persistedTurnHistory, plannerMessages[0]?.text);
   const effectiveRouteType = useMemo(() => {
     if (routeType !== "undecided") return routeType;
@@ -220,6 +229,7 @@ export function usePlannerConversationState({
     Boolean(plannerStream.compacting);
 
   return {
+    transferLog,
     showLivePlanner,
     plannerTurnHistory,
     showPlannerDetails,

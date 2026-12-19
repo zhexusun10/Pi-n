@@ -296,8 +296,8 @@ test("empty failed Planner composer resumes its own turn without adding a user m
     await page.waitForTimeout(300);
     assert.equal(body?.revisionRunId, failed.runId);
     assert.equal(body?.continuePlanningId, summary.planningId);
-    assert.equal(body?.config.isolateParallelNodes, true);
-    assert.equal(body?.config.strictWorkspaceIsolation, true, "a failed first turn must retain its private workspaces on resume");
+    assert.ok(!("isolateParallelNodes" in body.config) && !("strictWorkspaceIsolation" in body.config),
+      "a failed first turn must not restore retired settings on resume");
     assert.equal(body?.mode, "graph");
     assert.equal(await page.locator(".chat-bubble-user").count(), before, "continuation must not create an optimistic user bubble");
     assert.deepEqual(errors, []);

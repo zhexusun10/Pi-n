@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(feature = "fixture")]
+#[path = "workspace_policy_tests/planner_workspaces.rs"]
+mod planner_workspaces;
+
 #[path = "workspace_policy_tests/batch_dispatch.rs"]
 mod batch_dispatch;
 
@@ -26,6 +30,7 @@ fn graph(names: &[&str], edges: &[(&str, &str)]) -> Graph {
         nodes: names
             .iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: (*name).into(),
                 task: (*name).into(),
             })

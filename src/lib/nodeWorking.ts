@@ -1,4 +1,9 @@
-import type { ChatMessage, Execution, Snapshot } from "../types";
+import type { ChatMessage, Execution, NodeState, Snapshot } from "../types";
+
+// Edits bypass the message queue. Their anchor is cleared when the replacement starts.
+export function hasPendingNodeInput(node: NodeState | undefined): boolean {
+  return !!(node?.editExecutionId || node?.pendingMessages?.length);
+}
 
 export function isNodeWorking(
   status: string | undefined,
@@ -8,14 +13,13 @@ export function isNodeWorking(
   paused?: boolean,
   /** A dirty node may still be waiting for an upstream repair/feedback turn. */
   readyForDispatch = true,
-  /** A human message is queued for this node's next execution. */
+  /** A new message or an edit is waiting for this node's next execution. */
   hasPendingMessage = false,
 ): boolean {
   // Dirtiness alone is a scheduling fact, not an active writer: an upstream
   // feedback/finish can invalidate every descendant while they wait for their
   // turn. Show Working only for an actual running execution, an in-flight send,
-  // or a dirty node that the user has already queued a message for and that is
-  // eligible to dispatch.
+  // or a ready dirty node awaiting its first dispatch or new user input.
   return (!paused && status === "dirty" && readyForDispatch && (hasPendingMessage || !execution)) ||
     (pendingRequest && !!latestUnassignedMessage && !latestUnassignedMessage.delivery) ||
     (execution ? execution.status === "running" && execution.completedAt == null : status === "running");

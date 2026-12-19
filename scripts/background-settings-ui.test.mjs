@@ -72,7 +72,7 @@ async function assertSloganAligned(page, selector) {
 
 test("Harness defaults keep Feedback opt-in and saved choices survive reload", { timeout: 90_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
-  let savedConfig = { ...config, maxParallel: 0, maxFeedback: 0 };
+  let savedConfig = { ...config, maxParallel: 0, maxFeedback: 0, isolateParallelNodes: false, strictWorkspaceIsolation: true };
   delete savedConfig.autoApprove;
   const errors = [], saves = [];
   await context.addInitScript(({ repository }) => {
@@ -102,9 +102,8 @@ test("Harness defaults keep Feedback opt-in and saved choices survive reload", {
   const harnessCard = page.getByRole("region", { name: "Compile mode settings", exact: true });
   const uiCard = page.getByRole("region", { name: "UI settings", exact: true });
   const defaultOnHarnessLabels = ["Auto approve Planner graphs", "Post-task Planner review",
-    "Isolate parallel node workspaces", "Mount Planner write and edit tools"];
+    "Mount Planner write and edit tools"];
   const checkbox = name => harnessCard.getByRole("checkbox", { name, exact: true });
-  const strictIsolation = checkbox("Strict workspace isolation");
   const feedback = checkbox("Enable Feedback");
   const maxParallelInput = harnessCard.getByRole("spinbutton", { name: "Parallel agents", exact: true });
   const maxFeedbackInput = harnessCard.getByRole("spinbutton", { name: "Feedback rework budget", exact: true });
@@ -114,8 +113,8 @@ test("Harness defaults keep Feedback opt-in and saved choices survive reload", {
     assert.deepEqual(await modes.allTextContents(), ["Direct", "Compile"]);
     await openSettings(page);
     for (const label of defaultOnHarnessLabels) assert.equal(await checkbox(label).isChecked(), true, label);
-    assert.equal(await strictIsolation.isChecked(), false);
-    assert.equal(await strictIsolation.isEnabled(), true);
+    assert.equal(await checkbox("Isolate parallel node workspaces").count(), 0);
+    assert.equal(await checkbox("Strict workspace isolation").count(), 0);
     assert.equal(await uiCard.getByRole("checkbox", { name: "Hide Auto mode", exact: true }).count(), 0);
     assert.equal(await feedback.isChecked(), false, "Feedback is opt-in when absent from saved settings");
     assert.equal(await harnessCard.getByText("Maximum number of automatic rework cycles Feedback can trigger per run (2–40, default 4).", { exact: true }).isVisible(), true);
@@ -129,18 +128,16 @@ test("Harness defaults keep Feedback opt-in and saved choices survive reload", {
     assert.equal(await page.locator(".role-model-group").count(), 2);
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
-    for (const key of ["autoApprove", "postTaskReview", "plannerWriteTools", "isolateParallelNodes"]) {
+    for (const key of ["autoApprove", "postTaskReview", "plannerWriteTools"]) {
       assert.equal(saves[0][key], true, `${key} saves the enabled default`);
     }
     assert.equal(saves[0].maxParallel, 20);
     assert.equal(saves[0].maxFeedback, 4);
     assert.equal(saves[0].feedbackEnabled, false);
-    assert.equal(saves[0].strictWorkspaceIsolation, false);
+    assert.ok(!("isolateParallelNodes" in saves[0]) && !("strictWorkspaceIsolation" in saves[0]));
 
     await openSettings(page);
-    await strictIsolation.check();
     for (const label of defaultOnHarnessLabels) await checkbox(label).uncheck();
-    assert.equal(await strictIsolation.isDisabled(), true);
     await feedback.check();
     assert.equal(await maxFeedbackInput.isEnabled(), true);
     await maxParallelInput.fill("1");
@@ -159,21 +156,17 @@ test("Harness defaults keep Feedback opt-in and saved choices survive reload", {
     await maxFeedbackInput.fill("16");
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
-    for (const key of ["autoApprove", "postTaskReview", "plannerWriteTools", "isolateParallelNodes"]) {
+    for (const key of ["autoApprove", "postTaskReview", "plannerWriteTools"]) {
       assert.equal(saves[1][key], false, `${key} saves an explicit opt-out`);
     }
     assert.equal(saves[1].maxParallel, 24);
     assert.equal(saves[1].maxFeedback, 16);
     assert.equal(saves[1].feedbackEnabled, true);
-    assert.equal(saves[1].strictWorkspaceIsolation, true);
+    assert.ok(!("isolateParallelNodes" in saves[1]) && !("strictWorkspaceIsolation" in saves[1]));
     await page.reload({ waitUntil: "domcontentloaded" });
     await modes.filter({ hasText: "Compile" }).waitFor();
     await openSettings(page);
     for (const label of defaultOnHarnessLabels) assert.equal(await checkbox(label).isChecked(), false, label);
-    assert.equal(await strictIsolation.isDisabled(), true);
-    await checkbox("Isolate parallel node workspaces").check();
-    assert.equal(await strictIsolation.isEnabled(), true);
-    assert.equal(await strictIsolation.isChecked(), true);
     assert.equal(await feedback.isChecked(), true);
     assert.equal(await maxFeedbackInput.isEnabled(), true);
     assert.equal(await maxParallelInput.inputValue(), "24");
@@ -233,8 +226,8 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
     const planningCard = page.getByRole("region", { name: "Compile mode settings", exact: true });
     assert.deepEqual(await planningCard.getByRole("checkbox").evaluateAll(inputs => inputs.map(input => input.getAttribute("aria-label"))), [
       "Auto approve Planner graphs", "Post-task Planner review",
-      "Isolate parallel node workspaces", "Strict workspace isolation", "Mount Planner write and edit tools", "Enable Feedback",
-    ], "planning, approval, workspace and Planner file-tool options share one card");
+      "Mount Planner write and edit tools", "Enable Feedback",
+    ], "planning, approval and Planner file-tool options share one card");
     assert.deepEqual(await uiCard.getByRole("checkbox").evaluateAll(inputs => inputs.map(input => input.getAttribute("aria-label"))), [
       "Auto-expand chain of thought while running", "Hide Compile mode", "Show execution graph overview", "Completion notifications", "Notification sound",
     ], "UI settings omits the removed Hide Auto mode toggle");

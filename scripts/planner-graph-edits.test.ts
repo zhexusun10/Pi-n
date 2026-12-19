@@ -14,6 +14,15 @@ test("reasserting an existing node and edge preserves the candidate order", () =
   assert.deepEqual(next.graph, graph);
 });
 
+test("Planner previews preserve, replace and clear isolation via explicit false", () => {
+  const update = (state: typeof emptySnapshot, node: Record<string, unknown>) =>
+    applyPlannerGraphEditsToState(state, plannerNodeEdits({ nodes: [{ id: "a", task: "A", ...node }] }), []);
+  const initial = update({ ...emptySnapshot, graph: { originalGoal: "", nodes: [], edges: [] } }, { isolatedWorkspace: true });
+  const edited = update(initial, { task: "A2" });
+  assert.deepEqual(edited.graph.nodes, [{ id: "a", task: "A2", isolatedWorkspace: true }]);
+  assert.deepEqual(update(edited, { isolatedWorkspace: "false" }).graph.nodes, [{ id: "a", task: "A", isolatedWorkspace: false }]);
+});
+
 test("Planner previews match edit_graph collection preparation", () => {
   const node = { id: "worker", task: "Do the work" };
   for (const args of [

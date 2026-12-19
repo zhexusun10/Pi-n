@@ -4,15 +4,25 @@ use serde_json::json;
 use tempfile::TempDir;
 
 #[test]
-fn nodes_use_only_id_and_task() {
+fn nodes_roundtrip_optional_boolean_workspace_choice() {
     let value = json!({ "id": "review", "task": "Review name stays literal" });
     let node: Node = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(node.id, "review");
+    assert_eq!(node.isolated_workspace, None);
     assert_eq!(serde_json::to_value(node).unwrap(), value);
+    for isolated in [false, true] {
+        let mut planned = value.clone();
+        planned["isolatedWorkspace"] = json!(isolated);
+        let node: Node = serde_json::from_value(planned.clone()).unwrap();
+        assert_eq!(node.isolated_workspace, Some(isolated));
+        assert_eq!(serde_json::to_value(node).unwrap(), planned);
+    }
     for invalid in [
         json!({ "name": "review", "task": "Review" }),
         json!({ "id": "review", "name": "review", "task": "Review" }),
         json!({ "id": "review", "task": "Review", "feedback": true }),
+        json!({ "id": "review", "task": "Review", "isolatedWorkspace": "false" }),
+        json!({ "id": "review", "task": "Review", "isolatedWorkspace": null }),
     ] {
         assert!(serde_json::from_value::<Node>(invalid).is_err());
     }
@@ -70,6 +80,7 @@ fn graph_ids_roundtrip_through_events_and_checkpoints() {
         ]
         .into_iter()
         .map(|id| Node {
+            isolated_workspace: None,
             id: id.into(),
             task: id.into(),
         })

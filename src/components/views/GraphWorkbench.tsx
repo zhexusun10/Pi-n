@@ -22,6 +22,7 @@ import { shouldDeferOlderExecutions } from "../../services/transcriptPaging";
 import type { GraphCanvas } from "../graph/GraphCanvas";
 import type { ConfirmModalState } from "../modals/ConfirmModal";
 import { WorkspaceImageProvider } from "../WorkspaceImages";
+import { TranscriptEditLocked } from "../TranscriptRow";
 import { FilePreviewContext, type FilePreviewRequest } from "../markdownFileLinks";
 import { WorkspaceChangesTrigger } from "../changes/WorkspaceChangesPanel";
 import { CreateNodeForm } from "./CreateNodeForm";
@@ -212,7 +213,8 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(function
     state, conversationViewKey, currentRunKey, selected, hasSelectedNode: !!selectedNode, isUnrunNode, isPlanning,
     failureNoticeKey: planningFailure ? `${failedPlanning?.planningId}:${planningFailure}` : "",
     hidePlannerResultCards: planner.hidePlannerResultCards, plannerStream, effectiveMessages, execution: node.execution,
-    foregroundExecution: routeType === "serial" ? serial.serialExecution : attempts.at(-1),
+    foregroundExecution: routeType === "serial" ? serial.serialExecution
+      : selectedNode || planner.savedPlannerIds.length ? attempts.at(-1) : planner.transferLog,
     routeType, showExecutionRecords, showExecutionOverview, savedPlannerCount: planner.savedPlannerIds.length,
     savedPlannerKey: planner.savedPlannerKey, useSavedPlanner: planner.useSavedPlanner,
     readySavedPlannerViewKey, extendsReadyPlannerHistory,
@@ -291,6 +293,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(function
   return (
     <WorkspaceImageProvider runId={state.runId}>
       <FilePreviewContext.Provider value={showReview}>
+      <TranscriptEditLocked.Provider value={locked && (nodeView || routeType === "serial")}>
       <section key={currentRunKey}
         className={`workbench ${isResizing ? "resizing" : ""} ${showRightPane ? "graph-mode" : "dialogue-only-mode"} ${hasGraphPane && graphPaneCollapsed ? "graph-collapsed" : ""} ${rightPaneClosing ? "right-pane-closing" : ""} ${narrowGraphVisible && showRightPane ? "narrow-graph-visible" : ""} ${isPlanning ? "planning-active" : "historical-settled"} ${viewport.wasLivePlanning ? "was-live-planning" : ""}`}
         ref={workbenchRef} style={{ "--workbench-split-ratio": splitRatio, "--workbench-left-width": `${splitRatio * 100}%` } as React.CSSProperties}>
@@ -358,6 +361,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(function
             setGraphPane(current => current.collapsed ? { ...current, generation: current.generation + 1 } : current);
           }} />
       </section>
+      </TranscriptEditLocked.Provider>
       </FilePreviewContext.Provider>
     </WorkspaceImageProvider>
   );

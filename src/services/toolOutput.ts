@@ -58,6 +58,14 @@ export function toolResultStatus(
   return failed ? "error" : "success";
 }
 
+/** Keep background provenance separate from the outcome. A history page may
+ * contain the launch receipt, the terminal result, or both in either order. */
+export function backgroundToolFields(toolName: string, status: TranscriptItem["status"], details?: ResultDetails) {
+  if (status !== "background" && !details?.backgroundStatus) return;
+  if (toolName === "codemode") return { backgroundScript: true };
+  if (toolName === "bash") return { toolPhase: "backgrounded" as const };
+}
+
 /** Scan only the bounded prefix, without encoding/copying a giant whole string. */
 export function truncateToolText(text: string): { text: string; truncated: boolean } {
   let bytes = 0, end = 0, previewEnd = 0;

@@ -5,11 +5,11 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 
-type Graph = { originalGoal: string; nodes: { id: string; task: string }[]; edges: { from: string; to: string; feedback: boolean }[] };
-type NodeSummary = { id: string; status: string };
-type GraphRead = { nodes: NodeSummary[]; edges: unknown[] } | { status: string; task: string };
+type Graph = { originalGoal: string; nodes: { id: string; task: string; isolatedWorkspace?: boolean }[]; edges: { from: string; to: string; feedback: boolean }[] };
+type NodeSummary = { id: string; status: string; isolatedWorkspace?: boolean };
+type GraphRead = { nodes: NodeSummary[]; edges: unknown[] } | { status: string; task: string; isolatedWorkspace?: boolean };
 
-type NodeEdit = { id: string; task?: string; delete?: boolean };
+type NodeEdit = { id: string; task?: string; isolatedWorkspace?: boolean; delete?: boolean };
 type EdgeEdit = { from: string; to: string; feedback?: boolean; delete?: boolean };
 type GraphEdit = { nodes?: NodeEdit[]; edges?: EdgeEdit[] };
 type MutationTool = "edit_graph";
@@ -114,9 +114,13 @@ function applyNode(graph: Graph, edit: NodeEdit): Graph["edges"] {
     }
     return removed;
   }
-  const existing = graph.nodes.find(node => node.id === edit.id);
-  if (existing) existing.task = edit.task ?? "";
-  else graph.nodes.push({ id: edit.id, task: edit.task ?? "" });
+  let node = graph.nodes.find(node => node.id === edit.id);
+  if (!node) {
+    node = { id: edit.id, task: "" };
+    graph.nodes.push(node);
+  }
+  node.task = edit.task ?? "";
+  if (edit.isolatedWorkspace !== undefined) node.isolatedWorkspace = edit.isolatedWorkspace;
   return [];
 }
 
@@ -485,7 +489,8 @@ export default function piNPlanner(pi: ExtensionAPI) {
     // Check the stored shape, not topology: even an invalid graph must remain
     // inspectable. Reading never invokes the compiler or repairs saved data.
     if (!isRecord(graph) || typeof graph.originalGoal !== "string"
-      || !Array.isArray(graph.nodes) || !graph.nodes.every(node => isRecord(node) && Object.keys(node).every(key => key === "id" || key === "task") && typeof node.id === "string" && typeof node.task === "string")
+      || !Array.isArray(graph.nodes) || !graph.nodes.every(node => isRecord(node) && Object.keys(node).every(key => key === "id" || key === "task" || key === "isolatedWorkspace")
+        && typeof node.id === "string" && typeof node.task === "string" && (node.isolatedWorkspace === undefined || typeof node.isolatedWorkspace === "boolean"))
       || !Array.isArray(graph.edges) || !graph.edges.every(edge => isRecord(edge) && Object.keys(edge).every(key => key === "from" || key === "to" || key === "feedback")
         && typeof edge.from === "string" && typeof edge.to === "string" && typeof edge.feedback === "boolean")) {
       throw new Error("Cannot read the current planning candidate: invalid Graph IR structure.");
@@ -508,7 +513,7 @@ export default function piNPlanner(pi: ExtensionAPI) {
     name: "read_graph", label: "Read graph",
     constrainedSampling: { type: "json_schema", strict: "prefer" },
     description:
-      "Returns the current planning graph as JSON. Without node_id, the response includes the edges and each node's ID and status. With node_id, it includes that node's status and full task."
+      "Returns the current planning graph as JSON. Without node_id, the response includes the edges and each node's ID and status. With node_id, it includes that node's status and full task. Both include isolatedWorkspace when set."
       + " Status is read-only: waiting (initial state, awaiting dispatch or dependencies), running (execution in progress),"
       + " awaiting_integration (execution finished, results not yet integrated into your source workspace),"
       + " completed (execution finished, results available in your source workspace), paused (user stopped), or failed (execution failed).",
@@ -526,18 +531,19 @@ export default function piNPlanner(pi: ExtensionAPI) {
             throw new Error(rpc.error || "Cannot read the current planning candidate.");
           }
           if (node_id !== undefined) {
-            const { status, task } = rpc.body;
-            if (typeof status !== "string" || typeof task !== "string") {
+            const { status, task, isolatedWorkspace } = rpc.body;
+            if (typeof status !== "string" || typeof task !== "string" || (isolatedWorkspace !== undefined && typeof isolatedWorkspace !== "boolean")) {
               throw new Error("Backend planner RPC returned an invalid node.");
             }
-            projected = { status, task };
+            projected = { status, task, isolatedWorkspace };
           } else {
             const { nodes, edges } = rpc.body;
             if (!Array.isArray(nodes) || !Array.isArray(edges)
-              || !nodes.every((node): node is NodeSummary => isRecord(node) && typeof node.id === "string" && typeof node.status === "string")) {
+              || !nodes.every((node): node is NodeSummary => isRecord(node) && typeof node.id === "string" && typeof node.status === "string"
+                && (node.isolatedWorkspace === undefined || typeof node.isolatedWorkspace === "boolean"))) {
               throw new Error("Backend planner RPC returned an invalid graph overview.");
             }
-            projected = { nodes: nodes.map(({ id, status }) => ({ id, status })), edges };
+            projected = { nodes: nodes.map(({ id, status, isolatedWorkspace }) => ({ id, status, isolatedWorkspace })), edges };
           }
         } else {
           const { nodes, edges } = readCandidate();
@@ -552,8 +558,8 @@ export default function piNPlanner(pi: ExtensionAPI) {
             const status = statuses?.[id];
             return typeof status === "string" ? status : "waiting";
           };
-          projected = node ? { status: statusOf(node.id), task: node.task } : {
-            nodes: nodes.map(({ id }) => ({ id, status: statusOf(id) })),
+          projected = node ? { status: statusOf(node.id), task: node.task, isolatedWorkspace: node.isolatedWorkspace } : {
+            nodes: nodes.map(({ id, isolatedWorkspace }) => ({ id, status: statusOf(id), isolatedWorkspace })),
             edges: feedbackEnabled ? edges
               : edges.filter(edge => !edge.feedback).map(({ from, to }) => ({ from, to })),
           };
@@ -713,6 +719,7 @@ export default function piNPlanner(pi: ExtensionAPI) {
   const nodeSchema = Type.Object({
     id: Type.String({ description: "Stable unique identifier for referencing this node in the graph" }),
     task: Type.Optional(Type.String({ description: "Complete non-empty task (required unless deleting)" })),
+    isolatedWorkspace: Type.Optional(Type.Boolean({ description: "Set for each new node: true for an isolated workspace, false to share the source workspace." })),
     delete: Type.Optional(Type.Boolean({ description: "Delete the node and its connected edges (default: false)" })),
   }, { additionalProperties: false });
   // Compose complete schemas so feedback stays optional in TypeBox's inference.
@@ -730,7 +737,7 @@ export default function piNPlanner(pi: ExtensionAPI) {
     description:
       "Create, replace, or delete one or more graph nodes, dependency edges, or both. Only one edge per ordered pair. For a dependency edge, the `to` node depends on the `from` node and waits for it to complete."
       + (feedbackEnabled ? " With feedback: true, the `from` node can optionally send a feedback message to the `to` node, which must be an ancestor of the `from` node. Each feedback source has at most one target. When feedback is sent, the target receives the source's completed workspace and feedback, and continues from its own context to improve its previous work. The source and other previously run descendants retain their own context and recheck their tasks using the updated workspace after their dependencies complete." : "")
-      + " Changes to tasks or inputs can rerun both completed and awaiting_integration nodes."
+      + " Changes to tasks, isolatedWorkspace or inputs can rerun both completed and awaiting_integration nodes."
       + " Replacing a node overwrites its entire task; an existing ordered edge pair is replaced. Deleting a node removes its incident edges; deleting a missing node or edge, or a published node, is an error. Include each node id and ordered edge pair only once. Edges may reference nodes created in the same batch. Only the final graph is validated: dependency cycles are rejected, and redundant direct dependencies implied by indirect paths are automatically removed and reported. The batch is committed together or leaves the graph unchanged.",
     parameters: Type.Object({
       nodes: Type.Optional(Type.Array(nodeSchema, { description: "Node creations, complete task replacements, or deletions" })),

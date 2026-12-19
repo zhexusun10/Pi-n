@@ -113,12 +113,17 @@ pub(super) fn drive_locked(service: &Arc<Service>, runtime: std::sync::MutexGuar
                     debug_assert!(jobs.is_empty() && halt.is_none());
                     continue;
                 }
-                if halt.is_none() && !publication_in_flight && in_flight == 0 {
+                if halt.is_none() && !publication_in_flight {
                     // A durable PublicationStarted must drain even if the Planner
                     // is still running or is now waiting to commit its revision.
                     let publication = (|| -> Result<Option<_>, String> {
                         let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
-                        if runtime.state.phase == "publishing" {
+                        // DAG publication owns only the source and its pinned
+                        // inputs. The scheduler and worker both verify those
+                        // bindings, so independent private workers may stay live.
+                        if runtime.state.phase == "publishing"
+                            && (in_flight == 0 || runtime.state.planner_workspaces())
+                        {
                             Ok(Some((
                                 // Like node dispatch and Merger continuations,
                                 // publication captures this Run's latest model selection.

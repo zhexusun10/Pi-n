@@ -33,7 +33,7 @@ interface ConversationViewportOptions {
   plannerStream: Pick<PlannerStreamState, "plannerText" | "plannerThinking" | "items">;
   effectiveMessages: readonly ChatMessage[];
   execution?: Execution;
-  foregroundExecution?: Execution;
+  foregroundExecution?: Pick<Execution, "id" | "status">;
   routeType: PlanRouteType;
   showExecutionRecords: boolean;
   showExecutionOverview: boolean;

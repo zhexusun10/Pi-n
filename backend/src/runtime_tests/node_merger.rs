@@ -165,6 +165,7 @@ fn failed_node_merger_marks_posterior_node_blocked_and_descendants_recover_on_no
         nodes: ["left", "right", "join", "after"]
             .into_iter()
             .map(|name| Node {
+                isolated_workspace: None,
                 id: name.into(),
                 task: name.into(),
             })

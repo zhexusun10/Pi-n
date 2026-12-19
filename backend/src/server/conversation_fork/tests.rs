@@ -24,6 +24,7 @@ fn source() -> (tempfile::TempDir, Runtime, PathBuf) {
             Graph {
                 original_goal: "Opening".into(),
                 nodes: vec![Node {
+                    isolated_workspace: None,
                     id: "task".into(),
                     task: "Opening".into(),
                 }],
@@ -69,6 +70,226 @@ fn source() -> (tempfile::TempDir, Runtime, PathBuf) {
     (temp, runtime, path)
 }
 
+fn service(runtime: Runtime) -> Arc<Service> {
+    Arc::new(Service {
+        extension: runtime.root.join("unused"),
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), Condvar::new()),
+        planning: AtomicBool::new(false),
+    })
+}
+
+#[test]
+fn compile_transfer_keeps_the_selected_history_without_importing_a_worker() {
+    let (_temp, runtime, path) = source();
+    let original = fs::read(&path).unwrap();
+    let parent = runtime.state.run_id.clone();
+    let config = runtime.state.effective_config().unwrap();
+    runtime
+        .save_default_config(&Config {
+            model: "other/model".into(),
+            planner_write_tools: false,
+            ..config.clone()
+        })
+        .unwrap();
+    let service = service(runtime);
+    let request = json!({"runId":parent, "mode":"graph", "detail":"metadata",
+        "checkpoint":{"entryId":"a1","timestamp":10}});
+    let owner = api_service(&service, "branch_conversation", &request).unwrap();
+    let response = dispatch(&owner, "branch_conversation", request).unwrap();
+    let run = response["runId"].as_str().unwrap();
+    assert_ne!(run, parent);
+    assert_eq!(response["planType"], "graph");
+    assert_eq!(response["title"], "(2) My title");
+    assert_eq!(response["phase"], "completed");
+    assert_eq!(response["approved"], false);
+    assert_eq!(response["graph"]["nodes"], json!([]));
+    assert_eq!(response["executions"], json!([]));
+    assert!(response["planningId"].is_null());
+    assert_eq!(response["config"]["model"], config.model);
+    assert_eq!(response["config"]["plannerWriteTools"], false);
+    let branch = response["events"].as_array().unwrap().last().unwrap();
+    let output = reply("a1", "u1", 10, "same");
+    assert_eq!(branch["planner_history_bytes"], output.len());
+    assert_eq!(branch["opening_timestamp"], 5);
+    let page = dispatch(
+        &service,
+        "get_execution_output",
+        json!({"runId":run,"executionId":branch["execution_id"]}),
+    )
+    .unwrap();
+    assert_eq!(page["content"], output);
+    assert!(dispatch(
+        &service,
+        "get_execution_output",
+        json!({"runId":parent,"executionId":branch["execution_id"]})
+    )
+    .is_err());
+
+    let mut runtime = service.runtime.lock().unwrap();
+    assert_eq!(runtime.state.run_id, parent);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    runtime.delete_run(&parent).unwrap();
+    let child = runtime.open_run(run).unwrap();
+    let (file, session) = session_export::main_session_file(&child.root, &child.state)
+        .unwrap()
+        .unwrap();
+    assert_eq!(session, run);
+    let dir = file.parent().unwrap();
+    validate_planner_continuation_history(dir, run).unwrap();
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("Opening") && saved.contains("AAAA") && saved.contains("same"));
+    assert!(!saved.contains("Follow-up") && !saved.contains("abandoned"));
+    assert!(crate::session_branch::branch_before_planner_user(
+        dir,
+        run,
+        std::path::Path::new(&config.repository),
+        "Opening",
+        Some(5),
+    )
+    .is_err());
+    assert!(import(&child, None, "graph").is_err());
+    fs::remove_file(&file).unwrap();
+    let repo = std::path::Path::new(&config.repository);
+    assert!(planner_session_directory_for_workspace(
+        &child.root,
+        dir,
+        repo,
+        repo,
+        Some(&child.state)
+    )
+    .is_err());
+}
+
+#[test]
+fn compile_transfer_resets_direct_prompts_and_tools_including_compaction_snapshots() {
+    let (_temp, runtime, path) = source();
+    let policy = json!({"role":"system", "content":"DIRECT_ONLY", "timestamp":1,
+        "sections":{"project_context":"PRIVATE_DIRECT_RULES"}, "toolsAdded":[{"name":"direct_only"}]});
+    let mut entries: Vec<Value> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|raw| serde_json::from_str(raw).unwrap())
+        .collect();
+    entries[1]["parentId"] = json!("sys");
+    entries.insert(
+        1,
+        json!({"type":"message","id":"sys","parentId":null,"message":policy}),
+    );
+    entries.push(json!({"type":"compaction","id":"compact","parentId":"a2",
+        "firstKeptEntryId":"u2","summary":"Retained summary","tokensBefore":5000,"systemMessage":policy}));
+    entries.push(json!({"type":"message","id":"delta","parentId":"compact","message":policy}));
+    entries.push(json!({"type":"message","id":"u3","parentId":"delta",
+        "message":{"role":"user","content":"After compaction"}}));
+    let raw =
+        entries.into_iter().map(line).collect::<String>() + &reply("a3", "u3", 30, "Last reply");
+    fs::write(&path, &raw).unwrap();
+
+    for mode in ["graph", "serial"] {
+        let fork = import(&runtime, None, mode).unwrap();
+        let (file, _) = session_export::main_session_file(&runtime.root, &fork)
+            .unwrap()
+            .unwrap();
+        let saved = fs::read_to_string(file).unwrap();
+        let rows: Vec<Value> = saved
+            .lines()
+            .map(|raw| serde_json::from_str(raw).unwrap())
+            .collect();
+        assert_eq!(rows[0]["piNInheritedEntries"], rows.len() - 1);
+        assert_eq!(rows[1]["parentId"], Value::Null);
+        for pair in rows[1..].windows(2) {
+            assert_eq!(pair[1]["parentId"], pair[0]["id"]);
+        }
+        assert_eq!(rows.last().unwrap()["id"], "a3");
+        let compact = rows.iter().find(|row| row["id"] == "compact").unwrap();
+        assert_eq!(compact["firstKeptEntryId"], "u2");
+        assert_eq!(compact["summary"], "Retained summary");
+        let EventKind::ConversationBranched { execution_id, .. } =
+            &fork.events.last().unwrap().kind
+        else {
+            panic!("missing transfer");
+        };
+        let log = runtime
+            .store
+            .execution_log_page(&fork.run_id, execution_id, 0, 10000)
+            .unwrap();
+        for text in [saved.as_str(), log.content.as_str()] {
+            assert!(text.contains("After compaction") && text.contains("Last reply"));
+            for marker in ["DIRECT_ONLY", "PRIVATE_DIRECT_RULES", "direct_only"] {
+                assert_eq!(text.contains(marker), mode == "serial", "{mode}: {marker}");
+            }
+        }
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), raw);
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn sidebar_transfer_resumes_the_imported_pi_session_on_the_first_planner_request() {
+    let (temp, runtime, _) = source();
+    let fork = import(&runtime, None, "graph").unwrap();
+    let service = service(runtime.open_run(&fork.run_id).unwrap());
+    for (role, query) in [("user", "Follow-up"), ("assistant", "same")] {
+        let result = dispatch(
+            &service,
+            "search_conversations",
+            json!({
+                "repository":fork.config.as_ref().unwrap().repository, "role":role, "query":query
+            }),
+        )
+        .unwrap();
+        assert!(
+            result["matches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|hit| hit["runId"] == fork.run_id && hit["sourceKind"] == "planner"),
+            "{result}"
+        );
+    }
+    let script = temp.path().join("planner.mjs");
+    fs::write(&script, r#"
+import fs from 'node:fs';
+import path from 'node:path';
+let input = ''; for await (const chunk of process.stdin) input += chunk;
+const arg = name => process.argv[process.argv.indexOf(name) + 1];
+const id = arg('--session-id');
+const session = path.join(arg('--session-dir'), `pi_n_${id}.jsonl`);
+const entries = fs.readFileSync(session, 'utf8').trim().split('\n').map(JSON.parse);
+if (id !== process.env.PI_N_ACTIVE_RUN_ID || entries[0].piNRunId !== id ||
+    entries.at(-1).id !== 'a2' || entries.at(-2).message.content !== 'Follow-up' ||
+    !input.includes('Plan it') || input.includes('Opening')) throw Error('lost transfer');
+const graph = JSON.parse(fs.readFileSync(process.env.PI_N_GRAPH_PATH, 'utf8'));
+if (graph.nodes.length) throw Error('inherited a Direct task');
+graph.nodes.push({id:'next', task:'Implement plan'});
+fs.writeFileSync(process.env.PI_N_GRAPH_PATH, JSON.stringify(graph));
+console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'Plan ready'}]}}));
+"#).unwrap();
+    let config = Config {
+        engine: "pi".into(),
+        pi_command: "node".into(),
+        pi_args: vec![script.to_string_lossy().into_owned()],
+        auto_approve: false,
+        ..fork.config.unwrap()
+    };
+    let next = plan_goal_internal(
+        "Plan it".into(),
+        config,
+        Some("graph"),
+        None,
+        Some(fork.run_id.clone()),
+        &service,
+        |_| {},
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(next.run_id, fork.run_id);
+    assert_eq!(next.phase, "awaiting_approval");
+    assert_eq!(next.graph.nodes[0].id, "next");
+    assert!(next.executions.is_empty());
+}
+
 #[test]
 fn compile_rejects_sidebar_and_reply_branches() {
     let (_temp, mut runtime, _) = source();
@@ -80,7 +301,7 @@ fn compile_rejects_sidebar_and_reply_branches() {
     };
     for checkpoint in [None, Some(&point)] {
         assert_eq!(
-            import(&runtime, checkpoint).err().as_deref(),
+            import(&runtime, checkpoint, "serial").err().as_deref(),
             Some("Only Direct conversations can be branched")
         );
     }
@@ -95,7 +316,7 @@ fn checkpoint_import_replays_only_the_selected_path_and_resumes_independently() 
         timestamp: Some(10),
         entry_id: None,
     };
-    let fork = import(&runtime, Some(&selected)).unwrap();
+    let fork = import(&runtime, Some(&selected), "serial").unwrap();
     let mut child = runtime.open_run(&fork.run_id).unwrap();
     assert_eq!(child.state.title.as_deref(), Some("(2) My title"));
     assert_eq!(child.state.graph.original_goal, "Opening");
@@ -181,7 +402,7 @@ fn fork_background_bash_replays_only_delivered_results_on_the_selected_path() {
             timestamp: Some(time),
             entry_id: None,
         };
-        let fork = import(&runtime, Some(&point)).unwrap();
+        let fork = import(&runtime, Some(&point), "serial").unwrap();
         let child = runtime.open_run(&fork.run_id).unwrap();
         let page = runtime
             .store
@@ -271,7 +492,7 @@ fn fork_background_scripts_keep_stops_and_caught_errors_without_private_payloads
         )
         + &reply("a4", "finished", 40, "Done");
     fs::write(path, records).unwrap();
-    let fork = import(&runtime, None).unwrap();
+    let fork = import(&runtime, None, "serial").unwrap();
     let child = runtime.open_run(&fork.run_id).unwrap();
     let page = runtime
         .store
@@ -351,7 +572,7 @@ fn fork_reused_tool_ids_keep_background_results_and_children_on_their_own_rows()
         )
         + &reply("a6", "done", 30, "Done");
     fs::write(&path, fs::read_to_string(&path).unwrap() + &added).unwrap();
-    let fork = import(&runtime, None).unwrap();
+    let fork = import(&runtime, None, "serial").unwrap();
     let child = runtime.open_run(&fork.run_id).unwrap();
     let (session, _) = session_export::main_session_file(&child.root, &child.state)
         .unwrap()
@@ -418,7 +639,7 @@ fn fork_read_image_keeps_session_bytes_and_owns_its_display_snapshot() {
         )
         + &reply("a3", "read", 30, "Done");
     fs::write(path, records).unwrap();
-    let fork = import(&runtime, None).unwrap();
+    let fork = import(&runtime, None, "serial").unwrap();
     let child = runtime.open_run(&fork.run_id).unwrap();
     let page = runtime
         .store
@@ -456,7 +677,7 @@ fn image_only_fork_rebuilds_its_direct_plan_without_a_planning_summary() {
     runtime.state.graph.original_goal.clear();
     let records = fs::read_to_string(&path).unwrap().replace("Opening", "");
     fs::write(path, records).unwrap();
-    let fork = import(&runtime, None).unwrap();
+    let fork = import(&runtime, None, "serial").unwrap();
     let mut child = runtime.open_run(&fork.run_id).unwrap();
     assert!(child.state.plan.is_some());
     child.intervene("task", "Next").unwrap();
@@ -468,7 +689,7 @@ fn image_only_fork_rebuilds_its_direct_plan_without_a_planning_summary() {
 #[test]
 fn sidebar_repeats_create_siblings_until_the_fork_has_progress() {
     let (_temp, runtime, _) = source();
-    let fork = import(&runtime, None).unwrap();
+    let fork = import(&runtime, None, "serial").unwrap();
     let child = runtime.open_run(&fork.run_id).unwrap();
     let (file, _) = session_export::main_session_file(&child.root, &child.state)
         .unwrap()
@@ -476,16 +697,16 @@ fn sidebar_repeats_create_siblings_until_the_fork_has_progress() {
     let full = fs::read_to_string(&file).unwrap();
     assert!(full.contains("Follow-up") && !full.contains("abandoned"));
     assert_eq!(
-        import(&runtime, None).unwrap().title.as_deref(),
+        import(&runtime, None, "serial").unwrap().title.as_deref(),
         Some("(3) My title")
     );
     assert_eq!(
-        import(&child, None).unwrap().title.as_deref(),
+        import(&child, None, "serial").unwrap().title.as_deref(),
         Some("(4) My title")
     );
     fs::write(&file, full + &line(json!({"type":"message","id":"u3","parentId":"a2","message":{"role":"user","content":"More"}}))
         + &reply("a3", "u3", 30, "Progress")).unwrap();
-    let nested = import(&child, None).unwrap();
+    let nested = import(&child, None, "serial").unwrap();
     assert_eq!(nested.title.as_deref(), Some("(2)(2) My title"));
     let metadata = snapshot_metadata(&nested).unwrap();
     let branch = metadata["events"].as_array().unwrap().last().unwrap();
@@ -499,7 +720,10 @@ fn sidebar_repeats_create_siblings_until_the_fork_has_progress() {
         entry_id: Some("a1".into()),
     };
     assert_eq!(
-        import(&child, Some(&earlier)).unwrap().title.as_deref(),
+        import(&child, Some(&earlier), "serial")
+            .unwrap()
+            .title
+            .as_deref(),
         Some("(5) My title")
     );
 }
@@ -540,13 +764,7 @@ fn api_branch_keeps_followups_searchable_and_attachments_independent() {
             + &reply("a3", "u3", 30, "Later reply"),
     )
     .unwrap();
-    let service = Arc::new(Service {
-        runtime: Mutex::new(runtime),
-        driving: AtomicBool::new(false),
-        drive_signal: (Mutex::new(0), Condvar::new()),
-        planning: AtomicBool::new(false),
-        extension: root.join("unused"),
-    });
+    let service = service(runtime);
     let body = json!({"runId":parent, "checkpoint":{"timestamp":20}, "detail":"metadata"});
     let owner = api_service(&service, "branch_conversation", &body).unwrap();
     let response = dispatch(&owner, "branch_conversation", body).unwrap();
@@ -600,7 +818,7 @@ fn stale_or_ambiguous_checkpoints_do_not_create_runs() {
     assert_ne!(broken, original);
     fs::write(&path, broken).unwrap();
     assert!(
-        import(&runtime, None).is_err(),
+        import(&runtime, None, "serial").is_err(),
         "missing parentId is not an explicit root"
     );
     fs::write(&path, &original).unwrap();
@@ -609,13 +827,13 @@ fn stale_or_ambiguous_checkpoints_do_not_create_runs() {
         timestamp: Some(15),
         entry_id: None,
     };
-    assert!(import(&runtime, Some(&point)).is_err());
+    assert!(import(&runtime, Some(&point), "serial").is_err());
     fs::write(path, original + &reply("collision", "a2", 10, "same")).unwrap();
     let duplicate = Checkpoint {
         timestamp: Some(10),
         ..point
     };
-    assert!(import(&runtime, Some(&duplicate)).is_err());
+    assert!(import(&runtime, Some(&duplicate), "serial").is_err());
     assert_eq!(
         runtime.store.runs().unwrap(),
         vec![runtime.state.run_id.clone()]

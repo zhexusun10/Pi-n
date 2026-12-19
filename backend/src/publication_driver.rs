@@ -439,6 +439,7 @@ mod tests {
         ]
         .into_iter()
         .map(|(id, task)| Node {
+            isolated_workspace: None,
             id: id.into(),
             task: task.into(),
         })

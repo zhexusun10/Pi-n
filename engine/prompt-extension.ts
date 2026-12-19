@@ -154,7 +154,20 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
   const planner = process.env.PI_N_MODE === 'planner';
   // Correlation is retained in Pi's stored user turn for replay and recovery,
   // but must not change the prompt sent to the model on this or later turns.
-  if (planner) pi.on('context', event => ({ messages: plannerSteerContext(event.messages) }));
+  if (planner) {
+    pi.on('context', event => ({ messages: plannerSteerContext(event.messages) }));
+    pi.on('context_with_system', ({ messages }, ctx) => {
+      // A Direct transfer retains the conversation but not its old system
+      // messages. Pi writes the first Planner loadout just before the new
+      // prompt. Send it at the head, even on APIs that support later updates.
+      if (messages[0]?.role === 'system') return;
+      const header = ctx.sessionManager.getHeader();
+      if (!header?.parentSession || !('piNInheritedEntries' in header)) return;
+      const first = messages.findIndex(message => message.role === 'system');
+      if (first < 1) return;
+      return { messages: [messages[first], ...messages.slice(0, first), ...messages.slice(first + 1)] };
+    });
+  }
   const plannerWriteTools = process.env.PI_N_PLANNER_WRITE_TOOLS === 'true';
   const graph = process.env.PI_N_EXECUTION_KIND === 'graph';
   const project = process.env.PI_N_ORIGINAL_ROOT || (planner && !graph ? cwd : undefined);

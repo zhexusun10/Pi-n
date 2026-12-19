@@ -356,7 +356,9 @@ static COMMANDS: &[Command] = &[
         value(clear_history(r.service)?)
     }),
     json("branch_conversation", Run, MUTATE, |r| {
-        r.snapshot(conversation_fork::create(r.service, r.arg("runId")?, r.arg("checkpoint")?)?)
+        r.snapshot(conversation_fork::create(
+            r.service, r.arg("runId")?, r.arg("checkpoint")?, r.arg("mode")?,
+        )?)
     }),
     json("delete_run", Run, MUTATE, |r| {
         value(delete_run(r.arg("runId")?, r.service)?)

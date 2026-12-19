@@ -420,6 +420,116 @@ test("branch from a sidebar card or an exact reply and copy only its final text"
   } finally { await context.close(); }
 });
 
+test("switch to Compile from a Direct reply or the sidebar and continue with the Planner", { timeout: 30_000 }, async () => {
+  const answer = (id, timestamp, text) => JSON.stringify({ type: "message", id, message: {
+    role: "assistant", timestamp, stopReason: "stop", content: [{ type: "text", text }] } }) + "\n";
+  const first = answer("first", 10, "First answer: `docs/guide.md`");
+  const log = first + JSON.stringify({ type: "message", id: "u2", message: { role: "user", content: "Follow up" } }) + "\n" +
+    answer("last", 20, "Second answer");
+  const direct = { ...snapshot("a", "Opening"), approved: true,
+    graph: { originalGoal: "Opening", nodes: [{ id: "task", task: "Opening" }], edges: [] },
+    nodes: { task: { status: "completed", revision: 1 } },
+    executions: [{ id: "source", node: "task", startedAt: 1, completedAt: 21, status: "completed", outputBytes: log.length }],
+    events: [{ type: "conversation_branched", execution_id: "source", sequence: 1, timestamp: 23 }] };
+  const compile = (runId, output) => ({ ...snapshot(runId, "Opening"), planType: "graph",
+    events: [{ type: "created", sequence: 1, timestamp: 30 }, { type: "routed", plan_type: "graph", sequence: 2, timestamp: 31 },
+      { type: "conversation_branched", execution_id: runId, planner_history_bytes: output.length, sequence: 3, timestamp: 32 }] });
+  const snapshots = { a: direct, earlier: compile("earlier", first), latest: compile("latest", log) };
+  const { context, page, calls, errors } = await openApp(async (route, command, body) => {
+    let result;
+    if (command === "branch_conversation") result = body.checkpoint ? snapshots.earlier : snapshots.latest;
+    else if (command === "get_workspace_file_preview") result = { path: body.path, content: "Project guide" };
+    else if (["snapshot", "history"].includes(command) && snapshots[body.runId]) result = snapshots[body.runId];
+    else if (command === "get_execution_output") {
+      const content = body.runId === "earlier" ? first : log;
+      result = { runId: body.runId, executionId: body.executionId, content, startOffset: 0,
+        nextOffset: content.length, totalBytes: content.length, complete: true, running: false, status: "completed" };
+    } else if (command === "get_planning_output") {
+      const content = [
+        { type: "message_end", message: { role: "user", content: "Opening", timestamp: 41 } },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Planner answer" }], timestamp: 42 } },
+      ].map(JSON.stringify).join("\n") + "\n";
+      result = { planningId: "first-plan", role: "planner", content, startOffset: 0,
+        nextOffset: content.length, totalBytes: content.length, complete: true, running: false };
+    } else if (command === "plan_goal_stream") {
+      const planning = { planningId: "first-plan", runId: "latest", planType: "graph", status: "success",
+        goal: body.goal, createdAt: 40, roles: {} };
+      snapshots.latest = { ...snapshots.latest, planning, planningId: planning.planningId, events: [
+        ...snapshots.latest.events, { type: "graph_revised", sequence: 4, timestamp: 43, planning }] };
+      await route.fulfill({ contentType: "text/event-stream", body:
+        `event: run_started\ndata: {"runId":"latest"}\n\nevent: complete\ndata: ${JSON.stringify({ snapshot: snapshots.latest })}\n\n` });
+      return true;
+    } else if (command === "composer_command") result = { instance: "i", commands: [] };
+    else return false;
+    await route.fulfill({ json: { result } }); return true;
+  }, "zh-CN");
+  try {
+    const card = id => page.locator(`.run-item[data-run-id="${id}"]`);
+    const stream = page.locator(".chat-messages-stream");
+    const action = stream.getByRole("button", { name: "转到 Compile", exact: true });
+    const menu = page.getByRole("menuitem", { name: "转到 Compile", exact: true });
+    await card("a").click();
+    await expect(action).toHaveCount(2);
+    await stream.locator(".reply-actions").first().hover();
+    await expect(action.first()).toHaveCSS("opacity", "1");
+    const bar = stream.locator(".reply-actions").first();
+    const before = await bar.boundingBox();
+    const hint = button => button.evaluate(el => getComputedStyle(el, "::after").content);
+    for (const name of ["复制", "分支", "转到 Compile"]) {
+      const button = bar.getByRole("button", { name, exact: true });
+      await button.hover();
+      await expect.poll(() => hint(button)).toBe(JSON.stringify(name));
+      assert.equal(await button.getAttribute("title"), null, "only one tooltip");
+    }
+    assert.deepEqual(await bar.boundingBox(), before);
+    assert.equal(await action.first().evaluate(el => el.previousElementSibling.getAttribute("aria-label")), "分支");
+    await expect(action.first().locator("svg.lucide-forward")).toHaveCount(1);
+    await page.mouse.move(0, 0);
+    await expect.poll(() => hint(action.first())).toBe("none");
+    await bar.getByRole("button", { name: "分支", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    await expect(action.first()).toBeFocused();
+    await expect.poll(() => hint(action.first())).toBe(JSON.stringify("转到 Compile"));
+    await action.first().click();
+    await expect(stream).toContainText(/Opening.*First answer.*从这里开始使用 Compile/s);
+    await expect(stream).not.toContainText("Second answer");
+    await expect(action).toHaveCount(0);
+    await stream.locator(".markdown-file-link").click();
+    await expect(page.getByTestId("workspace-file-preview")).toContainText("Project guide");
+    const preview = calls.find(c => c.command === "get_workspace_file_preview").body;
+    assert.equal(preview.runId, "earlier");
+    assert.equal(preview.executionId, undefined, "transfer log IDs are not workspace IDs");
+    await card("earlier").click({ button: "right" });
+    await expect(page.getByRole("menu")).toBeVisible();
+    await expect(menu).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await card("a").click({ button: "right" });
+    await expect(menu.locator("svg.lucide-forward")).toHaveCount(1);
+    await menu.click();
+    await expect(stream).toContainText(/Opening.*First answer.*Follow up.*Second answer.*从这里开始使用 Compile/s);
+    const branches = calls.filter(c => c.command === "branch_conversation");
+    assert.deepEqual(branches.map(({ body: { runId, mode, checkpoint } }) => [runId, mode, checkpoint]), [
+      ["a", "graph", { executionId: "source", entryId: "first", timestamp: 10 }], ["a", "graph", undefined],
+    ]);
+    assert.ok(!calls.some(c => c.command === "plan_goal_stream"));
+    // Even identical text is a new turn after the transfer, not a duplicate header.
+    const input = page.locator(".pane-bottom-chat textarea");
+    await input.fill("Opening");
+    const request = page.waitForRequest("**/api/plan_goal_stream");
+    await input.press("Enter");
+    const { mode, revisionRunId, goal } = (await request).postDataJSON();
+    assert.deepEqual([mode, revisionRunId, goal], ["graph", "latest", "Opening"]);
+    await expect(stream).toContainText(/Second answer.*从这里开始使用 Compile.*Opening.*Planner answer/s);
+    await expect(stream.locator(".chat-message-row.user")).toHaveCount(3);
+    const download = page.waitForEvent("download");
+    await page.evaluate(async () => (await import("/src/services/conversationExport.ts")).exportConversation("latest", "markdown"));
+    const chunks = [];
+    for await (const chunk of await (await download).createReadStream()) chunks.push(chunk);
+    assert.match(Buffer.concat(chunks).toString(), /Opening.*First answer.*Follow up.*Second answer.*Opening.*Planner answer/s);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("rapidly reopening a sidebar section restores its cards and folded cards stay out of multi-select", { timeout: 30_000 }, async () => {
   const { context, page, calls, errors } = await openApp(async () => false, "en", "no-preference");
   try {
@@ -1602,10 +1712,10 @@ test("a late snapshot cannot reopen a conversation deleted while it was loading"
   }
 });
 
-test("saving a Compile draft keeps its strict isolation when global defaults differ", { timeout: 30_000 }, async () => {
+test("saving a Compile draft keeps node workspace choices without copying retired settings", { timeout: 30_000 }, async () => {
   const draft = { ...snapshot("b", "Compile draft"), planType: "graph", phase: "awaiting_approval",
     config: { ...config, isolateParallelNodes: true, strictWorkspaceIsolation: true },
-    graph: { originalGoal: "Compile draft", nodes: [{ id: "worker", task: "Task" }], edges: [] },
+    graph: { originalGoal: "Compile draft", nodes: [{ id: "worker", task: "Task", isolatedWorkspace: false }], edges: [] },
     nodes: { worker: { status: "waiting", revision: 0 } } };
   const { context, page, calls, errors } = await openApp(async (route, command, body) => {
     if (body.runId !== "b" || !["history", "snapshot", "save_graph"].includes(command)) return false;
@@ -1619,8 +1729,8 @@ test("saving a Compile draft keeps its strict isolation when global defaults dif
     await page.locator(".json-editor").waitFor({ state: "detached" });
     const saved = calls.find(call => call.command === "save_graph").body;
     assert.equal(saved.runId, "b");
-    assert.equal(saved.config.strictWorkspaceIsolation, true);
-    assert.equal(saved.config.isolateParallelNodes, true);
+    assert.equal(saved.graph.nodes[0].isolatedWorkspace, false);
+    assert.ok(!("strictWorkspaceIsolation" in saved.config) && !("isolateParallelNodes" in saved.config));
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1745,8 +1855,9 @@ test("copy menu items remain legible while hovered", { timeout: 30_000 }, async 
     const menu = page.locator(".context-menu");
     await menu.evaluate(element => Promise.allSettled(element.getAnimations().map(animation => animation.finished)));
 
-    for (const label of ["Copy conversation ID", "Copy prompt"]) {
+    for (const [label, icon] of [["Copy conversation ID", "hash"], ["Copy prompt", "copy"]]) {
       const item = page.getByRole("menuitem", { name: label, exact: true });
+      await expect(item.locator(`svg.lucide-${icon}`)).toBeVisible();
       await page.mouse.move(1000, 650);
       await page.waitForTimeout(150);
       const bounds = await item.boundingBox();
@@ -2575,6 +2686,27 @@ test("accepted serial and graph follow-ups move conversations to the top without
     releaseGraphFollowUp();
     await context.close();
   }
+});
+
+test("pin menus name the neutral swatch according to the current theme", async () => {
+  const { context, page, errors } = await openApp(async () => false, "zh-CN");
+  try {
+    const card = page.locator('.run-item[data-run-id="a"]');
+    const neutral = page.locator('.context-menu-color-item[data-pin-color="black"]');
+    await card.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "置顶对话", exact: true }).hover();
+    await expect(neutral).toHaveText("黑色");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(neutral).toHaveText("浅灰色");
+    await neutral.click();
+    await expect(card).toHaveAttribute("data-pin-color", "black");
+
+    await card.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "置顶颜色", exact: true }).hover();
+    await expect(neutral).toHaveText("浅灰色");
+    await expect(neutral).toHaveAttribute("aria-checked", "true");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
 });
 
 test("retired Royal Blue stays pinned and quick-pin remembers the replacement Blue", async () => {

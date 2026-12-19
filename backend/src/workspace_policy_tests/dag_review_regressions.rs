@@ -1,0 +1,655 @@
+use super::*;
+
+fn review_graph() -> Graph {
+    let mut plan = planned(
+        &["owner", "review"],
+        &["owner", "review"],
+        &[("owner", "review")],
+    );
+    plan.edges.push(Edge {
+        from: "review".into(),
+        to: "owner".into(),
+        feedback: true,
+    });
+    plan
+}
+
+fn remove_reviewer(plan: &mut Graph) {
+    plan.nodes.retain(|node| node.id != "review");
+    plan.edges
+        .retain(|edge| edge.from != "review" && edge.to != "review");
+}
+
+fn prepare_next(rt: &mut Runtime, name: &str) -> Job {
+    let mut jobs = rt.jobs().unwrap();
+    assert_eq!(jobs.len(), 1);
+    let mut job = jobs.remove(0);
+    assert_eq!(job.execution.node, name);
+    prepare_private(rt, &mut job);
+    job
+}
+
+fn complete_owner(rt: &mut Runtime) {
+    let owner = prepare_next(rt, "owner");
+    finish_private(rt, &owner, "owner.txt", "");
+}
+
+fn complete_initial_delivery(rt: &mut Runtime) {
+    assert!(rt.jobs().unwrap().is_empty());
+    deliver_batch(rt);
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "completed");
+}
+
+fn reopen(rt: Runtime) -> Runtime {
+    let root = rt.root.clone();
+    drop(rt);
+    let mut rt = Runtime::open(&root).unwrap();
+    if rt.state.paused {
+        rt.resume_scheduling().unwrap();
+    }
+    rt
+}
+
+#[test]
+fn legacy_to_dag_must_keep_unpublished_result_on_followup() {
+    let mut plan = graph(&["a", "b", "c", "d"], &[]);
+    let (_tmp, source, mut rt) = adaptive(false, plan.clone(), true, 4);
+    let mut jobs = rt.jobs().unwrap();
+    assert_eq!(jobs.len(), 4);
+    let mut a = jobs.remove(0);
+    assert_eq!(a.execution.node, "a");
+    prepare_private(&mut rt, &mut a);
+    finish_private(&mut rt, &a, "original_work.txt", "");
+    for j in &jobs {
+        rt.finish(&j.execution, Err("transient".into())).unwrap();
+    }
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "needs_attention");
+    assert!(!source.join("original_work.txt").exists());
+    plan.nodes[1].isolated_workspace = Some(true);
+    rt.revise_graph(plan, PlanningSummary::default()).unwrap();
+    assert!(rt.state.planner_workspaces());
+    rt.intervene("a", "please build on the previous result")
+        .unwrap();
+    let mut next = rt.jobs().unwrap();
+    let mut a = next.remove(next.iter().position(|j| j.execution.node == "a").unwrap());
+    prepare_private(&mut rt, &mut a);
+    assert!(Path::new(&a.execution.worktree)
+        .join("original_work.txt")
+        .exists());
+    finish_private(&mut rt, &a, "additional_work.txt", "");
+    for j in &next {
+        rt.finish(&j.execution, Err("transient".into())).unwrap();
+    }
+    assert!(rt.jobs().unwrap().is_empty());
+    deliver_batch(&mut rt);
+    assert!(
+        source.join("original_work.txt").exists() && source.join("additional_work.txt").exists()
+    );
+}
+
+#[test]
+fn disk_backfill_includes_revised_shared_nodes() {
+    let mut plan = planned(&["shared"], &[], &[]);
+    let (_tmp, _src, mut rt) = adaptive(false, plan.clone(), true, 1);
+    let j = rt.jobs().unwrap().remove(0);
+    finish_shared(&mut rt, &j, "");
+    rt.jobs().unwrap();
+    plan.nodes[0].task = "revised".into();
+    plan.nodes.insert(
+        0,
+        Node {
+            id: "p".into(),
+            task: "private".into(),
+            isolated_workspace: Some(true),
+        },
+    );
+    rt.revise_graph(plan, PlanningSummary::default()).unwrap();
+    assert_eq!(rt.state.nodes["shared"].status, "dirty");
+    workspace::TEST_DISK_SPACE.set(Some((Uuid::new_v4().as_u128() as u64, 0)));
+    let next = rt.jobs().unwrap();
+    workspace::TEST_DISK_SPACE.set(None);
+    assert!(
+        next.iter().any(|j| j.execution.node == "shared"),
+        "phase = {}, status = {}",
+        rt.state.phase,
+        rt.state.nodes["shared"].status
+    );
+}
+
+#[test]
+fn standalone_child_question_and_retry_ignore_failed_parent_question() {
+    let (_temp, source, mut rt) = adaptive(false, review_graph(), true, 2);
+    complete_owner(&mut rt);
+    let review = prepare_next(&mut rt, "review");
+    finish_private(&mut rt, &review, "review.txt", "<ACCEPT>");
+    complete_initial_delivery(&mut rt);
+
+    rt.intervene("owner", "Explain implementation").unwrap();
+    let owner = prepare_next(&mut rt, "owner");
+    rt.intervene("review", "Explain verdict").unwrap();
+    let child = prepare_next(&mut rt, "review");
+    assert!(!child.feedback_source && child.parent_heads.is_empty());
+    rt.finish(&owner.execution, Err("provider failure".into()))
+        .unwrap();
+    rt.finish(&child.execution, Err("transient".into()))
+        .unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+    let mut rt = reopen(rt);
+    assert!(rt.state.resumable_nodes().contains("review"));
+    rt.resume_node("review").unwrap();
+    let child = prepare_next(&mut rt, "review");
+    assert!(!child.feedback_source && child.parent_heads.is_empty());
+    finish_private(&mut rt, &child, "answer.txt", "ordinary answer");
+    assert!(rt.jobs().unwrap().is_empty());
+    deliver_batch(&mut rt);
+    assert!(source.join("answer.txt").exists());
+    assert_eq!(rt.state.nodes["owner"].status, "failed");
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "needs_attention");
+    rt.intervene("review", "One more question").unwrap();
+    let next = prepare_next(&mut rt, "review");
+    assert!(!next.feedback_source && next.parent_heads.is_empty());
+}
+
+#[test]
+fn private_retry_during_writeback_checks_pinned_paths_and_keeps_receipt() {
+    let plan = planned(&["a", "b", "reader"], &["a", "b"], &[("a", "reader")]);
+    let (_temp, source, mut rt) = adaptive(false, plan, true, 2);
+    let mut roots = rt.jobs().unwrap();
+    for job in &mut roots {
+        prepare_private(&mut rt, job);
+    }
+    finish_private(&mut rt, &roots[0], "a.txt", "");
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "publishing");
+    let pinned = rt.state.publication.as_ref().unwrap().heads.clone();
+    rt.finish(&roots[1].execution, Err("transient".into()))
+        .unwrap();
+
+    for phase in ["publishing", "merging"] {
+        let mut snapshot = rt.state.clone();
+        snapshot.phase = phase.into();
+        assert!(snapshot.can_resume_node("b"));
+        assert!(!snapshot.can_resume());
+        for path in [Path::new(&roots[0].execution.worktree), &source] {
+            snapshot.executions[1].worktree = path.to_string_lossy().into_owned();
+            assert!(!snapshot.can_resume_node("b"));
+        }
+    }
+    rt.resume_node("b").unwrap();
+    let retry = prepare_next(&mut rt, "b");
+    assert_eq!(retry.execution.worktree, roots[1].execution.worktree);
+    finish_private(&mut rt, &retry, "b.txt", "");
+    assert_eq!(rt.state.publication.as_ref().unwrap().heads, pinned);
+    deliver_batch(&mut rt);
+    assert!(source.join("a.txt").exists() && !source.join("b.txt").exists());
+}
+
+#[test]
+fn standalone_failed_question_cannot_mask_a_revised_graph() {
+    let mut plan = planned(&["other", "owner", "review"], &[], &[("owner", "review")]);
+    plan.edges.push(Edge {
+        from: "review".into(),
+        to: "owner".into(),
+        feedback: true,
+    });
+    let (_temp, _source, mut rt) = adaptive(false, plan.clone(), true, 2);
+    for root in rt.jobs().unwrap() {
+        finish_shared(&mut rt, &root, "");
+    }
+    let review = rt.jobs().unwrap().remove(0);
+    finish_shared(&mut rt, &review, "<ACCEPT>");
+    assert!(rt.jobs().unwrap().is_empty());
+
+    rt.intervene("other", "Explain this").unwrap();
+    let question = rt.jobs().unwrap().remove(0);
+    rt.finish(&question.execution, Err("transient".into()))
+        .unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+    plan.nodes.push(Node {
+        id: "consumer".into(),
+        task: "use reviewed files".into(),
+        isolated_workspace: Some(false),
+    });
+    plan.edges.push(Edge {
+        from: "review".into(),
+        to: "consumer".into(),
+        feedback: false,
+    });
+    rt.revise_graph(plan, PlanningSummary::default()).unwrap();
+    let consumer = rt.jobs().unwrap().remove(0);
+    assert_eq!(consumer.execution.node, "consumer");
+    rt.intervene("other", "Try again").unwrap();
+    let retry = rt.jobs().unwrap().remove(0);
+    assert!(rt.state.is_standalone(&retry.execution));
+    assert!(rt.intervene("review", "review again").is_err());
+    assert_eq!(rt.state.phase, "running");
+    finish_shared(&mut rt, &consumer, "");
+    rt.intervene("review", "review again").unwrap();
+    let review = rt.jobs().unwrap().remove(0);
+    assert!(review.feedback_source);
+}
+
+#[test]
+fn standalone_manual_resolution_does_not_reopen_the_review_or_its_children() {
+    let mut graph = review_graph();
+    graph.nodes.push(Node {
+        id: "child".into(),
+        task: "consume review".into(),
+        isolated_workspace: Some(true),
+    });
+    graph.edges.push(Edge {
+        from: "review".into(),
+        to: "child".into(),
+        feedback: false,
+    });
+    let (_temp, source, mut rt) = adaptive(false, graph, true, 2);
+    complete_owner(&mut rt);
+    let review = prepare_next(&mut rt, "review");
+    finish_private(&mut rt, &review, "review.txt", "<ACCEPT>");
+    let child = prepare_next(&mut rt, "child");
+    finish_private(&mut rt, &child, "child.txt", "");
+    complete_initial_delivery(&mut rt);
+
+    rt.intervene("review", "Explain this decision").unwrap();
+    let question = rt.jobs().unwrap().remove(0);
+    // Prepare the real checkout but fail before Prepared / Pi delivery. An
+    // existing session does not prove the latest question was delivered.
+    let origin = question.resume_execution_id.as_ref().unwrap();
+    let session = rt.root.join("sessions").join(origin);
+    fs::create_dir_all(&session).unwrap();
+    fs::write(
+        session.join(format!("test_{}.jsonl", question.execution.session_id)),
+        "{}\n",
+    )
+    .unwrap();
+    let result = perform_with_merger(
+        &question,
+        &rt.root,
+        &[],
+        |_| {},
+        |_| Err("Workspace composition blocked".into()),
+        |_| Err("unexpected merger".into()),
+    );
+    assert_eq!(
+        result.as_ref().unwrap_err(),
+        "Workspace composition blocked"
+    );
+    let path = Path::new(&question.execution.worktree);
+    fs::write(path.join("resolution.txt"), "manual").unwrap();
+    workspace::snapshot_node_for_run(path, &source, "review", Some(&rt.state.run_id)).unwrap();
+    rt.finish(&question.execution, result).unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+    rt.resolved("review").unwrap();
+    let mut rt = reopen(rt);
+    assert_eq!(rt.state.nodes["child"].status, "completed");
+    let retry = prepare_next(&mut rt, "review");
+    assert!(!retry.feedback_source && rt.state.is_standalone(&retry.execution));
+    assert_eq!(retry.task, "Explain this decision");
+    finish_private(&mut rt, &retry, "answer.txt", "plain answer");
+    assert!(rt.jobs().unwrap().is_empty());
+    deliver_batch(&mut rt);
+    assert!(source.join("answer.txt").exists());
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "completed");
+}
+
+#[test]
+fn standalone_merger_recovery_keeps_the_reviewers_turn_intent() {
+    let (_temp, _source, mut rt) = adaptive(false, review_graph(), true, 2);
+    complete_owner(&mut rt);
+    let review = prepare_next(&mut rt, "review");
+    finish_private(&mut rt, &review, "review.txt", "<ACCEPT>");
+    complete_initial_delivery(&mut rt);
+
+    rt.intervene("review", "Explain this decision").unwrap();
+    let question = rt.jobs().unwrap().remove(0);
+    rt.finish(
+        &question.execution,
+        Err("Workspace composition blocked".into()),
+    )
+    .unwrap();
+    let merger = Execution {
+        id: Uuid::new_v4().to_string(),
+        node: "merge:review".into(),
+        ..question.execution.clone()
+    };
+    rt.emit(EventKind::MergerStarted {
+        execution: merger.clone(),
+    })
+    .unwrap();
+    rt.emit(EventKind::MergerFinished {
+        execution_id: merger.id,
+        head: question.execution.before.clone(),
+        output_bytes: 0,
+        metrics: None,
+    })
+    .unwrap();
+    let retry = rt.jobs().unwrap().remove(0);
+    assert!(!retry.feedback_source && rt.state.is_standalone(&retry.execution));
+}
+
+#[test]
+fn revised_reviewer_does_not_inherit_a_cancelled_standalone_retry() {
+    let mut plan = review_graph();
+    let (_temp, _source, mut rt) = adaptive(false, plan.clone(), true, 2);
+    complete_owner(&mut rt);
+    let review = prepare_next(&mut rt, "review");
+    finish_private(&mut rt, &review, "review.txt", "<ACCEPT>");
+    complete_initial_delivery(&mut rt);
+
+    rt.intervene("review", "Please explain").unwrap();
+    let question = prepare_next(&mut rt, "review");
+    rt.finish(&question.execution, Err("provider failure".into()))
+        .unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+    rt.resume_node("review").unwrap();
+    plan.nodes[1].task = "recheck implementation".into();
+    rt.revise_graph(plan, PlanningSummary::default()).unwrap();
+    let review = prepare_next(&mut rt, "review");
+    assert!(review.feedback_source);
+    let replay = rt.store.load(&rt.state.run_id).unwrap();
+    assert!(replay.is_standalone(&question.execution));
+    assert!(!replay.is_standalone(&review.execution));
+    let checkpoint: Snapshot =
+        serde_json::from_value(crate::snapshot_view::checkpoint_projection(&replay)).unwrap();
+    assert_eq!(
+        checkpoint.standalone_execution_ids,
+        replay.standalone_execution_ids
+    );
+    finish_private(&mut rt, &review, "new.txt", "fix it\n<FEEDBACK>");
+    assert_eq!(rt.state.pending_feedback.len(), 1);
+    let repair = prepare_next(&mut rt, "owner");
+    assert_eq!(repair.task, "Feedback:\nfix it");
+}
+
+#[test]
+fn reviewer_removal_restores_undelivered_user_message() {
+    let mut plan = review_graph();
+    let (_temp, _source, mut rt) = adaptive(false, plan.clone(), true, 2);
+    complete_owner(&mut rt);
+    let review = prepare_next(&mut rt, "review");
+    finish_private(&mut rt, &review, "review.txt", "stale notes\n<FEEDBACK>");
+    rt.drain_feedback().unwrap();
+    let image = ImageAttachment {
+        r#type: "image".into(),
+        mime_type: "image/png".into(),
+        data: "ABCD".repeat(2048),
+        name: Some("example.png".into()),
+        original_path: None,
+    };
+    rt.intervene_with_images("owner", "also make a README", Some(vec![image.clone()]))
+        .unwrap();
+    let first = rt.state.nodes["owner"].pending_messages[0].sequence;
+
+    // Started has claimed the user message. The worker fails before Prepared.
+    let repair = rt.jobs().unwrap().remove(0);
+    assert!(repair.task.contains("also make a README"));
+    rt.finish(&repair.execution, Err("preparation failed".into()))
+        .unwrap();
+    assert!(rt
+        .state
+        .execution_is_preparation_only(rt.state.executions.last().unwrap()));
+    let mut rt = reopen(rt);
+    rt.intervene("owner", "use the example").unwrap();
+    let second = rt.state.nodes["owner"].pending_messages[0].sequence;
+    remove_reviewer(&mut plan);
+    rt.revise_graph(plan, PlanningSummary::default()).unwrap();
+    let mut rt = reopen(rt);
+    let queue = &rt.state.nodes["owner"].pending_messages;
+    assert_eq!(
+        queue.iter().map(|item| item.sequence).collect::<Vec<_>>(),
+        [first, second]
+    );
+    let next = prepare_next(&mut rt, "owner");
+    assert_eq!(next.images, Some(vec![image]));
+    assert_eq!(next.task.matches("also make a README").count(), 1);
+    assert!(
+        next.task.find("also make a README").unwrap() < next.task.find("use the example").unwrap()
+    );
+    assert!(!next.task.contains("stale notes"));
+    assert!(rt.state.nodes["owner"].pending_messages.is_empty());
+}
+
+#[test]
+fn reviewer_removal_does_not_repeat_delivered_user_messages() {
+    let mut plan = review_graph();
+    let (_temp, _source, mut rt) = adaptive(false, plan.clone(), true, 2);
+    complete_owner(&mut rt);
+    let review = prepare_next(&mut rt, "review");
+    finish_private(&mut rt, &review, "review.txt", "fix\n<FEEDBACK>");
+    rt.drain_feedback().unwrap();
+    rt.intervene("owner", "already read").unwrap();
+    let repair = prepare_next(&mut rt, "owner");
+    rt.emit(EventKind::Output {
+        execution_id: repair.execution.id.clone(),
+        text: "model received the message".into(),
+    })
+    .unwrap();
+    rt.finish(&repair.execution, Err("provider failed".into()))
+        .unwrap();
+    remove_reviewer(&mut plan);
+    rt.revise_graph(plan, PlanningSummary::default()).unwrap();
+    assert_eq!(rt.state.nodes["owner"].status, "completed");
+    assert!(rt.state.nodes["owner"].pending_messages.is_empty());
+}
+
+#[test]
+fn new_user_message_after_failed_repair_preserves_other_reviewers() {
+    let mut plan = review_graph();
+    plan.nodes.push(Node {
+        id: "keep".into(),
+        task: "keep".into(),
+        isolated_workspace: Some(true),
+    });
+    plan.edges.push(Edge {
+        from: "owner".into(),
+        to: "keep".into(),
+        feedback: false,
+    });
+    plan.edges.push(Edge {
+        from: "keep".into(),
+        to: "owner".into(),
+        feedback: true,
+    });
+    let (_temp, _source, mut rt) = adaptive(false, plan.clone(), true, 2);
+    complete_owner(&mut rt);
+    for mut job in rt.jobs().unwrap() {
+        prepare_private(&mut rt, &mut job);
+        let name = &job.execution.node;
+        finish_private(
+            &mut rt,
+            &job,
+            &format!("{name}.txt"),
+            &format!("{name} message\n<FEEDBACK>"),
+        );
+    }
+    let repair = prepare_next(&mut rt, "owner");
+    assert_eq!(repair.parent_heads.len(), 2);
+    rt.finish(&repair.execution, Err("failed before model launch".into()))
+        .unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+    // User sends a new message directly, without pressing Continue first.
+    rt.intervene("owner", "additional user message").unwrap();
+    remove_reviewer(&mut plan);
+    rt.revise_graph(plan, PlanningSummary::default()).unwrap();
+    let next = rt.jobs().unwrap().remove(0);
+    assert!(
+        next.task.contains("keep message")
+            && !next.task.contains("review message")
+            && next.task.contains("additional user message")
+            && next.parent_heads.len() == 1,
+        "unexpected task {:?} and inputs {:?}",
+        next.task,
+        next.parent_heads
+    );
+}
+
+#[test]
+fn successful_private_followup_delivers_even_if_another_followup_fails() {
+    let plan = planned(
+        &["owner", "child"],
+        &["owner", "child"],
+        &[("owner", "child")],
+    );
+    let (_temp, source, mut rt) = adaptive(false, plan, true, 2);
+    complete_owner(&mut rt);
+    let child = prepare_next(&mut rt, "child");
+    finish_private(&mut rt, &child, "child.txt", "");
+    complete_initial_delivery(&mut rt);
+
+    // Both turns were accepted after graph completion.
+    rt.intervene("child", "standalone child turn").unwrap();
+    let child_turn = prepare_next(&mut rt, "child");
+    rt.intervene("owner", "standalone owner turn").unwrap();
+    let owner_turn = prepare_next(&mut rt, "owner");
+    assert!(rt.state.is_standalone(&owner_turn.execution));
+    assert!(rt.state.is_standalone(&child_turn.execution));
+    finish_private(&mut rt, &owner_turn, "requested_by_user.txt", "");
+    rt.finish(&child_turn.execution, Err("failure".into()))
+        .unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(
+        rt.state.phase,
+        "publishing",
+        "pending heads {:?}, owner {}",
+        rt.state.undelivered_private_heads(None, Some(&source)),
+        rt.state.nodes["owner"].status
+    );
+    deliver_batch(&mut rt);
+    assert!(source.join("requested_by_user.txt").exists());
+}
+
+#[test]
+fn reviewer_question_stays_standalone_after_failure_and_new_message() {
+    let (_temp, _source, mut rt) = adaptive(false, review_graph(), true, 2);
+    complete_owner(&mut rt);
+    let review = prepare_next(&mut rt, "review");
+    finish_private(&mut rt, &review, "review.txt", "<ACCEPT>");
+    complete_initial_delivery(&mut rt);
+
+    rt.intervene("review", "Explain your verdict").unwrap();
+    let question = prepare_next(&mut rt, "review");
+    assert!(!question.feedback_source);
+    rt.finish(&question.execution, Err("provider failure".into()))
+        .unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+    let mut rt = reopen(rt);
+    rt.intervene("review", "Just give me a brief answer")
+        .unwrap();
+    let followup = prepare_next(&mut rt, "review");
+    finish_private(&mut rt, &followup, "more.txt", "ordinary answer");
+    assert_eq!(
+        rt.state.nodes["review"].status, "completed",
+        "review flag {}, error {:?}",
+        followup.feedback_source, rt.state.nodes["review"].error
+    );
+    assert!(!followup.feedback_source);
+    assert!(rt.state.pending_feedback.is_empty());
+}
+
+#[test]
+fn published_private_repair_protects_its_reviewer_from_deletion() {
+    let mut plan = review_graph();
+    plan.nodes.push(Node {
+        id: "reader".into(),
+        task: "read".into(),
+        isolated_workspace: Some(false),
+    });
+    plan.edges.push(Edge {
+        from: "owner".into(),
+        to: "reader".into(),
+        feedback: false,
+    });
+    let (_temp, source, mut rt) = adaptive(false, plan.clone(), true, 1);
+    complete_owner(&mut rt);
+    let review = prepare_next(&mut rt, "review");
+    finish_private(&mut rt, &review, "review.txt", "fix\n<FEEDBACK>");
+    let repair = prepare_next(&mut rt, "owner");
+    finish_private(&mut rt, &repair, "fixed.txt", "");
+    assert!(!rt
+        .planner_unremovable_nodes()
+        .iter()
+        .any(|id| id == "review"));
+
+    // Only the owner's repaired head is requested for the shared reader.
+    let recheck = prepare_next(&mut rt, "review");
+    rt.finish(&recheck.execution, Err("not finished".into()))
+        .unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+    assert!(rt
+        .planner_unremovable_nodes()
+        .iter()
+        .any(|id| id == "review"));
+    deliver_batch(&mut rt);
+    assert!(source.join("review.txt").exists());
+    let mut rt = reopen(rt);
+    assert!(rt
+        .planner_unremovable_nodes()
+        .iter()
+        .any(|id| id == "review"));
+    remove_reviewer(&mut plan);
+    assert!(
+        rt.revise_graph(plan, PlanningSummary::default()).is_err(),
+        "deletion permitted after reviewer files were written to source"
+    );
+}
+
+#[test]
+fn publication_only_reserves_slots_for_its_ranked_consumers() {
+    let plan = planned(
+        &["a", "b", "consumer", "next", "other", "peer"],
+        &["a", "b", "other", "peer"],
+        &[
+            ("a", "consumer"),
+            ("consumer", "next"),
+            ("b", "other"),
+            ("b", "peer"),
+        ],
+    );
+    let (_temp, _source, mut rt) = adaptive(false, plan, true, 2);
+    let mut roots = rt.jobs().unwrap();
+    for job in &mut roots {
+        prepare_private(&mut rt, job);
+    }
+    finish_private(&mut rt, &roots[0], "a.txt", "");
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "publishing");
+    finish_private(&mut rt, &roots[1], "b.txt", "");
+    let other = prepare_next(&mut rt, "other");
+    assert!(rt.jobs().unwrap().is_empty());
+    deliver_batch(&mut rt);
+    assert_eq!(rt.jobs().unwrap()[0].execution.node, "consumer");
+    assert_eq!(rt.state.nodes[&other.execution.node].status, "running");
+    assert_eq!(rt.state.nodes["peer"].status, "waiting");
+}
+
+#[test]
+fn critical_consumer_keeps_its_only_slot_across_publication_refill() {
+    let plan = planned(
+        &["a", "peer", "consumer", "next"],
+        &["a", "peer"],
+        &[("a", "consumer"), ("consumer", "next")],
+    );
+    let (_temp, _source, mut rt) = adaptive(false, plan, true, 1);
+    let a = prepare_next(&mut rt, "a");
+    finish_private(&mut rt, &a, "a.txt", "");
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "publishing");
+    // The driver immediately reschedules after spawning the publication worker.
+    let taken = rt.jobs().unwrap();
+    deliver_batch(&mut rt);
+    assert!(
+        rt.jobs()
+            .unwrap()
+            .iter()
+            .any(|job| job.execution.node == "consumer"),
+        "slot occupied during write-back by {:?}",
+        taken
+            .iter()
+            .map(|job| &job.execution.node)
+            .collect::<Vec<_>>()
+    );
+}

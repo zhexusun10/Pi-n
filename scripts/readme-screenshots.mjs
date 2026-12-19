@@ -31,7 +31,6 @@ const config = {
     nodeAgent: { model, thinkingLevel: 'xhigh' },
   },
   maxParallel: 8,
-  isolateParallelNodes: true,
   maxFeedback: 2,
   feedbackEnabled: true,
   autoApprove: true,
@@ -535,6 +534,7 @@ try {
       ].join('\n'),
     ].join('\n\n');
 
+    const directEnd = updatedAtByRun['demo-direct'];
     const directEvents = [
       {
         type: 'tool_execution_start',
@@ -569,7 +569,10 @@ try {
       },
       {
         type: 'message_end',
-        message: { role: 'assistant', content: [{ type: 'text', text: directSummary }] },
+        message: {
+          role: 'assistant', timestamp: directEnd - 8_000, durationMs: 8_000,
+          content: [{ type: 'text', text: directSummary }],
+        },
       },
     ];
     const directOutput = directEvents.map(item => JSON.stringify(item)).join('\n') + '\n';
@@ -728,8 +731,8 @@ try {
           input: { instruction: landingGoal },
           result: { summary: directSummary },
           status: 'completed',
-          startedAt: 1764000000000,
-          completedAt: 1764000039400,
+          startedAt: directEnd - 39_400,
+          completedAt: directEnd,
           output: '',
           outputBytes: directOutputBytes,
           pid: null,
@@ -874,11 +877,11 @@ try {
 
     // -------------------------------------------------------------------------
     // 4) Compile (multi-agent graph) fixture: crisp, universally relatable
-    //    7-node, 4-batch Full-Stack Billing & Usage execution graph with
+    //    7-node Full-Stack Billing & Usage execution graph with
     //    Completed + Running + Waiting lanes and a bounded Feedback loop.
     // -------------------------------------------------------------------------
     const graphStart = captureTime - 160_000;
-    // Start and finish offsets (seconds from graphStart) follow the batch dependencies.
+    // Start and finish offsets (seconds from graphStart) follow node dependencies.
     const nodeSpecs = [
       [
         '01_migrations',
@@ -924,7 +927,10 @@ try {
       ],
     ];
 
-    const nodes = nodeSpecs.map(([id, en, cn]) => ({ id, task: zh ? cn : en }));
+    const nodes = nodeSpecs.map(([id, en, cn]) => ({
+      id, task: zh ? cn : en,
+      isolatedWorkspace: id !== '06_e2e_security_audit' && id !== '07_docs_and_release',
+    }));
     const names = nodes.map(node => node.id);
     assert.equal(new Set(names).size, 7, 'demo node names must be unique');
 
@@ -1536,7 +1542,7 @@ try {
       }
       await page.emulateMedia({ colorScheme: 'light' });
     };
-    const captureComposer = async name => {
+    const captureComposer = async (name, options) => {
       await page.locator('[data-testid="composer-fast-toggle"][aria-pressed="true"] svg').waitFor({ timeout: 5000 });
       if (macos && name !== 'home') {
         const gap = await page.evaluate(() => {
@@ -1546,7 +1552,7 @@ try {
         });
         assert.equal(gap, 18, `preserve the macOS resting gap above the first message in ${name}`);
       }
-      await capture(name);
+      await capture(name, options);
     };
 
     // -------------------------------------------------------------------------
@@ -1577,17 +1583,17 @@ try {
     await page.keyboard.press('Escape');
     await tools.waitFor({ state: 'hidden' });
 
-    // Show the branch action alongside a numbered fork and its named section.
+    // Show both ways to branch a Direct conversation alongside its numbered fork.
     const original = page.locator('[data-run-id="demo-direct"]');
     const card = await original.boundingBox();
     await original.click({ button: 'right', position: { x: card.width - 24, y: card.height / 2 } });
     const menu = page.getByRole('menu', { name: directTitle, exact: true });
-    await menu.getByRole('menuitem', { name: zh ? '移至分区' : 'Move to section' }).waitFor();
+    await menu.getByRole('menuitem', { name: zh ? '创建分支' : 'Create branch' }).waitFor();
     const heading = await page.locator('.runs-label').boundingBox();
     const actions = await menu.boundingBox();
     const top = Math.floor(heading.y - 8);
     await capture('branches', {
-      highlight: menu.getByRole('menuitem', { name: zh ? '创建分支' : 'Create branch' }),
+      highlight: menu.getByRole('menuitem', { name: zh ? '转到 Compile' : 'Switch to Compile' }),
       clip: {
         x: 0, y: top, width: Math.ceil(actions.x + actions.width + 24),
         height: Math.ceil(actions.y + actions.height + 24) - top,
@@ -1768,7 +1774,10 @@ try {
     });
     await page.waitForTimeout(200);
     await checkReply(page, { rowCount: 3, example: refreshTest.join('\n') });
-    await captureComposer('direct');
+    // Hover the row, not a button: keep the tooltip off the last table row.
+    const replyActions = page.locator('.initial-query-scroll .reply-actions');
+    await replyActions.getByRole('button', { name: zh ? '转到 Compile' : 'Switch to Compile' }).waitFor();
+    await captureComposer('direct', { highlight: replyActions });
 
     // Give the regression test and its implementation the full window width.
     await collapseSidebar();
@@ -1790,7 +1799,7 @@ try {
     await page.locator('.sidebar-expand').click();
 
     // -------------------------------------------------------------------------
-    // Shot 5: Compile Mode (Active 7-Node, 4-Batch Parallel Execution Graph)
+    // Shot 5: Compile Mode (Active 7-Node Parallel Execution Graph)
     // -------------------------------------------------------------------------
     await page.locator('[data-run-id="demo-graph"]').click();
     await page.locator('.react-flow__node').first().waitFor();

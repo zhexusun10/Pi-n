@@ -181,8 +181,26 @@ for (const [name, draft] of [["bubble", "你好"], ["bubbleWithImage", "更新�
       await editor.waitFor({ state: "detached" });
       assert.deepEqual(await layout(), before);
       await page.evaluate(() => window.audit.resolve(true));
-      await page.locator(".chat-message-edit-btn").waitFor({ state: "attached" });
+      const edit = page.locator(".chat-message-edit-btn");
+      await edit.waitFor({ state: "attached" });
       assert.deepEqual(await layout(), before);
+
+      // Another edit temporarily locks every sent message's edit action.
+      await page.locator(".chat-bubble-user").hover();
+      const tools = () => page.locator(".chat-bubble-tools time, .chat-message-copy-btn")
+        .evaluateAll(items => items.map(item => item.getBoundingClientRect().left));
+      const positions = await tools();
+      await page.evaluate(() => window.audit.setDisabled(true));
+      await edit.waitFor({ state: "hidden" });
+      assert.deepEqual(await tools(), positions, "locking edits must not move the timestamp or copy button");
+      await page.evaluate(() => window.audit.setDisabled(false));
+      await edit.click();
+      await editor.waitFor();
+      assert.deepEqual(await layout(), before, "reopening the editor keeps the same mounted thumbnail");
+      if (name === "bubbleWithImage") {
+        await page.locator(".chat-user-image-remove-btn").click();
+        assert.equal(await page.locator(".chat-user-img").count(), 0, "removing the last image must not restore the original");
+      }
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });

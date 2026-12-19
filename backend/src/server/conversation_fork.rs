@@ -1,7 +1,7 @@
-//! Import an immutable Pi checkpoint as a new idle Direct conversation. The
+//! Import an immutable Pi checkpoint as a new idle conversation. The
 //! source graph, workers, worktrees and file-change evidence stay with its Run.
 use super::*;
-use crate::session_branch::conversation::{parse_prefix, Checkpoint};
+use crate::session_branch::conversation::{parse_prefix, Checkpoint, Destination};
 use crate::store::truncate_summary_title;
 
 #[cfg(test)]
@@ -11,7 +11,9 @@ pub(super) fn create(
     service: &Arc<Service>,
     run: String,
     checkpoint: Option<Checkpoint>,
+    mode: Option<String>,
 ) -> ApiResult<Snapshot> {
+    let mode = resolve_plan_mode(mode.as_deref()).map_err(ApiError::invalid)?;
     let construction = construction_gate(service)?;
     let _construction = construction
         .try_read()
@@ -20,13 +22,18 @@ pub(super) fn create(
     if runtime.state.run_id != run || run.is_empty() {
         return Err(ApiError::run_not_found());
     }
-    import(&runtime, checkpoint.as_ref()).map_err(ApiError::conflict)
+    import(&runtime, checkpoint.as_ref(), mode).map_err(ApiError::conflict)
 }
 
-fn import(runtime: &Runtime, checkpoint: Option<&Checkpoint>) -> Result<Snapshot, String> {
+fn import(
+    runtime: &Runtime,
+    checkpoint: Option<&Checkpoint>,
+    mode: &str,
+) -> Result<Snapshot, String> {
     if !runtime.is_serial() {
         return Err("Only Direct conversations can be branched".into());
     }
+    let planner = mode == "graph";
     let state = &runtime.state;
     let root = &runtime.root;
     let mut config = state
@@ -37,6 +44,19 @@ fn import(runtime: &Runtime, checkpoint: Option<&Checkpoint>) -> Result<Snapshot
         .try_read()
         .map_err(|_| "Project removal in progress; retry the operation")?;
     let cwd = crate::runtime::resolve_repository(root, &config)?;
+    // Keep the source project and model choices, but honor current Compile
+    // permissions and isolation settings, not a possibly stale Direct snapshot.
+    if planner {
+        if let Some(saved) = runtime.app.settings.load()? {
+            config = Config {
+                repository: config.repository,
+                model: config.model,
+                thinking_level: config.thinking_level,
+                role_models: config.role_models,
+                ..saved
+            };
+        }
+    }
     config.environment = None;
     let mut goal = state.graph.original_goal.clone();
     let source = if let Some(id) = checkpoint.and_then(|point| point.execution_id.as_deref()) {
@@ -89,32 +109,18 @@ fn import(runtime: &Runtime, checkpoint: Option<&Checkpoint>) -> Result<Snapshot
         ..Snapshot::default()
     };
     let id = Uuid::new_v4().to_string();
-    let session_id = Uuid::new_v4().to_string();
-    let execution = Execution {
-        id: id.clone(),
-        node: "task".into(),
-        session_id: session_id.clone(),
-        revision: 1,
-        attempt: 1,
-        worktree: cwd.to_string_lossy().into_owned(),
-        workspace_lineage: vec![],
-        before: String::new(),
-        after: None,
-        input: None,
-        result: None,
-        status: "running".into(),
-        output: String::new(),
-        output_bytes: 0,
-        started_at: now(),
-        completed_at: None,
-        metrics: None,
-        pid: None,
+    // A Direct session belongs to its first execution; a Planner session
+    // belongs to the Run itself, even before there is a graph to execute.
+    let (bucket, owner) = if planner {
+        ("planner-sessions", &fork.run_id)
+    } else {
+        ("sessions", &id)
     };
-    let sessions = root.join("sessions");
+    let sessions = root.join(bucket);
     fs::create_dir_all(&sessions).map_err(|e| e.to_string())?;
     let directory = crate::path_safety::real_child_path(root, &sessions, false)?
         .ok_or("Missing sessions directory")?
-        .join(&id);
+        .join(owner);
     fs::create_dir(&directory).map_err(|e| e.to_string())?;
     let fork_id = fork.run_id.clone();
     let result = (|| {
@@ -122,21 +128,27 @@ fn import(runtime: &Runtime, checkpoint: Option<&Checkpoint>) -> Result<Snapshot
             crate::attachment_inputs::fork_mentions(root, &state.run_id, &fork.run_id, text)
         };
         rebind(&mut goal)?;
-        let graph = Graph {
-            original_goal: goal.clone(),
-            nodes: vec![Node {
-                id: "task".into(),
-                task: goal,
-            }],
-            edges: vec![],
+        let mut graph = Graph {
+            original_goal: goal,
+            ..Graph::default()
         };
+        if !planner {
+            graph.nodes.push(Node {
+                isolated_workspace: None,
+                id: "task".into(),
+                task: graph.original_goal.clone(),
+            });
+        }
+        let direct_session = (!planner).then(|| Uuid::new_v4().to_string());
         let history = prefix.save(
             root,
-            &directory.join(format!("pi_n_{session_id}.jsonl")),
+            &directory,
             &source,
             &cwd,
             &fork.run_id,
-            &session_id,
+            direct_session
+                .as_deref()
+                .map_or(Destination::Planner, Destination::Direct),
             rebind,
         )?;
         let bytes = history.output.len();
@@ -147,7 +159,7 @@ fn import(runtime: &Runtime, checkpoint: Option<&Checkpoint>) -> Result<Snapshot
             &fork.run_id,
             &[&graph.original_goal],
         )?;
-        let events = vec![
+        let mut events = vec![
             EventKind::Created {
                 graph,
                 config,
@@ -155,45 +167,69 @@ fn import(runtime: &Runtime, checkpoint: Option<&Checkpoint>) -> Result<Snapshot
                 planning: None,
             },
             EventKind::WorkspaceIsolationSelected { isolated: false },
-            EventKind::Routed {
-                plan_type: "serial".into(),
-                images: history.images,
-            },
-            EventKind::Approved {
+        ];
+        if planner && !cfg!(feature = "fixture") {
+            events.push(EventKind::EnvironmentPolicyRequested);
+        }
+        events.push(EventKind::Routed {
+            plan_type: mode.into(),
+            images: history.images,
+        });
+        // For Compile, the prefix is read-only history, not a worker or a
+        // Planner attempt. The user's next message starts the first turn.
+        if let Some(session_id) = direct_session {
+            let execution = Execution {
+                id: id.clone(),
+                node: "task".into(),
+                session_id,
+                revision: 1,
+                attempt: 1,
+                worktree: cwd.to_string_lossy().into_owned(),
+                workspace_lineage: vec![],
+                before: String::new(),
+                after: None,
+                input: None,
+                result: None,
+                status: "running".into(),
+                output: String::new(),
+                output_bytes: 0,
+                started_at: now(),
+                completed_at: None,
+                metrics: None,
+                pid: None,
+            };
+            events.push(EventKind::Approved {
                 base: String::new(),
-            },
-            EventKind::Started {
+            });
+            events.push(EventKind::Started {
                 execution,
                 message_sequences: Some(vec![]),
                 fresh_restart: false,
-            },
-            EventKind::Output {
-                execution_id: id.clone(),
-                text: history.output,
-            },
-            EventKind::Finished {
+            });
+        }
+        events.push(EventKind::Output {
+            execution_id: id.clone(),
+            text: history.output,
+        });
+        if !planner {
+            events.push(EventKind::Finished {
                 execution_id: id.clone(),
                 head: String::new(),
                 output: String::new(),
                 output_bytes: bytes,
                 metrics: None,
-            },
-            EventKind::Settled,
-            EventKind::ConversationBranched {
-                execution_id: id,
-                lineage: prefix.lineage,
-                opening_timestamp: history.opening_timestamp,
-                base_title: truncate_summary_title(title.trim()),
-            },
-        ];
+            });
+            events.push(EventKind::Settled);
+        }
+        events.push(EventKind::ConversationBranched {
+            execution_id: id,
+            planner_history_bytes: planner.then_some(bytes),
+            lineage: prefix.lineage,
+            opening_timestamp: history.opening_timestamp,
+            base_title: truncate_summary_title(title.trim()),
+        });
         for event in &events {
-            crate::cleanup::remember_event_with_plan_type(
-                root,
-                &writer,
-                &fork,
-                event,
-                Some("serial"),
-            )?;
+            crate::cleanup::remember_event_with_plan_type(root, &writer, &fork, event, Some(mode))?;
         }
         // One atomic import, not a live dispatch: do not replay tool side effects,
         // baseline captures, notifications or Ambient Hook delivery for old turns.

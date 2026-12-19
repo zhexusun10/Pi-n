@@ -596,6 +596,7 @@ fn graph_revised_omits_unchanged_graph_and_preserves_state_on_replay() {
     let original_graph = Graph {
         original_goal: "keep graph".into(),
         nodes: vec![Node {
+            isolated_workspace: None,
             id: "worker".into(),
             task: "do work".into(),
         }],

@@ -32,7 +32,7 @@ fn visit_images(
             }
         }
     }
-    for field in ["messages", "pendingMessages"] {
+    for field in ["messages", "pendingMessages", "feedbackClaims"] {
         if let Some(messages) = value.get_mut(field).and_then(Value::as_array_mut) {
             for message in messages {
                 visit_images(message, visit)?;

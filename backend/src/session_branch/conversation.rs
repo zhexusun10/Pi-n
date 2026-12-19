@@ -45,6 +45,11 @@ pub(crate) struct Prefix<'a> {
     pub lineage: Vec<BranchPoint>,
 }
 
+pub(crate) enum Destination<'a> {
+    Direct(&'a str),
+    Planner,
+}
+
 #[derive(Default)]
 pub(crate) struct History {
     pub output: String,
@@ -158,13 +163,18 @@ impl Prefix<'_> {
     pub fn save(
         &mut self,
         root: &Path,
-        path: &Path,
+        directory: &Path,
         source: &Path,
         cwd: &Path,
         run: &str,
-        session: &str,
+        destination: Destination<'_>,
         mut rebind: impl FnMut(&mut String) -> Result<(), String>,
     ) -> Result<History, String> {
+        let session = match destination {
+            Destination::Direct(id) => id,
+            Destination::Planner => run,
+        };
+        let path = directory.join(format!("pi_n_{session}.jsonl"));
         self.header["id"] = json!(session);
         self.header["piNRunId"] = json!(run);
         self.header["parentSession"] = json!(crate::native::host_path(source));
@@ -185,6 +195,30 @@ impl Prefix<'_> {
         for (entry, raw) in &self.entries {
             let user = entry.message.as_ref().filter(|msg| msg.role == "user");
             let mut line = std::borrow::Cow::Borrowed(*raw);
+            if matches!(destination, Destination::Planner) {
+                // Pi persists both the system prompt and tool declarations on
+                // the branch. Do not restore Direct's loadout in a new role.
+                if entry.kind == "message"
+                    && entry.message.as_ref().is_some_and(|m| m.role == "system")
+                {
+                    // Keep the tree link and ID for compaction/label references,
+                    // but make it inert in Pi's model context and display log.
+                    let mut marker: serde_json::Map<String, Value> =
+                        serde_json::from_str(raw).map_err(|e| e.to_string())?;
+                    marker.remove("message");
+                    marker.insert("type".into(), json!("custom"));
+                    marker.insert("customType".into(), json!("pi-n:inherited-system"));
+                    writeln!(file, "{}", Value::Object(marker)).map_err(|e| e.to_string())?;
+                    continue;
+                }
+                if entry.kind == "compaction" {
+                    let mut compact: serde_json::Map<String, Value> =
+                        serde_json::from_str(raw).map_err(|e| e.to_string())?;
+                    if compact.remove("systemMessage").is_some() {
+                        line = std::borrow::Cow::Owned(Value::Object(compact).to_string());
+                    }
+                }
+            }
             let is_opening = opening && user.is_some();
             if let Some(user) = user {
                 if opening || raw.contains(crate::attachment_inputs::BUCKET) {
@@ -247,7 +281,7 @@ impl Prefix<'_> {
             } else if matches!(entry.kind, "custom_message" | "custom") {
                 background_end = calls.completion(raw);
             }
-            // The outer Direct bubble owns the opening text and images.
+            // The outer conversation bubble owns the opening text and images.
             if !is_opening
                 && matches!(
                     entry.kind,

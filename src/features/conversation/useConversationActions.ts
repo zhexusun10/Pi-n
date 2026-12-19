@@ -10,7 +10,7 @@ import { prefetchFileChangeSummary } from "../../services/fileChanges";
 import { initialPlannerStream } from "../../services/plannerStream";
 import { runtimeService } from "../../services/runtime";
 import { invalidateTranscriptCaches } from "../../services/transcriptCache";
-import { emptySnapshot, type PinDotColor, type ProjectItem, type ReplyCheckpoint, type Snapshot } from "../../types";
+import { emptySnapshot, type PinDotColor, type PlanMode, type ProjectItem, type ReplyCheckpoint, type Snapshot } from "../../types";
 import type { PlannerSession } from "../planner/usePlannerSession";
 import type { Settings } from "../settings/useSettings";
 import type { useWorkspaceActions } from "../workspace/useWorkspaceActions";
@@ -182,15 +182,15 @@ export function useConversationActions({ state, operations, session, planner, se
   });
 
   const branching = useRef(false);
-  const branchRun = useStableCallback(async (id: string, checkpoint?: ReplyCheckpoint) => {
+  const branchRun = useStableCallback(async (id: string, checkpoint?: ReplyCheckpoint, mode?: PlanMode) => {
     if (branching.current || !id || id.startsWith("pending-") || snapshots.isDeleted(id)) return;
     branching.current = true;
     const generation = foregroundGeneration.current;
     try {
       await run(async () => {
-        const fork = await runtimeService.branchConversation(id, checkpoint);
+        const fork = await runtimeService.branchConversation(id, checkpoint, mode);
         const repository = fork.config?.repository || config.repository;
-        index.recordRunToWorkspace(fork.runId, repository, fork.title || fork.graph.originalGoal, "serial");
+        index.recordRunToWorkspace(fork.runId, repository, fork.title || fork.graph.originalGoal, fork.planType ?? mode ?? "serial");
         index.noteRunMessage(fork.runId, repository, false);
         // A later navigation owns the foreground, but the new card still belongs to its project.
         if (generation === foregroundGeneration.current && workspaceKey(repository) === currentRepoPath) {

@@ -164,6 +164,7 @@ fn get_merger_prompt_reads_written_disk_prompt_and_falls_back() {
         .graph
         .nodes
         .push(Node {
+            isolated_workspace: None,
             id: "feat_qa".into(),
             task: "Feature QA verification task".into(),
         });
@@ -217,6 +218,7 @@ fn get_merger_prompt_reads_written_disk_prompt_and_falls_back() {
     {
         let mut runtime = service.runtime.lock().unwrap();
         runtime.state.graph.nodes.push(Node {
+            isolated_workspace: None,
             id: "upstream".into(),
             task: "Completed upstream implementation".into(),
         });

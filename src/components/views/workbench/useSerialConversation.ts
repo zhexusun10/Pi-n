@@ -4,7 +4,7 @@ import { projectSerialTurns, type ProjectionInput } from "../../../features/work
 import { nodeConversationExecutions } from "../../../services/conversationBranch";
 import { shouldDeferOlderExecutions } from "../../../services/transcriptPaging";
 import { resolveExecutionModelAndThinking, resolveRetryModelAndThinking } from "../../../modelConfig";
-import { isNodeWorking, nodeDependenciesCompleted } from "../../../lib/nodeWorking";
+import { hasPendingNodeInput, isNodeWorking, nodeDependenciesCompleted } from "../../../lib/nodeWorking";
 import { useExecutionSession } from "./useExecutionSession";
 
 interface SerialConversationOptions extends ProjectionInput {
@@ -28,7 +28,7 @@ export function useSerialConversation(options: SerialConversationOptions) {
   const serialExecution = serialExecutions.at(-1);
   const deferOlderSerialExecutions = useMemo(() => shouldDeferOlderExecutions(serialExecutions, cardsCollapsed), [serialExecutions, cardsCollapsed]);
   const { session: serialSession, usage: serialUsage, context: serialContext, showTokens: showSerialTokenUsage } =
-    useExecutionSession(allExecutions, serialExecution, state.runMetrics);
+    useExecutionSession(allExecutions, serialExecution, state.runMetrics, serialNodeState?.editExecutionId);
   const serialModelInfo = useMemo(() => serialExecution ? resolveExecutionModelAndThinking(
     serialExecution, false, state.config || config, envOverrides, serialNodeState?.modelConfig,
   ) : null, [serialExecution, serialNodeState?.modelConfig, state.config, config, envOverrides]);
@@ -42,7 +42,7 @@ export function useSerialConversation(options: SerialConversationOptions) {
   const waiting = last && !last.executions.length && !last.userMessage.executionId ? last.userMessage : undefined;
   const dependenciesReady = !serialNode || nodeDependenciesCompleted(state.graph, state.nodes, serialNode.id);
   const isSerialWorking = isNodeWorking(serialNodeState?.status, serialExecution, pendingRequest, waiting,
-    state.paused, dependenciesReady, (serialNodeState?.pendingMessages?.length ?? 0) > 0);
+    state.paused, dependenciesReady, hasPendingNodeInput(serialNodeState));
   // Auto-approval and the wait for the background driver are both startup.
   const awaitingStart = !serialExecution && !state.paused && (state.phase === "awaiting_approval" ||
     (state.approved && state.phase === "running" && serialNodeState?.status === "waiting"));

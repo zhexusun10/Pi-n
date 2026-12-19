@@ -1,4 +1,4 @@
-import { memo, useCallback } from "react";
+import { createContext, memo, use, useCallback } from "react";
 import type { FileAttachment, ImageAttachment, TranscriptItem } from "../types";
 import { ToolCallCard } from "./ToolCallCard";
 import { ThinkingCard } from "./ThinkingCard";
@@ -28,6 +28,9 @@ function mergeImageMetadata(
   });
   return changed ? merged : primary;
 }
+
+// A transient request lock disables the action without removing it from editable turns.
+export const TranscriptEditLocked = createContext(false);
 
 export type EditTranscriptUser = (
   text: string, replacement: string, userTurnOffset?: number, images?: ImageAttachment[], piMessageTimestamp?: number, editedImages?: ImageAttachment[],
@@ -69,12 +72,13 @@ export const TranscriptRow = memo(function TranscriptRow({ item, streamingText =
     <span className={`system-pill${item.isError && item.role === "assistant" ? " conversation-error-message" : ""}`}>{item.content}</span>
   </div>;
   if (item.role === "user") {
+    const editLocked = use(TranscriptEditLocked);
     const displayedText = item.steerRequestId && steerAttachments?.text !== undefined ? steerAttachments.text : (item.content || "");
     const resolvedImages = mergeImageMetadata(item.images, steerAttachments?.images);
     return <AnimatedUserTurn id={item.steerRequestId ? `msg-${item.steerRequestId}` : item.id} animateAppear={item.animateAppear}
     className="chat-message-row user planner-user-turn"><EditableUserBubble text={displayedText} timestamp={item.timestamp}
     images={resolvedImages} files={item.files ?? steerAttachments?.files}
-    editing={editing} draft={draft} onDraftChange={onDraftChange}
+    editing={editing} draft={draft} onDraftChange={onDraftChange} disabled={editLocked}
     onEdit={onEditUser ? () => onStartEdit(item.id, displayedText) : undefined}
     onCancel={onCancelEdit} onSend={onEditUser ? (text, editedImages) => {
       return Promise.resolve(onEditUser(item.content || "", text, item.userTurnOffset, resolvedImages, item.piMessageTimestamp, editedImages)).then(accepted => {

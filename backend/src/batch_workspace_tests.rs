@@ -196,6 +196,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
                 nodes: names
                     .into_iter()
                     .map(|name| Node {
+                        isolated_workspace: None,
                         id: name.into(),
                         task: name.into(),
                     })
@@ -548,6 +549,104 @@ fn source_nodes_accept_external_edits_before_and_during_execution() {
 }
 
 #[test]
+fn driver_dag_publishes_and_runs_a_shared_consumer_while_an_independent_private_node_is_live() {
+    assert_dag_handoff_while_private_node_runs(false);
+}
+
+#[test]
+fn driver_dag_retry_publication_wakes_the_busy_driver_without_stopping_private_work() {
+    assert_dag_handoff_while_private_node_runs(true);
+}
+
+fn assert_dag_handoff_while_private_node_runs(fail_once: bool) {
+    let (temp, repo, service) = setup(false, true, true);
+    fs::remove_file(temp.path().join("fail-a")).unwrap();
+    fs::write(temp.path().join("hold-b"), "hold").unwrap();
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        let mut graph = runtime.state.graph.clone();
+        graph.nodes.retain(|n| n.id != "d");
+        for node in &mut graph.nodes {
+            node.isolated_workspace = Some(node.id != "c");
+        }
+        graph.edges.push(Edge {
+            from: "a".into(),
+            to: "c".into(),
+            feedback: false,
+        });
+        runtime
+            .revise_graph(graph, PlanningSummary::default())
+            .unwrap();
+    }
+    let (run, obstruction) = {
+        let rt = service.runtime.lock().unwrap();
+        (
+            rt.state.run_id.clone(),
+            rt.root
+                .join("file-changes")
+                .join(&rt.state.run_id)
+                .join("changes.json.tmp"),
+        )
+    };
+    if fail_once {
+        fs::create_dir_all(&obstruction).unwrap();
+    }
+    drive(service.clone());
+    let mut retry = None;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !(temp.path().join("active-b").exists() && temp.path().join("audit-c.json").exists())
+        && Instant::now() < deadline
+        && service.driving.load(Ordering::SeqCst)
+    {
+        if fail_once
+            && retry.is_none()
+            && service.runtime.lock().unwrap().state.phase == "publication_failed"
+        {
+            fs::remove_dir(&obstruction).unwrap();
+            crate::file_changes::invalidate_run(&run);
+            retry = Some(control(
+                "retry_publication".into(),
+                None,
+                None,
+                Some(run.clone()),
+                None,
+                None,
+                &service,
+            ));
+            if retry.as_ref().is_some_and(Result::is_err) {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let during = service.runtime.lock().unwrap().state.clone();
+    let delivered =
+        repo.join("a.txt").exists() && repo.join("c.txt").exists() && !repo.join("b.txt").exists();
+    fs::write(temp.path().join("release-b"), "release").unwrap();
+    let completed = wait_for_idle(&service);
+    if fail_once {
+        let retried = retry.expect("expected an interrupted write-back").unwrap();
+        assert_eq!(retried.nodes["b"].status, "running");
+    }
+    assert!(
+        delivered,
+        "shared consumer stalled: {} {:?}",
+        during.phase, during.nodes
+    );
+    assert_eq!(during.nodes["b"].status, "running");
+    assert_eq!(completed.phase, "completed", "{:?}", completed.nodes);
+    assert!(repo.join("b.txt").exists());
+    assert_eq!(
+        completed
+            .events
+            .iter()
+            .filter(|event| { matches!(event.kind, EventKind::PublicationCompleted { .. }) })
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn driver_dispatches_ready_child_before_unrelated_shared_worker_finishes() {
     let (temp, repo, service) = setup(false, true, false);
     fs::write(temp.path().join("hold-b"), "hold").unwrap();
@@ -704,6 +803,7 @@ fn driver_drains_unrelated_worker_before_reporting_missing_feedback_template() {
                     nodes: ["root", "a", "b"]
                         .into_iter()
                         .map(|name| Node {
+                            isolated_workspace: None,
                             id: name.into(),
                             task: name.into(),
                         })
@@ -1443,7 +1543,7 @@ fn driver_private_pipeline_finishes_independent_child_before_unrelated_retry() {
     {
         let mut runtime = service.runtime.lock().unwrap();
         let mut graph = runtime.state.graph.clone();
-        graph.nodes.push(Node { id: "child".into(), task: "child".into() });
+        graph.nodes.push(Node { isolated_workspace: None, id: "child".into(), task: "child".into() });
         graph.edges.push(crate::model::Edge {
             from: "a".into(),
             to: "child".into(),
@@ -1494,6 +1594,7 @@ fn driver_private_pipeline_starts_child_before_slow_peer_and_publishes_once() {
             nodes: ["a", "b", "c", "d", "e", "child"]
                 .into_iter()
                 .map(|name| Node {
+                    isolated_workspace: None,
                     id: name.into(),
                     task: name.into(),
                 })
@@ -1568,6 +1669,7 @@ fn driver_recovers_source_prerequisite_without_publishing_or_relocating_the_held
                         nodes: ["a", "b", "a1", "a2", "a3", "a4", "b1"]
                             .into_iter()
                             .map(|name| Node {
+                                isolated_workspace: None,
                                 id: name.into(),
                                 task: name.into(),
                             })

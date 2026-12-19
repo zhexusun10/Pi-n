@@ -60,9 +60,31 @@ impl Runtime {
         Ok(())
     }
 
+    /// A failed DAG write-back can still have disjoint private workers. Retry
+    /// must enforce the same ownership checks as first publication, including
+    /// a fresh path check in case a retained directory was rebound.
+    pub(crate) fn can_overlap_publication_retry(&self) -> bool {
+        self.state.phase == "publication_failed"
+            && !self.state.stop_requested
+            && self.state.planner_workspaces()
+            && self
+                .state
+                .batch_handoff
+                .as_ref()
+                .is_some_and(|handoff| handoff.recovery_execution_ids.is_empty())
+            && self.state.publication.as_ref().is_some_and(|publication| {
+                self.publication_blocker(Path::new(&publication.repository), &publication.heads)
+                    .is_none()
+            })
+    }
+
     pub fn retry_publication(&mut self) -> Result<(), String> {
         self.require_current_file_contract()?;
-        if self.active() {
+        // An invalidated attempt may still be draining after its node left
+        // the running state. Check live executions, not only node statuses.
+        if self.state.activity_facts().has_active_executions()
+            && !self.can_overlap_publication_retry()
+        {
             return Err(
                 "Wait for active executions or mergers to finish before retrying publication"
                     .into(),
@@ -107,12 +129,40 @@ impl Runtime {
         })
     }
 
+    /// Publication consumes sealed commits, never a sibling's live directory.
+    /// Protect the source and the physical owners of the selected inputs; an
+    /// independent private writer does not own either resource.
+    pub(super) fn publication_blocker(&self, repository: &Path, heads: &[String]) -> Option<String> {
+        if self.result_writer_active() || self.path_is_running(repository)
+            || self.state.mergers.iter().any(|e| e.node == "merger" && e.status == "running")
+        {
+            return Some(repository.to_string_lossy().into_owned());
+        }
+        let live: Vec<_> = self.state.executions.iter().chain(&self.state.mergers)
+            .filter(|e| e.status == "running")
+            .map(|e| Path::new(&e.worktree))
+            .collect();
+        if live.is_empty() {
+            return None;
+        }
+        self.state.executions.iter().find(|execution| {
+            execution.status == "completed"
+                && execution.after.as_ref().is_some_and(|head| heads.contains(head))
+                && !self.state.superseded_execution_ids.contains(&execution.id)
+                && live.iter().any(|path| Self::same_workspace_path(path, Path::new(&execution.worktree)))
+        }).map(|execution| execution.worktree.clone())
+    }
+
     /// Publication must never merge over a live writer, even when environment
     /// metadata cannot produce a launchable descriptor.
     pub(crate) fn publication_live_writer(&self) -> Result<Option<String>, String> {
         self.require_current_file_contract()?;
         if self.state.config.is_none() {
             return Err("Missing config".into());
+        }
+        if self.state.planner_workspaces() && self.state.batch_handoff.is_some() {
+            let publication = self.state.publication.as_ref().ok_or("Missing publication")?;
+            return Ok(self.publication_blocker(Path::new(&publication.repository), &publication.heads));
         }
         if self.state.batch_handoff.is_some() || self.environments()?.is_none() {
             return Ok(None);
