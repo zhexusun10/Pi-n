@@ -5,6 +5,10 @@ import { connectOrLaunchBrowser } from "./fixtures/ui-browser.mjs";
 
 let server, defaultBrowser, rasterBrowser, origin;
 
+// With the completed thought folded, the fixture must fit as summaries but
+// overflow once the tool and thinking headers are visible.
+const OVERFLOW_TOGGLE_HEIGHT = 510;
+
 before(async () => {
   server = await createServer({
     cacheDir: "node_modules/.vite-card-toggle",
@@ -38,9 +42,11 @@ after(async () => {
 
 async function fixture(height = 760, deviceScaleFactor = 1, { softwareRaster = false, settled = true } = {}) {
   if (softwareRaster) {
-    // GPU tiles can round icon and inline-code edges differently after a layer
-    // handoff at fractional DPI. Keep exact pixel comparisons on a stable rasterizer.
-    rasterBrowser ??= await connectOrLaunchBrowser({ shared: false, args: ["--disable-gpu-rasterization"] });
+    // At 150% DPI the read icon crosses a 256px tile boundary. Even software
+    // rasterization rounds the SVG stroke differently when the layer changes.
+    // Keep the crop inside one vertical tile for the exact pixel comparison.
+    rasterBrowser ??= await connectOrLaunchBrowser({ shared: false,
+      args: ["--disable-gpu-rasterization", "--default-tile-height=1024"] });
   } else {
     defaultBrowser ??= await connectOrLaunchBrowser();
   }
@@ -102,7 +108,7 @@ test("a long leading error does not clip the later activities in a collapsed sum
 });
 
 test("card header icons paint in place when a summary finishes expanding or the footer takes over", async () => {
-  const { page, context } = await fixture(900);
+  const { page, context } = await fixture(900, 1, { softwareRaster: true });
   try {
     await page.getByRole("separator").first().press("Enter");
     await page.locator(".graph-pane").waitFor({ state: "detached" });
@@ -136,9 +142,9 @@ test("card header icons paint in place when a summary finishes expanding or the 
 });
 
 test("card interiors and reply text stay aligned at desktop display scaling", async () => {
-  const { page, context } = await fixture(535, 1.5, { softwareRaster: true });
+  const { page, context } = await fixture(OVERFLOW_TOGGLE_HEIGHT, 1.5, { softwareRaster: true });
   try {
-    await page.setViewportSize({ width: 1281, height: 535 });
+    await page.setViewportSize({ width: 1281, height: OVERFLOW_TOGGLE_HEIGHT });
     await page.getByRole("separator").first().press("Enter");
     await page.locator(".graph-pane").waitFor({ state: "detached" });
     await page.clock.install();
@@ -288,7 +294,7 @@ test("the last visible cards hold their position through the end of a virtualize
 });
 
 for (const reversals of [3, 4]) test(`global card toggles preserve the displayed height when reversed mid-animation (${reversals} reversals)`, async () => {
-  const { page, context } = await fixture(reversals === 3 ? 530 : 760);
+  const { page, context } = await fixture(reversals === 3 ? OVERFLOW_TOGGLE_HEIGHT : 760);
   try {
     const samples = await page.evaluate(async reversals => {
       const toggle = document.querySelector('[data-testid="collapse-cards-trigger"]');
@@ -321,7 +327,7 @@ for (const reversals of [3, 4]) test(`global card toggles preserve the displayed
 });
 
 test("replies do not reverse direction when a global card toggle crosses the scroll threshold", async () => {
-  const { page, context } = await fixture(530, 1.5);
+  const { page, context } = await fixture(OVERFLOW_TOGGLE_HEIGHT, 1.5);
   try {
     const scroller = page.locator(".initial-query-scroll");
     const overflows = () => scroller.evaluate(el => el.scrollHeight > el.clientHeight);
@@ -453,43 +459,6 @@ test("a summary strip stays anchored while its live cards change and the toggle 
       return tops;
     });
     assert.ok(Math.max(...samples) - Math.min(...samples) <= 2, JSON.stringify(samples));
-  } finally { await context.close(); }
-});
-
-test("only active cards cast a shadow and it stays visible through the expansion handoff", async () => {
-  const { page, context } = await fixture(900, 1.25, { settled: false });
-  try {
-    await page.evaluate(() => window.changesAudit.setPlannerItems(items => items.map(item =>
-      item.id === "p-tool-4" ? { ...item, status: "running", result: undefined } : item)));
-    await page.clock.install();
-    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
-    await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
-    for (let i = 0; i < 35; i++) {
-      await page.clock.runFor(16);
-      if (await page.locator(".activity-summary-body-track").last().evaluate(el => el.getBoundingClientRect().height === el.firstElementChild.getBoundingClientRect().height)) break;
-      assert.ok(i < 34, "reach the final animation frame");
-    }
-    const running = page.locator(".tool-call-card").last();
-    assert.match(await running.getAttribute("class"), /\brunning\b/);
-    assert.notEqual(await running.evaluate(card => getComputedStyle(card).boxShadow), "none");
-    for (const selector of [".tool-call-card.success", ".thinking-card"]) {
-      assert.equal(await page.locator(selector).first().evaluate(card => getComputedStyle(card).boxShadow), "none");
-    }
-    const rect = await running.boundingBox();
-    const animatedBoxes = await page.locator(".tool-call-card").evaluateAll(cards => cards.slice(-4).map(card => {
-      const box = card.getBoundingClientRect();
-      return { top: box.top, bottom: box.bottom };
-    }));
-    const clip = { x: Math.ceil(rect.x + 20), y: Math.ceil(rect.y + rect.height), width: 100, height: 8 };
-    const animated = await page.screenshot({ clip });
-    await page.clock.runFor(180);
-    const settled = await page.screenshot({ clip });
-    const settledBoxes = await page.locator(".tool-call-card").evaluateAll(cards => cards.slice(-4).map(card => {
-      const box = card.getBoundingClientRect();
-      return { top: box.top, bottom: box.bottom };
-    }));
-    assert.deepEqual(settledBoxes, animatedBoxes, "expanded cards must keep their final painted positions at handoff");
-    assert.ok(animated.equals(settled), "the last card's bottom shadow must not pop in after expansion");
   } finally { await context.close(); }
 });
 
@@ -1247,7 +1216,8 @@ test("expanding trailing working-state summary cards keeps bottom-pinned cards f
 test("expanding cards while streaming new cards or text below avoids secondary upward jumps and footer drop", async () => {
   const { page, context } = await fixture(620, 1.5);
   try {
-    const leads = Array.from({ length: 10 }, (_, i) => ({
+    // The footer can move legitimately if the collapsed transcript still fits.
+    const leads = Array.from({ length: 12 }, (_, i) => ({
       id: `lead-${i}`,
       type: "text",
       role: "assistant",
@@ -1269,8 +1239,11 @@ test("expanding cards while streaming new cards or text below avoids secondary u
     const base5 = [...base4, tool("s5")];
     const base6 = [...base5, tool("s6")];
     await page.evaluate(next => window.changesAudit.setPlannerItems(next), base4);
-    await page.locator('[data-testid="activity-summary-trigger"]').waitFor();
-    await page.waitForTimeout(100);
+    await page.locator('[data-transcript-id="lead-11"]').waitFor();
+    await page.waitForFunction(() => {
+      const pane = document.querySelector(".initial-query-scroll");
+      return pane.scrollTop > 0 && Math.abs(pane.scrollHeight - pane.clientHeight - pane.scrollTop) < 1;
+    });
 
     await page.clock.install();
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
@@ -1355,12 +1328,35 @@ test("expanding cards while streaming new cards or text below avoids secondary u
   } finally { await context.close(); }
 });
 
+test("footer expand keeps completed Planner reasoning folded unless explicitly opened", async () => {
+  const { page, context } = await fixture();
+  try {
+    const toggle = page.getByTestId("collapse-cards-trigger");
+    const card = page.locator(".thinking-card");
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+    await toggle.evaluate(button => button.click());
+    for (const ms of [96, 400]) {
+      await page.clock.runFor(ms);
+      assert.equal(await card.count(), 1);
+      assert.equal(await card.locator(".thinking-card-body").count(), 0, "show the header, not historical reasoning");
+    }
+    await card.locator(".thinking-card-header").evaluate(button => button.click());
+    await page.clock.runFor(400);
+    for (const expanded of [false, true]) {
+      await toggle.evaluate(button => button.click());
+      await page.clock.runFor(400);
+      assert.equal(await card.locator(".thinking-card-body").count(), Number(expanded));
+    }
+  } finally { await context.close(); }
+});
+
 test("footer toggles ease into compact and tall card groups without a first-frame kick or a long stall", async () => {
   const { page, context } = await fixture(900, 1.5);
   try {
     await page.clock.install();
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
-    for (const count of [4, 14]) {
+    for (const count of [2, 4, 14]) {
       await page.evaluate(count => window.changesAudit.setPlannerItems(Array.from({ length: count }, (_, i) => ({
         id: `tool_${i}`, type: "tool_call", toolName: "bash", args: { command: `echo ${i}` }, result: "ok", status: "success",
       }))), count);
@@ -1370,16 +1366,29 @@ test("footer toggles ease into compact and tall card groups without a first-fram
         const frames = [];
         for (let i = 0; i < 22; i++) {
           await page.clock.runFor(16);
-          const height = await page.evaluate(() => document.querySelector(".activity-summary-body-track")?.getBoundingClientRect().height);
-          if (height === undefined) break;
-          frames.push(height);
+          const frame = await page.evaluate(() => {
+            const track = document.querySelector(".activity-summary-body-track");
+            return track && {
+              height: track.getBoundingClientRect().height,
+              opacity: Number(getComputedStyle(track.parentElement).opacity),
+            };
+          });
+          if (!frame) break;
+          if (frame.height > 0 && frame.height < 16) {
+            assert.ok(frame.opacity > 0 && frame.opacity < 1, `${action}: soften the ${frame.height}px card edge`);
+          } else if (frame.height >= 16) {
+            assert.equal(frame.opacity, 1, `${action}: keep the revealed cards opaque`);
+          }
+          frames.push(frame.height);
         }
         const motion = `${action} ${count} cards: ${frames.join(", ")}`;
         assert.ok(frames.length >= 6 && frames.length < 22, motion);
         const travel = Math.abs(frames.at(-1) - frames[0]);
         const steps = frames.slice(1).map((height, i) => Math.abs(height - frames[i]));
-        assert.ok(steps[0] > 0 && steps[0] <= travel / 8, `start gently: ${motion}`);
-        assert.ok(Math.max(...steps) < travel / 6, `limit peak velocity: ${motion}`);
+        const peak = Math.max(...steps);
+        assert.ok(steps[0] > 0 && steps[0] <= peak / 2, `accelerate gently: ${motion}`);
+        assert.ok(peak < travel / 6, `limit peak velocity: ${motion}`);
+        assert.ok(steps.at(-1) <= peak / 2, `settle gently: ${motion}`);
         assert.ok(steps.slice(-3).some(step => step > 0), `finish without a stalled tail: ${motion}`);
         await page.clock.runFor(80);
       }
@@ -1388,7 +1397,7 @@ test("footer toggles ease into compact and tall card groups without a first-fram
 });
 
 test("footer expand and collapse keep multi-summary cards free of reversals, final-frame jumps, and high-Hz frame-1 leaps", async () => {
-  const { page, context } = await fixture(535, 1.25);
+  const { page, context } = await fixture(OVERFLOW_TOGGLE_HEIGHT, 1.25);
   try {
     await page.clock.install();
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));

@@ -647,7 +647,9 @@ function tickCardsTransition(now: number) {
   }
   const elapsed = Math.max(0, now - transitionStartedAt);
   const progress = Math.min(1, elapsed / transitionDurationMs);
-  const eased = easeCardsTransition(progress, transitionSoftness);
+  // Small reveals need a little initial speed to clear the pixel grid.
+  // Viewport-sized groups can start from rest without delaying feedback.
+  const eased = easeCardsTransition(progress, 0.46 * (1 - transitionSoftness));
   lastAppliedEased = eased;
 
   // Pass 1 (READ ONLY): refresh live target heights so a streaming thinking
@@ -674,7 +676,8 @@ function tickCardsTransition(now: number) {
             row.liveTargetStartedAt = 0;
             row.liveTargetDurationMs = 0;
           } else {
-            const le = easeCardsTransition(lt, 0.35);
+            // Growth joins an already moving track rather than starting from rest.
+            const le = easeCardsTransition(lt, 0.86);
             const rawH = row.liveTargetStartHeight + (row.liveTargetBodyHeight - row.liveTargetStartHeight) * le;
             const rem = row.liveTargetBodyHeight - rawH;
             row.bodyHeight = Math.max(0, row.liveTargetBodyHeight - Math.round(rem / step) * step);

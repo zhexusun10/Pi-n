@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Execution, PlanRouteType, RuntimeActivity, Snapshot } from "../../../types";
 import type { GraphAction } from "../../../services/runControls";
 import { resolveGraphPhase } from "../../../lib/graphPhase";
+import { isGraphScheduling } from "../../../lib/runPhase";
 import { activityStatusText, publicationActivityStatusText } from "./workbenchLabels";
 
 export interface WorkbenchControls {
@@ -56,7 +57,7 @@ export function useWorkbenchControls({ state, activity, routeType, selectedNode,
     if (!locked) setControlPending(null);
   }, [locked, state.paused, state.phase]);
   const nodes = Object.values(state.nodes);
-  const completed = nodes.filter(n => n.status === "completed").length;
+  const completed = state.graph.nodes.filter(node => state.nodes[node.id]?.status === "completed").length;
   const resumingPausedWork = nodes.some(n => n.status === "paused" ||
     (state.paused && (n.status === "waiting" || n.status === "dirty")));
   const hasOtherFailures = nodes.some(n => n.status === "failed" || n.status === "blocked");
@@ -96,8 +97,11 @@ export function useWorkbenchControls({ state, activity, routeType, selectedNode,
     : selectedNode && canContinueNode(selectedState) ? () => continueNode(selectedNode.id) : undefined;
   const publicationErrorText = publicationFailedNow ? state.publication?.error ?? "" : "";
   const publicationTarget = publicationWorking || publicationFailedNow ? state.publication?.repository : undefined;
-  const hasCompletedPublication = routeType === "graph" && (publicationStatus === "completed" ||
-    (state.phase === "completed" && publicationStatus !== "failed" && publicationStatus !== "publishing" && publicationStatus !== "merging"));
+  // A follow-up can retain the previous receipt until its private checkout starts.
+  // An empty Planner answer is also "completed", but has no execution to show.
+  const scheduling = isGraphScheduling(graphPhase, state);
+  const hasCompletedPublication = routeType === "graph" && !scheduling && (publicationStatus === "completed" ||
+    (state.phase === "completed" && state.graph.nodes.length > 0 && !publicationStatus));
   // Animate only copy/control group changes, never token ticks or disabled state.
   const footerStatusKey = activityStatus ? `activity:${activityStatus}`
     : publicationFailedNow ? "publication:failed"
@@ -120,6 +124,6 @@ export function useWorkbenchControls({ state, activity, routeType, selectedNode,
     main: { completed, publicationWorking, hasCompletedPublication, canContinueNode, continueNode, canRetryPublication, retryPublication },
     continueSelectedAgent, publicationWorkingLabel,
     // Standalone Merger and source follow-ups can run outside the running phase.
-    working: hasRunningExecution || graphPhase === "running" || graphPhase === "publishing" || graphPhase === "merging",
+    working: hasRunningExecution || scheduling || graphPhase === "running" || publicationWorking,
   };
 }

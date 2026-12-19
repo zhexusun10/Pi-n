@@ -49,6 +49,15 @@ impl SourceEpoch {
 }
 
 impl Runtime {
+    fn preview_affected(&self, mode: DispatchMode) -> BTreeSet<String> {
+        self.state
+            .preview_graph
+            .as_ref()
+            .filter(|_| mode == DispatchMode::CurrentPrivateBatch)
+            .map(|draft| self.revision_affected(draft))
+            .unwrap_or_default()
+    }
+
     /// Select only the commits needed by ready source consumers. Include their
     /// ancestors in the receipt so later consumers don't re-publish old inputs.
     /// Feedback invalidates the sender before repair: its sealed result is an
@@ -65,18 +74,11 @@ impl Runtime {
         let mut senders = BTreeSet::new();
         // During a live edit, a removed reader or a change to its placement
         // or inputs cancels that reader's demand. Keep unaffected requests.
-        let editing = self
-            .state
-            .preview_graph
-            .as_ref()
-            .filter(|_| mode == DispatchMode::CurrentPrivateBatch)
-            .map(|draft| self.revision_affected(draft));
+        let editing = self.preview_affected(mode);
         // An input outside the ranked slot window must not make an unrelated
         // consumer wait for its merge (or its conflict resolution).
         for node in decision.ready.iter().take(decision.slots) {
-            if private.contains(&node.id)
-                || editing.as_ref().is_some_and(|ids| ids.contains(&node.id))
-            {
+            if private.contains(&node.id) || editing.contains(&node.id) {
                 continue;
             }
             // Multiple readers can request the same head. Track each reader
@@ -178,12 +180,16 @@ impl Runtime {
         {
             return Ok(());
         }
+        // Build the receipt from unaffected terminals, not all completed
+        // producers minus the edit. An unchanged parent may belong solely
+        // to a discarded branch and must stay private until it has a reader.
+        let editing = self.preview_affected(mode);
         let complete = self
             .state
             .nodes
             .values()
             .all(|node| node.status == "completed");
-        let mut heads = if complete {
+        let mut heads = if complete && editing.is_empty() {
             self.state.undelivered_private_heads(None, Some(repository))
         } else {
             // A follow-up may leave old downstream states marked completed
@@ -193,7 +199,7 @@ impl Runtime {
                 self.state
                     .nodes
                     .iter()
-                    .filter(|(_, node)| node.status != "completed")
+                    .filter(|(id, node)| node.status != "completed" || editing.contains(*id))
                     .map(|(id, _)| id.as_str()),
             );
             let terminals = self
@@ -206,7 +212,9 @@ impl Runtime {
             let scope = DependencyIndex::parents(&self.state.graph).reachable(terminals);
             self.state
                 .undelivered_private_heads_matching(Some(repository), |execution| {
-                    scope.contains(&execution.node) || self.state.is_standalone(execution)
+                    scope.contains(&execution.node)
+                        || (self.state.is_standalone(execution)
+                            && !editing.contains(&execution.node))
                 })
         };
         self.include_pending_result(&mut heads);

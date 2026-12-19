@@ -97,10 +97,9 @@ test("expanding a collapsed activity summary strip after thinking ended renders 
     await summaryTrigger.click();
     const card = historyView.locator('[data-testid="activity-summary-cards"] .thinking-card').first();
     await card.waitFor();
-    if (!(await card.locator(".thinking-card-body").count())) {
-      await card.locator(".thinking-card-header").click();
-      await card.locator(".thinking-card-body").waitFor();
-    }
+    assert.equal(await card.locator(".thinking-card-body").count(), 0, "hidden reasoning finished before the summary reopened");
+    await card.locator(".thinking-card-header").click();
+    await card.locator(".thinking-card-body").waitFor();
 
     const state = await card.evaluate(el => ({
       className: el.className,
@@ -119,6 +118,37 @@ test("expanding a collapsed activity summary strip after thinking ended renders 
   } finally {
     await context.close();
   }
+});
+
+test("revealing a transcript after hidden updates only auto-opens the still-running thought", async () => {
+  const { context, page, errors } = await openThinkingFixture();
+  try {
+    const history = page.locator('[data-thinking-view="history"]');
+    await page.evaluate(() => {
+      window.audit.setCardsCollapsed(true);
+      window.audit.append({ type: "message_start", message: { role: "assistant", content: [] } });
+      window.audit.append({ type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } });
+    });
+    await history.getByTestId("activity-summary-trigger").waitFor();
+    await page.evaluate(() => {
+      const thinking = "Checking the result.";
+      window.audit.append({ type: "message_end", message: { role: "assistant", content: [{ type: "thinking", thinking }] } });
+      window.audit.append({ type: "message_start", message: { role: "assistant", content: [] } });
+      window.audit.append({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: thinking } });
+    });
+    await page.evaluate(() => window.audit.setCardsCollapsed(false));
+    const cards = history.locator(".thinking-card");
+    await cards.nth(1).locator(".thinking-card-body").waitFor();
+    assert.equal(await cards.first().locator(".thinking-card-body").count(), 0, "matching text does not make a historical thought live");
+    await cards.last().locator(".thinking-card-header").click();
+    await cards.last().locator(".thinking-card-body").waitFor({ state: "detached" });
+    await page.evaluate(() => window.audit.setCardsCollapsed(true));
+    await history.getByTestId("activity-summary-trigger").waitFor();
+    await page.evaluate(() => window.audit.setCardsCollapsed(false));
+    await cards.nth(1).waitFor();
+    assert.equal(await history.locator(".thinking-card-body").count(), 0, "a manually folded live thought stays folded");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
 });
 
 test("expanding a folded ThinkingCard or hydrating a short settled thinking block never replays streaming output", { timeout: 25_000 }, async () => {

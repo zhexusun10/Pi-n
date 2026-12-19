@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Expand cards** and **Collapse cards** in the conversation footer start more gently, with a subtle fade at the card edge.
 - Code Mode cards count failed child calls immediately and show the script’s failure label once execution ends. Nested calls use the same card borders and failure labels as standalone tools, including on narrow screens.
 - Compile checks private workspaces in the background. Once the source snapshot is ready, shared nodes can run while the private environment initializes. Independent private branches can check their own inputs concurrently.
 - Opening conversations and following live Planner previews reuse versioned snapshots. Busy Runs back off independently, startup recovery checks only active Planner turns, and idle Git and workspace checks share one request.
@@ -26,6 +27,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Running tool cards and streaming thinking cards now have an even border in both light and dark modes.
+- **Expand cards** no longer opens completed reasoning that was hidden in a summary. Live reasoning still follows the auto-expand setting, and manually opened cards stay open.
+- In Direct, **Stop** during startup preserves the opening message and attachments for **Continue**, even when several conversations are starting. A late Stop no longer marks a finished reply as paused.
+- If the connection drops while Direct is starting, a follow-up stays in the composer until the task is ready instead of opening another conversation or going to the Planner.
+- After a restart, Direct offers **Continue** for a saved turn that hadn’t started, including its attachments, and recognizes a finished reply without running it again.
+- Direct keeps replies and the **Stop** button on the latest attempt even if the system clock moves backward.
+- Adding a Compile node asks for confirmation again if feedback has replaced a shared result since you opened the dialog.
+- During a Planner edit, finished independent branches can write back while results affected by the draft stay private.
+- When two reviews affect the same downstream node, withdrawing both before either repair starts no longer reruns that node.
+- Stopping Compile during startup now waits for the new conversation’s ID instead of risking an interruption to another Planner.
+- Compile keeps a queued node retry recoverable across restarts, including when the workspace was ready but the first agent turn had not started. Resuming a paused parent no longer silently retries a failed child if its input is unchanged.
+- When retrying one Compile node, the graph keeps **Pause** available during preparation and before write-back, even if another node has failed. **Resume** returns once the retry settles.
+- The Planner can see a private follow-up after write-back without waiting for the planning turn to end. The graph stays visible during delivery, and the overview no longer reports an earlier task’s completion time.
+- An empty Compile draft keeps **Edit Graph IR** in the conversation footer. Adding tasks there preserves the original goal and conversation.
 - If the app stops while Compile is merging a node’s inputs, **Continue** retries the original task in its existing workspace.
 - Editing a Compile reviewer's conversation withdraws its pending feedback and files. If a repair is already using them, the app asks you to wait for it to finish.
 - When a shared node unlocks several longer branches, a private node preparing its workspace keeps its slot and reuses the completed environment check.

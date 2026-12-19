@@ -1361,6 +1361,15 @@ test("accent color stages with Settings, keeps sidebar cards gray and updates bu
     assert.equal(blueStyles.wsBg, bluePreview.sidebarBg);
     assert.equal(blueStyles.sendBg, bluePreview.sendBg);
 
+    const expectedToolBorder = accent => page.evaluate(color => {
+      const swatch = document.createElement("span");
+      swatch.style.color = `color-mix(in srgb, ${color} 42%, white)`;
+      document.body.append(swatch);
+      const border = getComputedStyle(swatch).color;
+      swatch.remove();
+      return border;
+    }, accent);
+
     // The sidebar keeps its neutral selection while messages use the accent.
     const runCard = page.locator('.run-item[data-run-id="accent-run"]');
     await runCard.click();
@@ -1370,7 +1379,6 @@ test("accent color stages with Settings, keeps sidebar cards gray and updates bu
       const chosen = document.querySelector(".run-item.chosen");
       const runningTool = document.querySelector(".tool-call-card.running");
       return chosen && runningTool && getComputedStyle(chosen).backgroundColor === previewBg
-        && getComputedStyle(runningTool).borderTopColor === "rgba(59, 130, 246, 0.42)"
         && runningTool.getAnimations().length === 0;
     }, bluePreview.sidebarBg);
     const blueConv = await page.evaluate(() => {
@@ -1400,9 +1408,8 @@ test("accent color stages with Settings, keeps sidebar cards gray and updates bu
     assert.equal(blueConv.bubbleBorder, bluePreview.bubbleBorder);
     assert.equal(blueConv.chosenBg, bluePreview.sidebarBg);
     assert.equal(blueConv.latestBg, "rgb(43, 102, 229)");
-    assert.equal(blueConv.runningToolBorder, "rgba(59, 130, 246, 0.42)");
-    assert.equal(blueConv.runningToolShadow, "rgba(24, 24, 24, 0.09) 0px 0px 14px 0px, rgba(59, 130, 246, 0.11) 0px 1px 0px 0px inset",
-      "the outer shadow stays neutral and the inset follows the running color");
+    assert.equal(blueConv.runningToolBorder, await expectedToolBorder("rgb(59, 130, 246)"));
+    assert.equal(blueConv.runningToolShadow, "none");
     assert.equal(blueConv.runningStatusColor, "rgb(59, 130, 246)");
 
     // Saving Neutral applies gray cards and black controls in light mode, including after reload.
@@ -1420,7 +1427,7 @@ test("accent color stages with Settings, keeps sidebar cards gray and updates bu
       const chosen = document.querySelector(".run-item.chosen");
       const runningTool = document.querySelector(".tool-call-card.running");
       return chosen && runningTool && getComputedStyle(chosen).backgroundColor === previewBg
-        && getComputedStyle(runningTool).borderTopColor === "rgba(24, 24, 24, 0.42)";
+        && runningTool.getAnimations().length === 0;
     }, blackPreview.sidebarBg);
     const blackConv = await page.evaluate(() => {
       const bubble = getComputedStyle(document.querySelector(".chat-bubble-user"));
@@ -1451,8 +1458,8 @@ test("accent color stages with Settings, keeps sidebar cards gray and updates bu
     assert.equal(blackConv.bubbleText, "rgb(24, 24, 24)");
     assert.equal(blackConv.chosenBg, blackPreview.sidebarBg);
     assert.equal(blackConv.latestBg, "rgb(24, 24, 24)");
-    assert.equal(blackConv.runningToolBorder, "rgba(24, 24, 24, 0.42)");
-    assert.equal(blackConv.runningToolShadow, "rgba(24, 24, 24, 0.09) 0px 0px 14px 0px, rgba(24, 24, 24, 0.11) 0px 1px 0px 0px inset");
+    assert.equal(blackConv.runningToolBorder, await expectedToolBorder("rgb(24, 24, 24)"));
+    assert.equal(blackConv.runningToolShadow, "none");
     assert.equal(blackConv.runningStatusColor, "rgb(24, 24, 24)");
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.locator(".project-workspace-item.active").waitFor();

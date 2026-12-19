@@ -210,7 +210,7 @@ impl Lifecycle {
                 && stop != Some(StopScope::Run)
                 && (self.revision || result.is_ok())
                 && runtime.state.approved
-                && runtime.state.phase == "running"
+                && runtime.state.scheduling_in_progress()
                 && !runtime.state.stop_requested
                 && !runtime.state.paused;
             if !schedule {

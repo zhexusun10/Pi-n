@@ -47,12 +47,13 @@ impl Runtime {
             .reachable(graph_roots);
         recovery.extend(source_direct_nodes.iter().cloned());
         let continuation_nodes = roots;
-        // Do not disturb a completed branch. Retry the selected failed attempts
-        // and unblock the failed/blocked work that depends on them.
+        // A paused upstream turn can have a previously failed child. Only a
+        // retry of all failures may reset that child's own attempt. If the
+        // upstream result changes, Finished invalidates its consumers instead.
         recovery.retain(|name| {
             self.state.nodes.get(name).is_some_and(|node| {
                 matches!(node.status.as_str(), "failed" | "blocked")
-                    && (!targeted
+                    && ((!targeted && resume_failed)
                         || continuation_nodes.contains(name)
                         || (node.status == "blocked"
                             && !self.state.node_has_own_blocked_failure(name)))
@@ -69,12 +70,16 @@ impl Runtime {
         })
     }
 
-    /// Continue one failed node without retrying other failed branches or
+    /// Continue one node without retrying other failed branches or
     /// creating a user message. Global pause remains a run-wide barrier; only
     /// a single-node Run can be unpaused without scheduling unrelated work.
     pub fn resume_node(&mut self, node: &str) -> Result<(), String> {
         if !self.state.can_resume_node(node) {
             return Err("This node cannot be continued while it is running, blocked by another node, or the Run is paused".into());
+        }
+        if self.state.paused_direct_task() {
+            // The turn is already queued. Preserve its original input and session.
+            return self.resume_scheduling();
         }
         resolve_repository(
             &self.root,
@@ -669,6 +674,9 @@ impl Runtime {
                     ..
                 } => target == node && (!repairing || !human)
                     && has_message_content(instruction, images.as_deref()),
+                // Direct's opening images live on Routed, not Invalidated.
+                // They belong to that dispatch, not a later empty Continue.
+                EventKind::Routed { plan_type, images: Some(_) } => plan_type == "serial" && node == "task",
                 EventKind::ConversationEdited { target, .. } => target == node,
                 EventKind::FeedbackContinuationQueued { node: target, .. } => target == node,
                 _ => false,

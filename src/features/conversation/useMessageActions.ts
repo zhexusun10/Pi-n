@@ -190,7 +190,14 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
     if (targetNodeName) {
       return submitNodeMessage("intervene", recordMessage(selectedNode ? `[@${targetNodeName}] ${text}` : text));
     }
-    if (isPlanning || backendPlanning || recoveredPlanning?.status === "running") {
+    const planning = isPlanning || backendPlanning || recoveredPlanning?.status === "running";
+    // A lost or cancelled stream may leave a promoted Direct draft without
+    // its task until the next poll. Neither steer a Planner nor start a new Run.
+    if (routeType === "serial" && (planning || (state.runId && state.phase === "draft"))) {
+      setError(t("Direct 会话正在启动，请稍候再追加消息。"));
+      return false;
+    }
+    if (planning) {
       // The viewed Run owns the Planner. A detached stream from an older
       // conversation must never receive this message.
       const planningRunId = state.runId || plannerRunId;

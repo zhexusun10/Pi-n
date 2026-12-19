@@ -3,7 +3,7 @@ export type Status = "waiting" | "running" | "paused" | "blocked" | "completed" 
 export interface GraphNode { id: string; task: string; isolatedWorkspace?: boolean }
 export interface GraphEdge { from: string; to: string; feedback: boolean }
 export interface Graph { originalGoal: string; nodes: GraphNode[]; edges: GraphEdge[] }
-export interface ManualNodeConfirmation { id: string; revision: number; head: string | null }
+export interface ManualNodeConfirmation { id: string; revision: number; head: string | null; executionId?: string }
 export interface ManualNodeRequest {
   node: GraphNode;
   from: string | null;
@@ -19,8 +19,9 @@ export interface Config { repository: string; model: string; thinkingLevel: Thin
 export interface ConversationModelConfig { model: string; thinkingLevel: ThinkingLevel; roleModels?: Partial<Record<ModelRole, RoleModelConfig>> }
 export interface NodeState { status: Status; revision: number; head: string | null; instruction: string; error: string | null;
   editExecutionId?: string;
+  sourceDirectRecovery?: boolean;
   feedbackContinuation?: { target: string; sender: boolean; dispatched: boolean };
-  canResume?: boolean; modelConfig?: RoleModelConfig; modelOverride?: boolean; modelRetry?: boolean; pendingMessages?: Array<{ sequence: number; instruction: string; images?: ImageAttachment[] | null }> }
+  canResume?: boolean; modelConfig?: RoleModelConfig; modelOverride?: boolean; modelRetry?: boolean; pendingMessages?: Array<{ sequence: number; instruction: string; sourceDirect?: boolean; images?: ImageAttachment[] | null }> }
 export interface FeedbackExhaustion { from: string; to: string; count: number; limit: number }
 export interface ExecutionMetrics {
   durationSeconds: number;

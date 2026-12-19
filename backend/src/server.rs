@@ -106,15 +106,6 @@ pub struct Service {
     extension: PathBuf,
 }
 
-/// DAG follow-ups still need scheduling during private preflight and between
-/// Finished and write-back or Settled. Legacy follow-ups can end in this phase.
-fn scheduling_in_progress(state: &Snapshot) -> bool {
-    state.phase == "running"
-        || (state.phase == "followup"
-            && state.plan_type.as_deref() == Some("graph")
-            && state.planner_workspaces())
-}
-
 /// Resolve `before` for a settled publication-merger continuation. Reclaiming a
 /// successful publication's snapshot is asynchronous, so a plain folder whose
 /// snapshot vanished while reading resolves to "no snapshot".
@@ -1284,9 +1275,9 @@ pub fn run_with_options(options: ServerOptions) -> Result<(), String> {
                                             .into(),
                                     });
                                 } else if runtime.state.approved
-                                    && (runtime.active() || scheduling_in_progress(&runtime.state))
+                                    && (runtime.active() || runtime.state.scheduling_in_progress())
                                 {
-                                    let _ = runtime.emit(EventKind::Paused { paused: true });
+                                    let _ = runtime.interrupt_scheduling();
                                 }
                                 break;
                             }

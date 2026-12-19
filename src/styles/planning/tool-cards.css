@@ -27,11 +27,12 @@
   --active-card-rgb: var(--running-card-rgb);
 }
 
-/* Keep the active highlight at the edges of both transcript cards. */
+/* Preblend the accent with the canvas for a single opaque stroke in both themes. */
 .thinking-card.streaming,
 .tool-call-card.running {
-  border-color: rgb(var(--active-card-rgb) / 0.42);
-  box-shadow: 0 0 8px rgb(var(--shadow-rgb) / 0.06);
+  border-width: 1px;
+  border-color: color-mix(in srgb, rgb(var(--active-card-rgb)) 42%, var(--bg-canvas));
+  box-shadow: none;
 }
 
 .tool-call-card.error {

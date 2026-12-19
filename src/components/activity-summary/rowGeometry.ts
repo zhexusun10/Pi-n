@@ -2,10 +2,10 @@ import { quantizeTransitionStep, scrollPixelStep } from "../../services/pixelQua
 
 export type CardsTransitionPhase = "idle" | "collapsing" | "expanding";
 
-// Keep the footer toggle brief so the last few clipped pixels don't linger.
-export const CARDS_TRANSITION_DURATION_MS = 200;
+// Give compact groups a few frames to accelerate without prolonging tall reveals.
+export const CARDS_TRANSITION_DURATION_MS = 220;
 export const CARDS_TRANSITION_MAX_DURATION_MS = 270;
-const CARDS_COLLAPSE_MIN_DURATION_MS = 150;
+const CARDS_COLLAPSE_MIN_DURATION_MS = 175;
 const CARDS_COLLAPSE_RAMP_START_PX = 48;
 export const LIVE_GROWTH_MIN_DURATION_MS = 80;
 export const LIVE_GROWTH_MAX_DURATION_MS = 180;
@@ -32,13 +32,10 @@ export function resolveCardsTransitionDuration(totalAnimatedPx: number, collapsi
   );
 }
 
-// Cubic Hermite: respond on the first frame, accelerate briefly, then settle
-// at zero velocity. Tall groups start at 60% of their average speed so the
-// first frame doesn't shove a screenful of content past the reader.
-export function easeCardsTransition(t: number, softness = 0): number {
+// Cubic Hermite: initial speed is relative to the average; end at rest.
+export function easeCardsTransition(t: number, initialSpeed: number): number {
   if (t <= 0) return 0;
   if (t >= 1) return 1;
-  const initialSpeed = 1 - 0.4 * softness;
   return t * t * (3 - 2 * t) + initialSpeed * t * (1 - t) ** 2;
 }
 
@@ -103,7 +100,7 @@ export const TAIL_ROOM = "--cards-transition-tail-room";
 // padding + negative margin on `bodyClip` instead of
 // `overflow-clip-margin`, which Safari/WKWebView ignores.
 export const SHADOW_CLIP_PAD_PX = 16;
-export const COLLAPSE_SLIT_FADE_PX = 16;
+const CARD_EDGE_FADE_PX = 16;
 
 export function noticeGapTarget(root: HTMLElement): HTMLElement {
   return root.parentElement?.hasAttribute("data-transcript-id") ? root.parentElement : root;
@@ -154,17 +151,17 @@ export function syncBodyClip(row: ActiveTransitionRow, headerHeight: number, bod
   // Expand the clip box into the surrounding whitespace only where a card edge
   // is actually present: sides whenever visible, top once the summary header
   // closes, and bottom when the last card's bottom border sits at the clip edge.
-  // During collapse, tuck the bottom shadow padding and gently dissolve only
-  // the final <16px slit so the disappearing card border never flickers.
+  // Fade just the exposed edge, not the whole card. Use the same height in
+  // both directions so reversing the toggle also preserves ink and shadow.
   const padTop = topFree ? SHADOW_CLIP_PAD_PX : 0;
   const wantBottomPad = row.bottomAlign || (!bottomClipped && bodyHeight >= row.bodyHeight - 0.5);
   const padBottom = wantBottomPad
-    ? (row.collapsing ? Math.min(SHADOW_CLIP_PAD_PX, Math.round(bodyHeight)) : SHADOW_CLIP_PAD_PX)
+    ? Math.min(SHADOW_CLIP_PAD_PX, Math.round(bodyHeight))
     : 0;
   clip.style.padding = `${padTop}px ${SHADOW_CLIP_PAD_PX}px ${padBottom}px`;
   clip.style.margin = `${-padTop}px ${-SHADOW_CLIP_PAD_PX}px ${-padBottom}px`;
-  if (row.collapsing && bodyHeight < COLLAPSE_SLIT_FADE_PX) {
-    clip.style.opacity = Math.max(0, bodyHeight / COLLAPSE_SLIT_FADE_PX).toFixed(3);
+  if (bodyHeight < CARD_EDGE_FADE_PX) {
+    clip.style.opacity = (bodyHeight / CARD_EDGE_FADE_PX).toFixed(3);
   } else if (clip.style.opacity) {
     clip.style.opacity = "";
   }

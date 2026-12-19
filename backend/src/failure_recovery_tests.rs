@@ -224,6 +224,130 @@ fn targeted_continue_retries_only_the_selected_failure_even_with_another_writer(
     );
 }
 
+fn direct_run(images: Option<Vec<ImageAttachment>>) -> (TempDir, Runtime) {
+    let graph = single();
+    let (temp, _, mut runtime, config) = runtime_fixture(false, &graph);
+    runtime.create(graph, config).unwrap();
+    runtime.set_route_with_images("serial", images).unwrap();
+    runtime.approve().unwrap();
+    (temp, runtime)
+}
+
+fn restart_direct(runtime: Runtime) -> Runtime {
+    let root = runtime.root.clone();
+    drop(runtime);
+    Runtime::open(&root).unwrap()
+}
+
+#[test]
+fn direct_restart_before_dispatch_can_continue_the_saved_turn_once() {
+    for followup in [false, true] {
+        let (_temp, mut runtime) = direct_run(None);
+        let previous = followup.then(|| {
+            let first = runtime.jobs().unwrap().remove(0).execution;
+            record_session(&runtime, &first);
+            runtime
+                .finish(&first, Ok((String::new(), "done".into())))
+                .unwrap();
+            assert!(runtime.jobs().unwrap().is_empty());
+            runtime.intervene("task", "saved question").unwrap();
+            first
+        });
+        assert!(!runtime.state.can_resume_node("task"));
+        let mut runtime = restart_direct(runtime);
+        let view = crate::snapshot_view::snapshot_metadata(&runtime.state).unwrap();
+        assert_eq!(view["phase"], "paused");
+        assert_eq!(view["canResume"], true);
+        assert_eq!(view["nodes"]["task"]["canResume"], true);
+        assert!(runtime.jobs().unwrap().is_empty(), "opening must not dispatch");
+        runtime.resume_node("task").unwrap();
+        assert!(runtime.resume_node("task").is_err());
+        let mut jobs = runtime.jobs().unwrap();
+        assert_eq!(jobs.len(), 1);
+        let job = jobs.pop().unwrap();
+        if let Some(first) = previous {
+            assert_eq!(job.task, "saved question");
+            assert_eq!(job.execution.session_id, first.session_id);
+        } else {
+            assert_eq!(job.task, single().nodes[0].task);
+        }
+        assert!(runtime.state.nodes["task"].pending_messages.is_empty());
+        assert!(runtime.jobs().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn direct_restart_after_prepared_only_reissues_an_unstarted_opening() {
+    for model_activity in [false, true] {
+        let images = vec![ImageAttachment {
+            r#type: "image".into(),
+            mime_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+            name: None,
+            original_path: None,
+        }];
+        let (_temp, mut runtime) = direct_run(Some(images.clone()));
+        let first = runtime.jobs().unwrap().remove(0).execution;
+        runtime
+            .emit(EventKind::Prepared {
+                execution_id: first.id.clone(),
+                head: String::new(),
+            })
+            .unwrap();
+        let mut text = "{\"type\":\"pi_n_process_started\",\"pid\":4321}\n".to_string();
+        if model_activity {
+            text.push_str("{\"type\":\"tool_execution_start\",\"toolName\":\"bash\"}\n");
+        }
+        runtime
+            .emit_outputs(vec![EventKind::Output {
+                execution_id: first.id.clone(),
+                text,
+            }])
+            .unwrap();
+        let mut runtime = restart_direct(runtime);
+        runtime.resume_node("task").unwrap();
+        let retry = runtime.jobs().unwrap().remove(0);
+        assert_eq!(retry.initial_recovery, !model_activity);
+        assert_eq!(retry.continuation, model_activity);
+        assert_eq!(retry.execution.session_id, first.session_id);
+        if model_activity {
+            assert!(retry.task.is_empty());
+            assert!(retry.images.is_none());
+        } else {
+            assert_eq!(retry.task, single().nodes[0].task);
+            assert_eq!(retry.images, Some(images));
+        }
+    }
+}
+
+#[test]
+fn direct_restart_after_finished_settles_without_another_execution() {
+    for shutdown in [false, true] {
+        let (_temp, mut runtime) = direct_run(None);
+        let first = runtime.jobs().unwrap().remove(0).execution;
+        runtime
+            .finish(&first, Ok((String::new(), "done".into())))
+            .unwrap();
+        // The driver normally records Settled on its next scheduling pass.
+        assert_eq!(runtime.state.phase, "running");
+        if shutdown {
+            runtime.interrupt_scheduling().unwrap();
+        }
+        let mut runtime = restart_direct(runtime);
+        assert_eq!(runtime.state.phase, "completed");
+        assert!(!runtime.state.paused);
+        assert!(!runtime.state.can_resume_node("task"));
+        assert!(runtime.jobs().unwrap().is_empty());
+        assert_eq!(runtime.state.executions.len(), 1);
+        let replay = runtime.store.load(&runtime.state.run_id).unwrap();
+        assert_eq!(replay.phase, "completed");
+        assert_eq!(
+            replay.events.iter().filter(|e| matches!(e.kind, EventKind::Settled)).count(),
+            1
+        );
+    }
+}
+
 #[test]
 fn targeted_continue_can_unpause_a_single_serial_node_without_adding_a_message() {
     let (_temp, _source, mut runtime) = setup(true, single());

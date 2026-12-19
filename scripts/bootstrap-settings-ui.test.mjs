@@ -2151,9 +2151,159 @@ test("a resumed failed node keeps virtualized tool cards evenly spaced", { timeo
   } finally { await context.close(); }
 });
 
+for (const phase of ["planning", "draft"]) test(
+  `Direct startup keeps the follow-up in the composer while awaiting its task (${phase})`, { timeout: 30_000 }, async () => {
+  // run_started retags the provisional draft before the first committed
+  // snapshot. An interrupted stream may leave it there until the next poll.
+  const current = { ...empty, runId: "fast", config, planType: "serial", phase,
+    graph: { ...empty.graph, originalGoal: "First question" },
+    ...(phase === "planning" ? { planningId: "routing", planning: { runId: "fast", planningId: "routing", planType: "serial",
+      status: "running", repository, goal: "First question", createdAt: 1, roles: {} } } : {}) };
+  const { context, page, errors, calls } = await app(async (route, command) => {
+    if (["snapshot", "history", "load_run"].includes(command)) await route.fulfill({ json: { result: current } });
+    else if (command === "snapshot_if_changed") await route.fulfill({ json: { result: { version: "1", snapshot: current } } });
+    else if (command === "control") await route.fulfill({ json: { result: current } });
+    else return false;
+    return true;
+  });
+  try {
+    await page.locator('[data-run-id="fast"]').click();
+    const composer = page.locator(".pane-bottom-chat textarea");
+    await composer.fill("Second question");
+    await composer.press("Enter");
+    await page.locator(".floating-error-text").filter({ hasText: "Direct is starting" }).waitFor();
+    assert.equal(await composer.inputValue(), "Second question");
+    assert.equal(calls.some(call => ["control", "plan_goal_stream"].includes(call.command)), false);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+for (const detach of [false, true]) test(detach
+  ? "Direct startup Stop stays with its submission after navigating home"
+  : "Direct startup Stop waits for its own Run identity and retains the queued turn", { timeout: 30_000 }, async () => {
+  const gate = Promise.withResolvers();
+  const goal = "Stop before admission";
+  const started = { ...empty, runId: "direct-start", planType: "serial", config, approved: true, phase: "running",
+    graph: { originalGoal: goal, nodes: [{ id: "task", task: goal }], edges: [] },
+    nodes: { task: { status: "waiting", revision: 1 } },
+    events: [{ type: "approved", sequence: 1, timestamp: 1 }] };
+  const paused = { ...started, paused: true, phase: "paused", stopRequested: true,
+    nodes: { task: { ...started.nodes.task, canResume: true } },
+    events: [...started.events, { type: "paused", paused: true, sequence: 2, timestamp: 2 }] };
+  const actions = [];
+  const { context, page, errors } = await app(async (route, command, body) => {
+    if (command === "plan_goal_stream") {
+      await gate.promise;
+      await route.fulfill({ contentType: "text/event-stream",
+        body: `event: run_started\ndata: {"runId":"direct-start"}\n\nevent: complete\ndata: ${JSON.stringify({ snapshot: started })}\n\n` });
+    } else if (command === "control") {
+      actions.push([body.action, body.runId, body.node]);
+      await route.fulfill({ json: { result: body.action === "stop" ? paused : { ...started, events: [...paused.events,
+        { type: "paused", paused: false, sequence: 3, timestamp: 3 }] } } });
+    } else return false;
+    return true;
+  });
+  try {
+    const home = page.locator(".landing-screen textarea");
+    await home.fill(goal);
+    await home.press("Enter");
+    const composer = page.locator(".pane-bottom-chat textarea");
+    await composer.waitFor();
+    await page.getByRole("button", { name: "Click to interrupt execution", exact: true }).click();
+    if (detach) {
+      await page.getByRole("button", { name: "New conversation", exact: true }).click();
+      await home.fill("Unrelated draft");
+    }
+    gate.resolve();
+    await until(() => actions.length > 0);
+    assert.deepEqual(actions, [["stop", started.runId, undefined]]);
+    if (detach) {
+      await page.locator('[data-run-id="direct-start"]').waitFor();
+      assert.equal(await home.inputValue(), "Unrelated draft");
+    } else {
+      await page.getByRole("button", { name: "Continue this agent (without adding a message)", exact: true }).click();
+      await until(() => actions.length === 2);
+      assert.deepEqual(actions[1], ["resume_node", started.runId, "task"]);
+    }
+    assert.deepEqual(errors, []);
+  } finally { gate.resolve(); await context.close(); }
+});
+
+test("Direct startup Stop can address an older pending conversation after another send", { timeout: 30_000 }, async () => {
+  const gates = new Map(["first", "second"].map(goal => [goal, Promise.withResolvers()]));
+  const actions = [];
+  const { context, page, errors } = await app(async (route, command, body) => {
+    if (command === "plan_goal_stream") {
+      await gates.get(body.goal).promise;
+      const runId = `run-${body.goal}`;
+      const snapshot = { ...empty, runId, config, planType: "serial", approved: true, phase: "running",
+        graph: { originalGoal: body.goal, nodes: [{ id: "task", task: body.goal }], edges: [] },
+        nodes: { task: { status: "waiting", revision: 1 } } };
+      await route.fulfill({ contentType: "text/event-stream",
+        body: `event: run_started\ndata: ${JSON.stringify({ runId })}\n\nevent: complete\ndata: ${JSON.stringify({ snapshot })}\n\n` });
+    } else if (command === "control") {
+      actions.push([body.action, body.runId]);
+      await route.fulfill({ json: { result: { ...empty, runId: body.runId, config, planType: "serial", paused: true, phase: "paused" } } });
+    } else return false;
+    return true;
+  });
+  try {
+    for (const goal of gates.keys()) {
+      if (goal === "second") await page.getByRole("button", { name: "New conversation", exact: true }).click();
+      const home = page.locator(".landing-screen textarea");
+      await home.fill(goal);
+      await home.press("Enter");
+      await page.locator(".chat-bubble-user").filter({ hasText: goal }).waitFor();
+    }
+    await page.locator('[data-run-id^="pending-"]').filter({ hasText: "first" }).click();
+    await page.locator(".chat-bubble-user").filter({ hasText: "first" }).waitFor();
+    await page.getByRole("button", { name: "Click to interrupt execution", exact: true }).click();
+    gates.get("second").resolve();
+    await page.locator('[data-run-id="run-second"]').waitFor();
+    gates.get("first").resolve();
+    await until(() => actions.length > 0);
+    assert.deepEqual(actions, [["stop", "run-first"]]);
+    assert.deepEqual(errors, []);
+  } finally {
+    for (const gate of gates.values()) gate.resolve();
+    await context.close();
+  }
+});
+
+test("Compile startup Stop waits for its own Planner instead of choosing another active Run", { timeout: 30_000 }, async () => {
+  const gate = Promise.withResolvers();
+  const goal = "Cancel before run_started";
+  const admitted = { ...empty, runId: "compile-start", planType: "graph", config, phase: "planning",
+    graph: { ...empty.graph, originalGoal: goal } };
+  const actions = [];
+  const { context, page, errors } = await app(async (route, command, body) => {
+    if (command === "plan_goal_stream") {
+      await gate.promise;
+      await route.fulfill({ contentType: "text/event-stream",
+        body: `event: run_started\ndata: {"runId":"compile-start"}\n\nevent: complete\ndata: ${JSON.stringify({ snapshot: admitted })}\n\n` });
+    } else if (command === "control") {
+      actions.push([body.action, body.runId]);
+      await route.fulfill({ json: { result: { ...admitted, phase: "planning_failed" } } });
+    } else return false;
+    return true;
+  });
+  try {
+    await page.getByRole("button", { name: "Compile", exact: true }).click();
+    const home = page.locator(".landing-screen textarea");
+    await home.fill(goal);
+    await home.press("Enter");
+    await page.locator(".pane-bottom-chat textarea").waitFor();
+    await page.getByRole("button", { name: "Click to interrupt execution", exact: true }).click();
+    gate.resolve();
+    await until(() => actions.length > 0);
+    assert.deepEqual(actions, [["stop_planner", admitted.runId]]);
+    assert.deepEqual(errors, []);
+  } finally { gate.resolve(); await context.close(); }
+});
+
 test("serial continuation waits for writer drain and targets only its agent", { timeout: 30_000 }, async () => {
   const execution = { id: "worker", node: "task", revision: 1, attempt: 1, sessionId: "session", worktree: "/workspace",
-    before: "", after: null, status: "running", output: "", outputBytes: 0, startedAt: 1, completedAt: null };
+    before: "", after: null, status: "running", output: "", outputBytes: 0, startedAt: 10, completedAt: null };
   let current = { ...empty, runId: "fast", config, planType: "serial", approved: true, paused: true, phase: "paused", canResume: false,
     graph: { originalGoal: "Pause safely", nodes: [{ id: "task", task: "Work" }], edges: [] },
     nodes: { task: { status: "running", revision: 1, head: null, instruction: "", error: null } }, executions: [execution] };
@@ -2169,7 +2319,9 @@ test("serial continuation waits for writer drain and targets only its agent", { 
       resumes++;
       current = { ...current, paused: false, canResume: false, phase: "running",
         nodes: { task: { ...current.nodes.task, canResume: false, status: "running", error: null } },
-        executions: [...current.executions, { ...execution, id: "continued", startedAt: 3 }] };
+        // The system clock moved back between Stop and Continue. The final
+        // appended execution, not the largest timestamp, owns the controls.
+        executions: [...current.executions, { ...execution, id: "continued", startedAt: 5 }] };
       result = current;
     } else if (command === "get_execution_output") {
       const status = current.executions.find(execution => execution.id === body.executionId)?.status;
@@ -2186,7 +2338,7 @@ test("serial continuation waits for writer drain and targets only its agent", { 
     const button = page.getByRole("button", { name: "Continue this agent (without adding a message)", exact: true });
     assert.equal(await button.count(), 0, "a draining writer cannot be resumed yet");
     current = { ...current, canResume: true, nodes: { task: { ...current.nodes.task, canResume: true, status: "paused", error: "Execution paused by the user" } },
-      executions: [{ ...execution, status: "paused", completedAt: 2 }] };
+      executions: [{ ...execution, status: "paused", completedAt: 11 }] };
     await page.clock.runFor(5_000);
     await until(() => polls > 0);
     await button.waitFor();
@@ -2196,6 +2348,7 @@ test("serial continuation waits for writer drain and targets only its agent", { 
     await button.click();
     await until(() => resumes === 1);
     await button.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Click to interrupt execution", exact: true }).waitFor();
     assert.equal(current.executions[0].status, "paused", "continuation preserves the interrupted attempt");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }

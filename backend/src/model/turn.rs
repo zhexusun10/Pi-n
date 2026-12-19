@@ -49,6 +49,15 @@ impl NodeState {
 }
 
 impl Snapshot {
+    /// A DAG follow-up still needs scheduling during private preflight and
+    /// between Finished and delivery. Legacy follow-ups can end in this phase.
+    pub(crate) fn scheduling_in_progress(&self) -> bool {
+        self.phase == "running"
+            || (self.phase == "followup"
+                && self.plan_type.as_deref() == Some("graph")
+                && self.planner_workspaces())
+    }
+
     /// Only unfinished graph work can keep a turn on a completed node in the graph.
     pub(crate) fn only_standalone_work(&self) -> bool {
         self.pending_feedback.is_empty()

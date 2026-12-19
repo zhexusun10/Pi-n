@@ -246,22 +246,7 @@ impl Runtime {
                 confirmation_scope.extend(downstream(&graph, to));
             }
         }
-        for name in &confirmation_scope {
-            if let Some(node) = self
-                .state
-                .nodes
-                .get(name)
-                .filter(|node| node.status == "completed")
-            {
-                if !request.confirmed_completed.iter().any(|confirmed| {
-                    confirmed.id == *name
-                        && confirmed.revision == node.revision
-                        && confirmed.head == node.head
-                }) {
-                    return Err("Completed results changed or require confirmation; review the graph and confirm again".into());
-                }
-            }
-        }
+        self.validate_manual_confirmations(&confirmation_scope, &request.confirmed_completed)?;
         if self.revision_writers_active(&delta.affected) {
             return Err("Pause or wait for affected running nodes before adding this node".into());
         }
@@ -289,6 +274,62 @@ impl Runtime {
         })?;
         if self.state.approved && !self.active() {
             let _ = self.retire_idle_workspace_slots();
+        }
+        Ok(())
+    }
+
+    fn validate_manual_confirmations(
+        &self,
+        scope: &BTreeSet<String>,
+        confirmations: &[ManualNodeConfirmation],
+    ) -> Result<(), String> {
+        if !scope.iter().any(|name| {
+            self.state
+                .nodes
+                .get(name)
+                .is_some_and(|node| node.status == "completed")
+        }) {
+            return Ok(());
+        }
+        let confirmed: BTreeMap<_, _> = confirmations.iter().map(|c| (c.id.as_str(), c)).collect();
+        // A shared repair can produce different files with the same revision
+        // and empty head. Only accept an older client's id-less confirmation
+        // when those fields identify at most one result, including retired ones.
+        let superseded: BTreeSet<_> = self.state.superseded_execution_ids.iter().collect();
+        let mut attempts = BTreeMap::new();
+        for execution in &self.state.executions {
+            if execution.status != "completed" || !scope.contains(&execution.node) {
+                continue;
+            }
+            let (latest, matches) = attempts.entry(&execution.node).or_insert((None, 0));
+            if !superseded.contains(&execution.id) {
+                *latest = Some(&execution.id);
+            }
+            if self.state.nodes.get(&execution.node).is_some_and(|node| {
+                execution.revision == node.revision && execution.after == node.head
+            }) {
+                *matches += 1;
+            }
+        }
+        for name in scope {
+            let Some(node) = self
+                .state
+                .nodes
+                .get(name)
+                .filter(|n| n.status == "completed")
+            else {
+                continue;
+            };
+            let (latest, matches) = attempts.get(name).copied().unwrap_or_default();
+            if !confirmed.get(name.as_str()).is_some_and(|c| {
+                c.revision == node.revision
+                    && c.head == node.head
+                    && c.execution_id
+                        .as_ref()
+                        .map_or(matches <= 1, |id| latest == Some(id))
+            }) {
+                return Err("Completed results changed or require confirmation; review the graph and confirm again".into());
+            }
         }
         Ok(())
     }

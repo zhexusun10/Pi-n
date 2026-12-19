@@ -195,9 +195,11 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             planning_id,
             planning,
         } => {
-            // An initial retry commits with Created, not GraphRevised. A Stop
-            // from the previous attempt must not suppress this turn's dispatch.
-            state.stop_requested = false;
+            // A Planner retry commits with Created and supersedes an earlier
+            // Stop. Direct has no such retry: the Stop belongs to this opening.
+            if state.plan_type.as_deref() != Some("serial") {
+                state.stop_requested = false;
+            }
             state.dependency_scheduling = graph.planner_workspaces()
                 || (graph.nodes.is_empty() && planning_id.is_some());
             state.graph = graph.clone();
@@ -295,14 +297,21 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             });
         }
         EventKind::Approved { base } => {
-            // Explicit approval of a stopped draft authorizes its review too.
-            state.stop_requested = false;
             state.approved = true;
             state.base = base.clone();
             if !base.is_empty() {
                 state.latest_source_base = base.clone();
             }
-            state.phase = "running".into();
+            // Direct's automatic approval is not consent to undo an early
+            // Stop. Persist the task as resumable without a running window.
+            if state.plan_type.as_deref() == Some("serial") && state.stop_requested {
+                state.paused = true;
+                state.phase = "paused".into();
+            } else {
+                // Explicit approval of a stopped graph authorizes its review too.
+                state.stop_requested = false;
+                state.phase = "running".into();
+            }
         }
         EventKind::GraphRevised {
             graph,
@@ -479,6 +488,17 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                 node.continuation = continuation;
                 node.source_direct_recovery = standalone;
             }
+            // Recovery owns a scheduling pass as soon as it is queued. A
+            // private preflight (or restart) can precede Started by minutes.
+            // Never take the phase away from a concurrent write-back.
+            if state.phase == "needs_attention" && !state.paused {
+                state.phase = if state.planner_workspaces() && state.only_standalone_work() {
+                    "followup"
+                } else {
+                    "running"
+                }
+                .into();
+            }
         }
         EventKind::Rejected => {
             state.phase = "rejected".into();
@@ -544,6 +564,11 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                     continue;
                 }
                 if let Some(node) = state.nodes.get_mut(&name) {
+                    // Even a failed repair can leave writes. Withdrawing a
+                    // different ancestor's review cannot restore this input.
+                    if dag && !standalone {
+                        node.feedback_was_completed = false;
+                    }
                     if node.dependency_blocked() || (legacy && node.status == "blocked") {
                         node.status = "waiting".into();
                         node.error = None;
@@ -1043,7 +1068,10 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                     .iter()
                     .any(|execution| execution.node == *name);
                 let node = state.nodes.get_mut(name).unwrap();
-                let completed = node.status == "completed";
+                // Overlapping reviews can invalidate a join more than once
+                // before either repair starts. Preserve its original evidence.
+                let completed = node.status == "completed"
+                    || (node.status == "dirty" && node.feedback_was_completed);
                 let unstarted =
                     node.status == "waiting" || (node.status == "blocked" && never_executed);
                 node.status = if unstarted { "waiting" } else { "dirty" }.into();

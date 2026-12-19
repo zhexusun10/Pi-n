@@ -122,7 +122,7 @@ fn historical_queries_enforce_weight_and_never_reinsert_invalidated_slots() {
 
 fn needs_owner(state: &Snapshot) -> bool {
     Runtime::is_run_active(state)
-        || scheduling_in_progress(state)
+        || state.scheduling_in_progress()
         || state.review_graph.is_some()
 }
 

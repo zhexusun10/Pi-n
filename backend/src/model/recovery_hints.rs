@@ -3,6 +3,9 @@
 use super::*;
 
 pub(super) fn project(state: &Snapshot) -> (bool, BTreeSet<String>) {
+    if state.paused_direct_task() {
+        return (true, BTreeSet::from(["task".into()]));
+    }
     let publishing = matches!(state.phase.as_str(), "publishing" | "merging");
     let dag = state.planner_workspaces();
     if !state.approved

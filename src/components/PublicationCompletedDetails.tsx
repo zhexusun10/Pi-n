@@ -33,7 +33,14 @@ export const PublicationCompletedDetails: React.FC<PublicationCompletedDetailsPr
 
   const publication = state.publication;
   const targetRepo = publication?.repository || repository || state.config?.repository || "";
-  const completedAt = publication?.completedAt || (state.executions.find(e => e.completedAt)?.completedAt) || null;
+  const completedAt = useMemo(() => {
+    // Dispatch order is not completion order. A shared follow-up can also
+    // finish after the graph's last private write-back.
+    const superseded = new Set(state.supersededExecutionIds);
+    return state.executions.reduce((latest, execution) =>
+      execution.status === "completed" && !superseded.has(execution.id)
+        ? Math.max(latest, execution.completedAt ?? 0) : latest, publication?.completedAt ?? 0);
+  }, [publication?.completedAt, state.executions, state.supersededExecutionIds]);
   const publicationDuration = publication?.status === "completed" && publication.startedAt > 0
     && publication.completedAt != null && publication.completedAt >= publication.startedAt
     ? formatTimeTookDuration(publication.completedAt - publication.startedAt)

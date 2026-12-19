@@ -86,6 +86,52 @@ fn dag_review_discards_a_queued_retry_of_an_obsolete_input() {
 }
 
 #[test]
+fn overlapping_feedback_keeps_each_senders_own_recheck_notice() {
+    let mut plan = planned(
+        &["a", "b", "ra", "rb"],
+        &[],
+        &[("a", "ra"), ("b", "ra"), ("b", "rb")],
+    );
+    for (from, to) in [("ra", "a"), ("rb", "b")] {
+        plan.edges.push(Edge {
+            from: from.into(),
+            to: to.into(),
+            feedback: true,
+        });
+    }
+    let (_temp, _source, mut rt) = adaptive(false, plan, true, 2);
+    for job in rt.jobs().unwrap() {
+        finish_shared(&mut rt, &job, "");
+    }
+    let reviews = rt.jobs().unwrap();
+    for name in ["ra", "rb"] {
+        let job = reviews
+            .iter()
+            .find(|job| job.execution.node == name)
+            .unwrap();
+        finish_shared(&mut rt, job, "repair\n<FEEDBACK>");
+    }
+    rt.drain_feedback().unwrap();
+    rt.state = rt.store.load(&rt.state.run_id).unwrap();
+    for repair in rt.jobs().unwrap() {
+        finish_shared(&mut rt, &repair, "updated");
+    }
+    let rechecks = rt.jobs().unwrap();
+    assert_eq!(rechecks.len(), 2);
+    for job in rechecks {
+        let name = &job.execution.node;
+        let target = if name == "ra" { "a" } else { "b" };
+        assert!(job.feedback_source);
+        assert!(
+            job.task
+                .contains(&format!("feedback returned from {target}")),
+            "wrong notice for {name}: {}",
+            job.task
+        );
+    }
+}
+
+#[test]
 fn dag_review_with_sealed_inputs_can_run_beside_an_unrelated_publication() {
     let mut plan = planned(
         &["producer", "owner", "reader", "review"],

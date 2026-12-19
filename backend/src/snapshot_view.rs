@@ -789,7 +789,7 @@ pub fn snapshot_metadata(state: &Snapshot) -> Result<Value, String> {
         // browser knows to fetch instead of reading a stale empty summary.
         file_changes_omitted: (!state.run_id.is_empty()).then_some(true),
         file_changes: None,
-        stop_requested: None,
+        stop_requested: state.stop_requested.then_some(true),
     })
     .map_err(|e| e.to_string())
 }

@@ -1735,6 +1735,33 @@ test("a late snapshot cannot reopen a conversation deleted while it was loading"
   }
 });
 
+test("editing an empty Compile draft retains its goal and Run identity", { timeout: 30_000 }, async () => {
+  const draft = { ...snapshot("b", "Keep this goal"), planType: "graph" };
+  const graph = { ...draft.graph, nodes: [{ id: "worker", task: "Check the result", isolatedWorkspace: false }] };
+  let current = draft;
+  const { context, page, calls, errors } = await openApp(async (route, command, body) => {
+    if (body.runId !== "b" || !["history", "snapshot", "save_graph"].includes(command)) return false;
+    if (command === "save_graph") current = { ...draft, graph, phase: "awaiting_approval",
+      nodes: { worker: { status: "waiting", revision: 1 } } };
+    await route.fulfill({ json: { result: current } });
+    return true;
+  });
+  try {
+    await page.locator('.run-item[data-run-id="b"]').click();
+    await page.getByRole("button", { name: "Edit Graph IR" }).click();
+    const editor = page.locator(".json-editor");
+    assert.deepEqual(JSON.parse(await editor.inputValue()), draft.graph);
+    await editor.fill(JSON.stringify(graph));
+    await page.getByRole("button", { name: "Validate and apply" }).click();
+    await page.locator(".json-editor").waitFor({ state: "detached" });
+    const saved = calls.find(call => call.command === "save_graph").body;
+    assert.equal(saved.runId, "b");
+    assert.deepEqual(saved.graph, graph);
+    await page.getByRole("button", { name: "Approve", exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("saving a Compile draft keeps node workspace choices without copying retired settings", { timeout: 30_000 }, async () => {
   const draft = { ...snapshot("b", "Compile draft"), planType: "graph", phase: "awaiting_approval",
     config: { ...config, isolateParallelNodes: true, strictWorkspaceIsolation: true },

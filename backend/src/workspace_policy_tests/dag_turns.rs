@@ -418,6 +418,134 @@ fn dag_turn_resolving_private_conflict_preserves_failed_handoff_across_restart()
 }
 
 #[test]
+fn dag_turn_recovery_after_prepared_replays_only_an_unstarted_task() {
+    for (private, active) in [(false, false), (true, false), (true, true)] {
+        let plan = planned(&["worker"], if private { &["worker"] } else { &[] }, &[]);
+        let (_temp, _source, mut rt) = adaptive(false, plan, true, 1);
+        rt.intervene("worker", "queued detail").unwrap();
+        let mut job = rt.jobs().unwrap().remove(0);
+        if private {
+            prepare_private(&mut rt, &mut job);
+        } else {
+            rt.emit(EventKind::Prepared {
+                execution_id: job.execution.id.clone(),
+                head: String::new(),
+            })
+            .unwrap();
+        }
+        if active {
+            rt.emit_outputs(vec![EventKind::Output {
+                execution_id: job.execution.id.clone(),
+                text: "{\"type\":\"tool_execution_start\",\"toolName\":\"bash\"}\n".into(),
+            }])
+            .unwrap();
+        }
+        let root = rt.root.clone();
+        drop(rt);
+        let mut rt = Runtime::open(&root).unwrap();
+        rt.pause(false).unwrap();
+        let retry = rt.jobs().unwrap().remove(0);
+        assert_eq!(retry.execution.worktree, job.execution.worktree);
+        assert_eq!(retry.execution.session_id, job.execution.session_id);
+        assert_eq!(retry.initial_recovery, !active);
+        assert_eq!(retry.continuation, active);
+        if active {
+            assert!(retry.task.is_empty(), "do not repeat a consumed task");
+        } else {
+            assert_eq!(retry.task, job.task);
+            assert_eq!(retry.task.matches("queued detail").count(), 1);
+        }
+    }
+}
+
+#[test]
+fn dag_turn_recovery_restart_between_retry_request_and_dispatch() {
+    for followup in [false, true] {
+        let plan = planned(&["worker"], &["worker"], &[]);
+        let (_temp, source, mut rt) = adaptive(false, plan, true, 1);
+        if followup {
+            let mut first = rt.jobs().unwrap().remove(0);
+            prepare_private(&mut rt, &mut first);
+            finish_private(&mut rt, &first, "first.txt", "");
+            assert!(rt.jobs().unwrap().is_empty());
+            deliver_batch(&mut rt);
+            assert!(rt.jobs().unwrap().is_empty());
+            rt.intervene("worker", "follow up").unwrap();
+        }
+        let mut failed = rt.jobs().unwrap().remove(0);
+        prepare_private(&mut rt, &mut failed);
+        let partial = Path::new(&failed.execution.worktree).join("partial.txt");
+        fs::write(&partial, "partial").unwrap();
+        rt.finish(&failed.execution, Err("provider failure".into()))
+            .unwrap();
+        assert!(rt.jobs().unwrap().is_empty());
+        assert_eq!(rt.state.phase, "needs_attention");
+        rt.resume_node("worker").unwrap();
+        let queued = rt.store.load(&rt.state.run_id).unwrap();
+        assert_eq!(queued.phase, if followup { "followup" } else { "running" });
+        let root = rt.root.clone();
+        drop(rt);
+
+        let mut rt = Runtime::open(&root).unwrap();
+        assert_eq!(rt.state.phase, "paused");
+        assert!(rt.jobs().unwrap().is_empty());
+        rt.pause(false).unwrap();
+        let mut retry = rt.jobs().unwrap().remove(0);
+        assert_eq!(rt.state.is_standalone(&retry.execution), followup);
+        assert_eq!(retry.execution.worktree, failed.execution.worktree);
+        prepare_private(&mut rt, &mut retry);
+        assert_eq!(fs::read_to_string(&partial).unwrap(), "partial");
+        finish_private(&mut rt, &retry, "done.txt", "");
+        assert!(rt.jobs().unwrap().is_empty());
+        deliver_batch(&mut rt);
+        assert!(rt.jobs().unwrap().is_empty());
+        assert_eq!(rt.state.phase, "completed");
+        assert!(source.join("done.txt").exists());
+    }
+}
+
+#[test]
+fn dag_turn_recovery_of_paused_parent_preserves_child_failure() {
+    let plan = planned(
+        &["owner", "child"],
+        &["owner", "child"],
+        &[("owner", "child")],
+    );
+    let (_temp, _source, mut rt) = adaptive(false, plan, true, 1);
+    let mut owner = rt.jobs().unwrap().remove(0);
+    prepare_private(&mut rt, &mut owner);
+    finish_private(&mut rt, &owner, "owner.txt", "");
+    let head = rt.state.nodes["owner"].head.clone().unwrap();
+    let mut child = rt.jobs().unwrap().remove(0);
+    prepare_private(&mut rt, &mut child);
+    rt.finish(&child.execution, Err("child failure".into()))
+        .unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+
+    rt.intervene("owner", "check the input").unwrap();
+    let mut question = rt.jobs().unwrap().remove(0);
+    prepare_private(&mut rt, &mut question);
+    rt.pause(true).unwrap();
+    rt.request_execution_stop(None).unwrap();
+    rt.finish(&question.execution, Err("paused".into()))
+        .unwrap();
+    rt.pause(false).unwrap();
+    let mut retry = rt.jobs().unwrap().remove(0);
+    assert_eq!(retry.execution.node, "owner");
+    prepare_private(&mut rt, &mut retry);
+    // No change to the input: only an explicit retry may consume the child's partial work.
+    rt.finish(&retry.execution, Ok((head, "unchanged".into())))
+        .unwrap();
+    assert_eq!(rt.state.nodes["child"].status, "failed");
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "needs_attention");
+    rt.pause(false).unwrap();
+    let next = rt.jobs().unwrap().remove(0);
+    assert_eq!(next.execution.node, "child");
+    assert_eq!(next.execution.worktree, child.execution.worktree);
+}
+
+#[test]
 fn dag_turn_standalone_reviewer_and_its_retry_never_reopen_feedback() {
     for private in [false, true] {
         let plan = reviewed(if private { &["review"] } else { &[] });

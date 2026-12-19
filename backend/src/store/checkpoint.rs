@@ -278,6 +278,36 @@ mod tests {
     }
 
     #[test]
+    fn queued_graph_retry_in_a_stale_checkpoint_recovers_the_scheduling_phase() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("source");
+        std::fs::create_dir(&repo).unwrap();
+        let mut rt = crate::runtime::Runtime::open(&temp.path().join("data")).unwrap();
+        let graph = serde_json::from_value(serde_json::json!({
+            "originalGoal": "work", "nodes": [{"id": "a", "task": "work", "isolatedWorkspace": false}], "edges": []
+        }))
+        .unwrap();
+        let config = serde_json::from_value(serde_json::json!({
+            "repository": repo, "model": "test/model"
+        }))
+        .unwrap();
+        rt.create(graph, config).unwrap();
+        rt.set_route("graph").unwrap();
+        rt.approve().unwrap();
+        let first = rt.jobs().unwrap().remove(0);
+        rt.finish(&first.execution, Err("provider failure".into()))
+            .unwrap();
+        assert!(rt.jobs().unwrap().is_empty());
+        rt.resume_node("a").unwrap();
+        let mut old = rt.state.clone();
+        old.phase = "needs_attention".into();
+        rt.store.save_checkpoint(&old, false);
+        assert_eq!(rt.store.load(&old.run_id).unwrap().phase, "running");
+        let recovered = rt.open_run(&old.run_id).unwrap();
+        assert!(recovered.state.paused && recovered.state.nodes["a"].continuation);
+    }
+
+    #[test]
     fn old_dag_checkpoints_require_replay_but_batch_checkpoints_still_load() {
         let mut state = Snapshot::default();
         state.graph.nodes.push(crate::model::Node {

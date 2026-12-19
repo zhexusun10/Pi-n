@@ -283,6 +283,81 @@ mod turn_lifecycle {
     }
 
     #[test]
+    fn direct_stop_at_run_started_keeps_the_undispatched_opening() {
+        let temp = tempfile::tempdir().unwrap();
+        let repository = crate::fixture::repository(temp.path()).unwrap();
+        let service = service(&temp.path().join("runtime"));
+        let images = vec![ImageAttachment {
+            r#type: "image".into(),
+            mime_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+            name: None,
+            original_path: None,
+        }];
+        let result = plan_goal_internal_with_started(
+            "Review the screenshot".into(),
+            config(&repository),
+            Some("serial"),
+            Some(images.clone()),
+            None,
+            &service,
+            false,
+            |id| {
+                command(&service, id, "stop");
+                command(&service, id, "stop");
+            },
+            |_| {},
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(result.phase, "paused");
+        assert!(result.stop_requested && result.can_resume_node("task"));
+        assert_eq!(
+            result.events.iter().filter(|e| matches!(e.kind, EventKind::StopRequested)).count(),
+            1
+        );
+        assert!(!service.driving.load(Ordering::SeqCst));
+        let mut runtime = service.runtime.lock().unwrap();
+        assert!(runtime.state.executions.is_empty());
+        assert!(runtime.store.load(&result.run_id).unwrap().can_resume_node("task"));
+        runtime.resume_node("task").unwrap();
+        let mut jobs = runtime.jobs().unwrap();
+        assert_eq!(jobs.len(), 1);
+        let job = jobs.pop().unwrap();
+        assert_eq!(job.task, "Review the screenshot");
+        assert_eq!(job.images, Some(images));
+        assert!(!runtime.state.stop_requested);
+    }
+
+    #[test]
+    fn direct_stop_after_finished_does_not_pause_the_completed_turn() {
+        let temp = tempfile::tempdir().unwrap();
+        let repository = crate::fixture::repository(temp.path()).unwrap();
+        let service = service(&temp.path().join("runtime"));
+        let run = {
+            let mut runtime = service.runtime.lock().unwrap();
+            let graph = Graph {
+                original_goal: "done".into(),
+                nodes: vec![Node { isolated_workspace: None, id: "task".into(), task: "done".into() }],
+                edges: vec![],
+            };
+            runtime.create(graph, config(&repository)).unwrap();
+            runtime.set_route("serial").unwrap();
+            runtime.approve().unwrap();
+            let job = runtime.jobs().unwrap().remove(0);
+            runtime.finish(&job.execution, Ok((String::new(), "done".into()))).unwrap();
+            runtime.state.run_id.clone()
+        };
+        // A delayed Stop can arrive either side of the driver's Settled event.
+        let finished = command(&service, &run, "stop");
+        assert!(!finished.paused && !finished.stop_requested);
+        assert!(service.runtime.lock().unwrap().jobs().unwrap().is_empty());
+        let settled = command(&service, &run, "stop");
+        assert_eq!(settled.phase, "completed");
+        assert!(!settled.paused && !settled.stop_requested);
+    }
+
+    #[test]
     fn stopped_initial_planner_retry_wakes_the_driver_after_auto_approval() {
         let temp = tempfile::tempdir().unwrap();
         let repository = crate::fixture::repository(temp.path()).unwrap();

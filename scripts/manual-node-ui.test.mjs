@@ -197,7 +197,11 @@ test("graph background menu creates nodes with explicit completed-result confirm
   let snapshot = { ...empty, runId: "graph-a", planType: "graph", config, approved: true, phase: "completed",
     graph: { originalGoal: "Example", nodes: ["up", "target", "child"].map(name => ({ id: name, task: `Task ${name}` })),
       edges: [{ from: "up", to: "target", feedback: false }, { from: "target", to: "child", feedback: false }] },
-    nodes: { up: nodeState(), target: nodeState(), child: nodeState() } };
+    nodes: { up: nodeState(), target: { ...nodeState(), head: "" }, child: nodeState() },
+    executions: ["initial", "repair", "retired"].map((id, index) => ({ id, node: "target", revision: 1,
+      status: "completed", attempt: index + 1, worktree: repository, sessionId: "target-session",
+      before: "", after: "", startedAt: 10 - index, completedAt: 11 - index, output: "" })),
+    supersededExecutionIds: ["retired"] };
   const repositoryInfo = { path: repository, name: "Project", branch: "main", head: "", clean: true };
   const requests = [];
   const taskEdits = [];
@@ -326,7 +330,8 @@ test("graph background menu creates nodes with explicit completed-result confirm
     assert.equal(requests[1].runId, "graph-a");
     assert.deepEqual(requests[1].request, { node: { id: "inserted", task: "Implement the new step" },
       from: "up", to: "target", feedback: false,
-      confirmedCompleted: [{ id: "target", revision: 1, head: "head" }, { id: "child", revision: 1, head: "head" }] });
+      confirmedCompleted: [{ id: "target", revision: 1, head: "", executionId: "repair" },
+        { id: "child", revision: 1, head: "head" }] });
 
     await openMenu();
     await page.getByRole("menuitem", { name: "New node" }).click();

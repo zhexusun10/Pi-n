@@ -315,6 +315,13 @@ fn dag_admission_retry_publication_only_waits_for_overlapping_writers() {
     }
     rt.state.nodes.get_mut("b").unwrap().status = "running".into();
     rt.state.executions[1].worktree = slot;
+    // A Run-wide Stop prevents overlapping retry even on an unrelated slot.
+    assert!(rt.can_overlap_publication_retry());
+    rt.state.stop_requested = true;
+    assert!(!rt.can_overlap_publication_retry());
+    let metadata = crate::snapshot_view::snapshot_metadata(&rt.state).unwrap();
+    assert_eq!(metadata["stopRequested"], true);
+    rt.state.stop_requested = false;
     rt.retry_publication().unwrap();
     assert!(
         rt.retry_publication().is_err(),

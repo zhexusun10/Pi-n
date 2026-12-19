@@ -25,12 +25,14 @@ export function isNodeWorking(
     (execution ? execution.status === "running" && execution.completedAt == null : status === "running");
 }
 
-/** True when every transitive dependency (ordinary edges only) is completed. */
+/** Match the scheduler: standalone turns have no incoming dependencies. */
 export function nodeDependenciesCompleted(
   graph: Pick<Snapshot["graph"], "edges">,
   nodes: Snapshot["nodes"],
   name: string,
 ): boolean {
+  const node = nodes[name];
+  if (node?.sourceDirectRecovery || node?.pendingMessages?.some(message => message.sourceDirect)) return true;
   const parents = new Map<string, string[]>();
   for (const edge of graph.edges) {
     if (edge.feedback) continue;

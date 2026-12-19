@@ -55,6 +55,7 @@ pub struct ManualNodeConfirmation {
     pub id: String,
     pub revision: usize,
     pub head: Option<String>,
+    pub execution_id: Option<String>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -1155,9 +1156,24 @@ impl Runtime {
                 "completed" | "needs_attention" | "publication_failed" | "paused"
             )
         {
-            self.emit(EventKind::Paused { paused: true })?;
+            self.interrupt_scheduling()?;
         }
         Ok(())
+    }
+
+    /// Stop the scheduler on shutdown or crash recovery. Direct writes in
+    /// source: after Finished only Settled remains, never a write-back or retry.
+    pub(crate) fn interrupt_scheduling(&mut self) -> Result<(), String> {
+        if self.is_serial()
+            && self.state.phase == "running"
+            && !self.state.paused
+            && !self.state.stop_requested
+            && self.state.nodes.get("task").is_some_and(|node| node.status == "completed")
+        {
+            self.emit(EventKind::Settled)
+        } else {
+            self.emit(EventKind::Paused { paused: true })
+        }
     }
 
     pub fn create(&mut self, graph: Graph, config: Config) -> Result<(), String> {

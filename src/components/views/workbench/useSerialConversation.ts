@@ -22,8 +22,10 @@ export function useSerialConversation(options: SerialConversationOptions) {
     rolledBackSteerKeys, pendingRequest, isPlanning } = options;
   const serialNode = routeType === "serial" ? state.graph.nodes[0] : undefined;
   const serialNodeState = serialNode ? state.nodes[serialNode.id] : undefined;
+  // Keep durable append order, including edited prefixes. A clock adjustment
+  // must not put an older attempt back in charge of the live controls.
   const serialExecutions = useMemo(() => serialNode
-    ? nodeConversationExecutions(state, serialNode.id).sort((a, b) => a.startedAt - b.startedAt) : [],
+    ? nodeConversationExecutions(state, serialNode.id) : [],
     [serialNode?.id, state.executions, state.supersededExecutionIds, state.events]);
   const serialExecution = serialExecutions.at(-1);
   const deferOlderSerialExecutions = useMemo(() => shouldDeferOlderExecutions(serialExecutions, cardsCollapsed), [serialExecutions, cardsCollapsed]);
@@ -43,9 +45,10 @@ export function useSerialConversation(options: SerialConversationOptions) {
   const dependenciesReady = !serialNode || nodeDependenciesCompleted(state.graph, state.nodes, serialNode.id);
   const isSerialWorking = isNodeWorking(serialNodeState?.status, serialExecution, pendingRequest, waiting,
     state.paused, dependenciesReady, hasPendingNodeInput(serialNodeState));
-  // Auto-approval and the wait for the background driver are both startup.
-  const awaitingStart = !serialExecution && !state.paused && (state.phase === "awaiting_approval" ||
-    (state.approved && state.phase === "running" && serialNodeState?.status === "waiting"));
+  // Continue can also be waiting for dispatch, with an older attempt visible.
+  const awaitingStart = !state.paused && ((!serialExecution && state.phase === "awaiting_approval") ||
+    (state.approved && state.phase === "running" &&
+      (serialNodeState?.status === "waiting" || serialNodeState?.status === "dirty")));
   return {
     serialNode, serialNodeState, serialExecutions, serialExecution, serialTurns, deferOlderSerialExecutions,
     serialSession, serialUsage, serialContext, showSerialTokenUsage, serialModelInfo, serialRetryModelInfo,

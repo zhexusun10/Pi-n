@@ -757,6 +757,13 @@ impl Store {
         checkpoint::decode(payload, hydrate_images.then_some((&self.connection, run_id)))
             .filter(|state| {
                 state.run_id == run_id
+                    // Older checkpoints could retain needs_attention after
+                    // RecoveryQueued. Replay to recover the scheduling phase;
+                    // a later Settled event, if any, is still authoritative.
+                    && !(state.phase == "needs_attention" && state.nodes.values().any(|node| {
+                        matches!(node.status.as_str(), "waiting" | "dirty")
+                            && (node.continuation || node.source_direct_recovery || !node.pending_messages.is_empty())
+                    }))
                     // Old ambiguous budget keys cannot be split reliably. Replay
                     // the authoritative Feedback events with their literal endpoints.
                     && !state.feedback_counts.keys().any(|key| key.matches("->").nth(1).is_some())

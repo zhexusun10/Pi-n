@@ -272,6 +272,20 @@ impl ControlRequest {
             return Ok(runtime.state.clone());
         }
 
+        if action == ControlAction::Stop && runtime.is_serial() {
+            if runtime.state.phase == "planning" && !runtime.state.approved {
+                // Direct has no Planner process. Let admission persist the task
+                // and attachments, then pause it before the first dispatch.
+                if !runtime.state.stop_requested {
+                    runtime.emit(EventKind::StopRequested)?;
+                }
+                return Ok(runtime.state.clone());
+            }
+            // The final output can beat the Stop RPC to the Run lock.
+            if runtime.state.nodes.get("task").is_some_and(|node| node.status == "completed") {
+                return Ok(runtime.state.clone());
+            }
+        }
         cancel_planning(service, &active_id, StopScope::Run)?;
         if runtime.state.approved {
             let _ = runtime.pause(true);

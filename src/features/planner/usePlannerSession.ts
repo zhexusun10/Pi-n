@@ -79,35 +79,61 @@ export function usePlannerSession(state: Snapshot, operations: RunOperations, is
     return scope;
   };
 
+  // A new Run has no addressable service until its stream (or recovered
+  // receipt) confirms admission. A pending Stop belongs to that submission
+  // even if the user navigates away and starts another conversation.
+  const pendingStarts = useRef(new Map<string, { ready: Promise<string | undefined>; stopping: boolean }>());
+  const lastStart = useRef(0);
+  const beginRun = () => {
+    // Sidebar keys retain the provisional timestamp even after promotion.
+    lastStart.current = Math.max(Date.now(), lastStart.current + 1);
+    const id = `pending-${lastStart.current}`;
+    let confirm!: (runId?: string) => void;
+    const ready = new Promise<string | undefined>(resolve => { confirm = resolve; });
+    pendingStarts.current.set(id, { ready, stopping: false });
+    return {
+      id, confirm,
+      finish() {
+        // Release a waiting Stop on rejection, without sending an unscoped RPC.
+        confirm();
+        pendingStarts.current.delete(id);
+      },
+    };
+  };
+
   const handleInterrupt = useCallback(async (targetNode?: string, executionId?: string, kind?: "node" | "merger") => {
     const generation = foregroundGeneration.current;
     // Aborting SSE can unlock the composer before the Stop RPC returns. A
     // follow-up in this same Run changes the turn, not the navigation generation.
     const turn = !targetNode && (isPlanning || backendPlanning) ? planningRecovery.capture() : null;
-    if (!targetNode && planningAbortControllerRef.current) {
-      planningAbortControllerRef.current.abort();
+    const controller = planningAbortControllerRef.current;
+    let runId = state.runId || plannerRunId || recoveredPlanning?.runId;
+    if (!runId) return;
+    if (runId.startsWith("pending-")) {
+      // Aborting before run_started loses the identity. An unscoped Stop
+      // could otherwise cancel a different project's only active Planner.
+      const start = pendingStarts.current.get(runId);
+      if (!start || start.stopping) return;
+      start.stopping = true;
+      const admitted = await start.ready;
+      if (!admitted || snapshots.isDeleted(admitted)) return;
+      runId = admitted;
+    }
+    if (!targetNode && controller && planningAbortControllerRef.current === controller) {
+      controller.abort();
       planningAbortControllerRef.current = null;
     }
     try {
-      // Prefer a durable identity when the provisional conversation has already
-      // received one, so Stop can still address the intended Planner when more
-      // than one Planner is running.
-      const runId = [state.runId, plannerRunId]
-        .find(id => id && !id.startsWith("pending-")) || state.runId || plannerRunId;
       const stoppingPlanner = !targetNode && routeType !== "serial" && (isPlanning || backendPlanning);
-      // An initial Planner turn publishes its Run identity before the browser
-      // sees it. The provisional id cannot address that service, so let the
-      // backend pick the active Planner instead of failing the Stop lookup.
-      const scopedRun = runId && !(stoppingPlanner && runId.startsWith("pending-")) ? runId : undefined;
       // The Planner conversation owns only its planning turn. Stopping a node
       // conversation still interrupts that node; a run-wide pause remains the
       // topology control. Durable/live recovery can report the Planner without
       // the local stream flag, so include both sources.
-      if (kind === "merger" && (!targetNode || !executionId || !scopedRun)) return;
-      const stoppedSnapshot = kind === "merger" && targetNode && executionId && scopedRun
-        ? await runtimeService.control("stop_merger", { runId: scopedRun, node: targetNode, executionId })
+      if (kind === "merger" && (!targetNode || !executionId)) return;
+      const stoppedSnapshot = kind === "merger" && targetNode && executionId
+        ? await runtimeService.control("stop_merger", { runId, node: targetNode, executionId })
         : await runtimeService.control(stoppingPlanner ? "stop_planner" : "stop", {
-            runId: scopedRun, node: targetNode, executionId: targetNode ? executionId : undefined,
+            runId, node: targetNode, executionId: targetNode ? executionId : undefined,
           });
       if (stoppedSnapshot?.runId) {
         if (turn && !planningRecovery.current(turn) && stoppedSnapshot.runId === snapshots.getView().runId) {
@@ -119,18 +145,25 @@ export function usePlannerSession(state: Snapshot, operations: RunOperations, is
         }
       }
     } catch (e) {
-      if (generation === foregroundGeneration.current) console.warn("Stop command failed:", e);
+      if (generation === foregroundGeneration.current) {
+        console.warn("Stop command failed:", e);
+        if (routeType === "serial") {
+          snapshots.push(runId);
+          setError(e instanceof Error ? e.message : String(e));
+        }
+      }
     }
     if (generation !== foregroundGeneration.current || !turn || !planningRecovery.current(turn)) return;
     if (isPlanning) {
       setIsPlanning(false);
       setPlannerStream(stopPlannerStream);
     }
-  }, [backendPlanning, isPlanning, routeType, state.runId, plannerRunId, snapshots, setPlannerStream, planningRecovery]);
+  }, [backendPlanning, isPlanning, routeType, state.runId, plannerRunId, recoveredPlanning?.runId, snapshots, setPlannerStream, planningRecovery,
+    foregroundGeneration, planningAbortControllerRef, setError]);
 
   return {
     goal, setGoal, planMode, setPlanMode, routeType, setRouteType, selected, setSelected, selectedMergerId, setSelectedMergerId,
-    planningRecovery, recoveredPlanning, failedPlanning, isPlanning, setIsPlanning, liveWorkRef,
+    planningRecovery, recoveredPlanning, failedPlanning, isPlanning, setIsPlanning, liveWorkRef, beginRun,
     stream, plannerRunId, setPlannerStream, queuePlannerStream,
     active, publishing, publicationFailed, backendPlanning, isAgentWorking, transcriptRunId, detach, handleInterrupt,
   };

@@ -23,6 +23,13 @@ export function usesDependencyScheduling(graph?: Snapshot["graph"]) {
   return graph?.nodes.some(node => node.isolatedWorkspace != null) ?? false;
 }
 
+// A DAG follow-up owns the scheduler even when no worker is live. Older
+// batch Runs can remain in this phase after the source writer has stopped.
+export function isGraphScheduling(phase: string, snapshot?: WorkSnapshot | null) {
+  return snapshot?.planType === "graph" &&
+    (phase === "running" || (phase === "followup" && usesDependencyScheduling(snapshot.graph)));
+}
+
 export function summaryHasWriter(summary: Pick<ConversationSummary, "hasActiveExecutions" | "plannerRunning">) {
   return Boolean(summary.hasActiveExecutions || summary.plannerRunning);
 }
@@ -40,7 +47,7 @@ export function runHasWriter(snapshot?: WorkSnapshot | null) {
 export function graphWorkState(snapshot: Snapshot) {
   const publishing = snapshot.activityFacts?.publishing ?? (snapshot.phase === "publishing" || snapshot.phase === "merging");
   const publicationFailed = snapshot.phase === "publication_failed";
-  const active = publishing || publicationFailed || runHasActiveExecutions(snapshot) ||
+  const active = publishing || publicationFailed || isGraphScheduling(snapshot.phase, snapshot) || runHasActiveExecutions(snapshot) ||
     (snapshot.approved && Object.values(snapshot.nodes).some(node => node.status === "dirty"));
   const backendPlanning = snapshot.phase === "planning" || plannerRunning(snapshot);
   return { active, publishing, publicationFailed, backendPlanning };
@@ -65,10 +72,7 @@ export function runHasActiveExecutions(snapshot?: WorkSnapshot | null): boolean 
  * before `Settled` flips `phase` out of `running`; checking settled nodes lets
  * the indicator retire on the same frame the conversation finishes. */
 export function runHasLiveWork(phase: string, snapshot?: WorkSnapshot | null): boolean {
-  if (runHasWriter(snapshot)) return true;
-  // A dependency-scheduled follow-up covers preparation and the gap between
-  // worker completion and write-back. Only Settled closes that turn.
-  if (phase === "followup" && snapshot?.planType === "graph" && usesDependencyScheduling(snapshot.graph)) return true;
+  if (runHasWriter(snapshot) || isGraphScheduling(phase, snapshot)) return true;
   if (phase === "running" && snapshot?.planType === "serial") {
     const nodes = Object.values(snapshot.nodes ?? {});
     if (nodes.length > 0 && nodes.every(node =>

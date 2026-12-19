@@ -138,7 +138,7 @@ impl Runtime {
         let publishing = matches!(self.state.phase.as_str(), "publishing" | "merging");
         if current_batch_only
             && ((!dag && self.state.private_batch.is_empty())
-                || self.state.phase != "running"
+                || !self.state.scheduling_in_progress()
                 || self.state.stop_requested)
         {
             return Ok(false);

@@ -6,7 +6,6 @@ import type { ConversationIndex } from "../features/conversation/conversationInd
 import type { RunOperations } from "../features/conversation/useRunOperations";
 import { graphWorkState } from "../lib/runPhase";
 import { workspaceKey } from "../services/workspaceConversations";
-import { emptyGraph } from "../types";
 
 const ApprovalModal = lazyDialog("ApprovalModal", () => import("../components/modals/ApprovalModal"));
 const SettingsModal = lazyDialog("SettingsModal", () => import("../components/modals/SettingsModal"));
@@ -67,7 +66,7 @@ export const ModalHost = memo(function ModalHost({
         )}
         {modal === "editor" && state && (
           <EditorModal key={`editor-modal-${state.runId || currentRepoPath}`} isOpen onClose={close}
-            initialGraph={state.graph.nodes.length ? state.graph : emptyGraph} busy={busy} active={graphWorkState(state).active}
+            initialGraph={state.graph} busy={busy} active={graphWorkState(state).active}
             onSave={onSaveGraph} onError={setError} />
         )}
         {modal === "approval" && state && (

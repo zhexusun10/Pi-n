@@ -2680,9 +2680,8 @@ pub fn execute(
     let session_dir = root
         .join("sessions")
         .join(resume_execution_id.unwrap_or(&execution.id));
-    // Runtime permits a new session in this retained slot only when an explicit
-    // pause preceded the first launch and no saved conversation exists. Missing
-    // sessions from actual interrupted turns must still fail validation.
+    // Only a proven pre-session failure may start over in the retained slot.
+    // Missing sessions from actual interrupted turns must still fail validation.
     if resume_execution_id.is_some() && !initial_recovery && !cfg!(feature = "fixture") {
         let access = process_control::session_access(&execution.session_id)?;
         let _gate = access.lock().map_err(|error| error.to_string())?;

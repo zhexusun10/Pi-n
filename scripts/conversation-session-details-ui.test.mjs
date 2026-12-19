@@ -153,6 +153,38 @@ test("legacy private batch progress includes capped and failed peers until the w
   } finally { await context.close(); }
 });
 
+test("Compile overview waits for follow-up delivery and times the last successful node", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await newPage(route => route.fulfill({ json: { result: {} } }));
+  const completedAt = Date.UTC(2025, 4, 6, 12, 34, 56);
+  const attempt = { node: "task", revision: 1, sessionId: "session", worktree: "/mock", status: "completed",
+    output: "", startedAt: completedAt - 10_000, before: "", after: "" };
+  const graph = { originalGoal: "Question", nodes: [{ id: "task", task: "Work", isolatedWorkspace: false }], edges: [] };
+  const snapshot = { graph, phase: "completed", approved: true,
+    nodes: { task: { status: "completed" }, removed: { status: "completed" } },
+    executions: [{ ...attempt, id: "old", attempt: 1, completedAt: completedAt - 5000 },
+      { ...attempt, id: "latest", attempt: 2, completedAt },
+      { ...attempt, id: "abandoned", attempt: 3, completedAt: completedAt + 5000 }],
+    supersededExecutionIds: ["abandoned"] };
+  try {
+    await context.addInitScript(() => localStorage.setItem("pi_n_execution_overview_v1", "1"));
+    await page.goto(`${ui.origin}/__workspace-footer?mode=planner`, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => !!window.audit?.setBatchSnapshot);
+    await page.evaluate(value => window.audit.setBatchSnapshot(value), snapshot);
+    const details = page.getByTestId("publication-completed-details");
+    await details.waitFor();
+    assert.equal(await page.locator(".graph-bottom [role=progressbar]").getAttribute("aria-valuenow"), "1");
+    assert.equal(await details.locator(".pub-card-time").innerText(), await page.evaluate(stamp =>
+      new Date(stamp).toLocaleString("en-US"), completedAt));
+    await page.evaluate(value => window.audit.setBatchSnapshot({ ...value, phase: "followup",
+      publication: { status: "completed", repository: "/mock", heads: [], completedAt: 1 } }), snapshot);
+    await details.waitFor({ state: "detached" });
+    await page.evaluate(() => window.audit.setBatchSnapshot({ phase: "completed", approved: false, nodes: {},
+      graph: { originalGoal: "No tasks", nodes: [], edges: [] } }));
+    await page.locator(".plan-summary-card").waitFor({ state: "detached" });
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("completed write-back details live inside the topology overview with copy and merger history", { timeout: 30_000 }, async () => {
   const mergerReads = [];
   const { context, page, errors } = await newPage(route => {

@@ -48,10 +48,11 @@ impl Runtime {
             evidence.fallback_anchor = self.retry_anchor(request, node);
         }
         let stopped = self.state.execution_stop_requests.contains(&previous.id);
-        // A user pause before the very first turn keeps its attempt number
-        // and workspace, even when no Pi session has been persisted yet.
-        let stopped_before_start = continuation
-            && stopped
+        // Direct can lose the host after Prepared but before Pi creates
+        // its first session. With only startup evidence, recover the bound
+        // opening just as for an explicit Stop, never an empty continuation.
+        let interrupted_opening = continuation
+            && (stopped || request.target == DispatchTarget::Serial)
             && !node.human_instruction
             && node
                 .feedback_workspace
@@ -74,7 +75,8 @@ impl Runtime {
                 if id == &previous.id {
                     interrupted |= error.kind().interrupted();
                     preparation_interrupted |= matches!(
-                        error.kind(), FailureKind::HostInterrupted | FailureKind::WorkspaceDisk
+                        error.kind(),
+                        FailureKind::HostInterrupted | FailureKind::WorkspaceDisk
                     );
                 }
             }
@@ -87,7 +89,13 @@ impl Runtime {
                 .as_ref()
                 .is_some_and(|c| c.environment.is_some()))
             && self.state.execution_is_preparation_only(previous);
-        let needs_initial = failed_opening || preparation_only || (continuation && !interrupted);
+        // Prepared seals files, not the first Pi turn. If the host stopped
+        // between those steps, the missing-session and activity checks above
+        // let a DAG retry recover its exact bound input instead of an empty Continue.
+        let interrupted_dag_launch = preparation_interrupted && self.state.planner_workspaces();
+        let needs_initial = failed_opening
+            || preparation_only
+            || (continuation && (!interrupted || interrupted_dag_launch));
         let restart = needs_initial
             && !self.state.executions.iter().any(|e| {
                 e.node == previous.node
@@ -101,7 +109,7 @@ impl Runtime {
                         }))
             });
         evidence.failed_before_session = restart && failed_opening;
-        evidence.initial_recovery = stopped_before_start || restart;
+        evidence.initial_recovery = interrupted_opening || restart;
         evidence
     }
 

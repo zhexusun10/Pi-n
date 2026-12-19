@@ -24,9 +24,19 @@ function dependencyDescendants(edges: Snapshot["graph"]["edges"], target: string
 /** Completed results a new outgoing edge can invalidate now or via feedback. */
 export function completedDownstream(state: Snapshot, target: string): ManualNodeConfirmation[] {
   if (!target) return [];
-  return [...dependencyDescendants(state.graph.edges, target)].flatMap(name => {
+  const affected = dependencyDescendants(state.graph.edges, target);
+  const retired = new Set(state.supersededExecutionIds);
+  const latest = new Map<string, string>();
+  for (const attempt of state.executions) {
+    if (attempt.status === "completed" && affected.has(attempt.node) && !retired.has(attempt.id)) {
+      latest.set(attempt.node, attempt.id);
+    }
+  }
+  return [...affected].flatMap(name => {
     const node = state.nodes[name];
-    return node?.status === "completed" ? [{ id: name, revision: node.revision, head: node.head }] : [];
+    if (node?.status !== "completed") return [];
+    const executionId = latest.get(name);
+    return [{ id: name, revision: node.revision, head: node.head, ...(executionId && { executionId }) }];
   });
 }
 

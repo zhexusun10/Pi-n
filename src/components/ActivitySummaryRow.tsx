@@ -64,7 +64,6 @@ interface ActivitySummaryRowProps {
   item: TranscriptItem;
   expanded?: boolean;
   transitionPhase?: CardsTransitionPhase;
-  defaultThinkingExpanded?: boolean;
   showNotices?: boolean;
   getChildExpanded?: (id: string) => boolean | undefined;
   onExpandedChange?: (expanded: boolean, card?: HTMLElement) => void;
@@ -164,7 +163,6 @@ function renderSummaryIcon(icon: ActivitySummaryIcon) {
 const SummaryChildCard = memo(function SummaryChildCard({
   item,
   expanded,
-  defaultThinkingExpanded = false,
   showNotices = false,
   revealNoticeSeparately = false,
   getChildExpanded, onChildResize, onChildExpandedChange,
@@ -172,7 +170,6 @@ const SummaryChildCard = memo(function SummaryChildCard({
 }: {
   item: TranscriptItem;
   expanded?: boolean;
-  defaultThinkingExpanded?: boolean;
   showNotices?: boolean;
   revealNoticeSeparately?: boolean;
   getChildExpanded?: ActivitySummaryRowProps["getChildExpanded"];
@@ -202,7 +199,7 @@ const SummaryChildCard = memo(function SummaryChildCard({
         item={item}
         isStreaming={item.status === "running"}
         title="Chain of Thought"
-        defaultExpanded={item.defaultExpanded ?? (defaultThinkingExpanded || item.status === "running")}
+        defaultExpanded={item.defaultExpanded ?? (item.status === "running")}
         autoExpandWhileStreaming={true}
         expanded={expanded}
         onExpandedChange={expand}
@@ -220,7 +217,6 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
   item,
   expanded,
   transitionPhase = "idle",
-  defaultThinkingExpanded = false,
   showNotices = false,
   getChildExpanded,
   onExpandedChange,
@@ -381,7 +377,6 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
           key={child.id}
           item={child}
           expanded={childExpanded.get(child.id) ?? getChildExpanded?.(child.id)}
-          defaultThinkingExpanded={defaultThinkingExpanded}
           showNotices={showNotices}
           revealNoticeSeparately={child.type === "notice" && keepBodyExpanded}
           getChildExpanded={getChildExpanded} onChildResize={onChildResize} onChildExpandedChange={onChildExpandedChange}

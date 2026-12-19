@@ -45,6 +45,7 @@ fn confirmed(runtime: &Runtime, names: &[&str]) -> Vec<ManualNodeConfirmation> {
                 id: (*name).into(),
                 revision: node.revision,
                 head: node.head.clone(),
+                execution_id: runtime.latest_node_execution(name).map(|e| e.id.clone()),
             }
         })
         .collect()
@@ -269,6 +270,61 @@ fn manual_node_confirmed_insertion_invalidates_only_dependents_and_replays() {
             .collect::<Vec<_>>(),
         vec!["new"]
     );
+}
+
+#[test]
+fn manual_node_confirmation_cannot_authorize_a_later_shared_repair() {
+    let graph: Graph = serde_json::from_value(serde_json::json!({
+        "originalGoal": "review",
+        "nodes": [
+            {"id": "owner", "task": "implement", "isolatedWorkspace": false},
+            {"id": "review", "task": "check", "isolatedWorkspace": false}
+        ],
+        "edges": [
+            {"from": "owner", "to": "review", "feedback": false},
+            {"from": "review", "to": "owner", "feedback": true}
+        ]
+    }))
+    .unwrap();
+    let (_temp, _source, mut rt, config) = runtime_fixture(false, &graph);
+    rt.create(graph, config).unwrap();
+    rt.set_route("graph").unwrap();
+    rt.approve().unwrap();
+    let owner = rt.jobs().unwrap().remove(0);
+    rt.finish(&owner.execution, Ok((String::new(), "first".into())))
+        .unwrap();
+    let review = rt.jobs().unwrap().remove(0);
+    let mut add = request(None, Some("owner"), false);
+    add.confirmed_completed = confirmed(&rt, &["owner"]);
+    rt.finish(
+        &review.execution,
+        Ok((String::new(), "fix this\n<FEEDBACK>".into())),
+    )
+    .unwrap();
+    let repair = rt.jobs().unwrap().remove(0);
+    rt.finish(&repair.execution, Ok((String::new(), "repaired".into())))
+        .unwrap();
+    rt.state = rt.store.load(&rt.state.run_id).unwrap();
+    let before = rt.state.events.len();
+    assert_eq!(
+        add.confirmed_completed[0].revision,
+        rt.state.nodes["owner"].revision
+    );
+    assert_eq!(
+        add.confirmed_completed[0].head,
+        rt.state.nodes["owner"].head
+    );
+    for id in [Some(owner.execution.id), None] {
+        add.confirmed_completed[0].execution_id = id;
+        assert!(rt
+            .add_manual_node(add.clone())
+            .unwrap_err()
+            .contains("confirmation"));
+        assert_eq!(rt.state.events.len(), before);
+    }
+    add.confirmed_completed = confirmed(&rt, &["owner"]);
+    rt.add_manual_node(add).unwrap();
+    assert_eq!(rt.state.nodes["owner"].status, "dirty");
 }
 
 #[test]

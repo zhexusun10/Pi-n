@@ -110,10 +110,30 @@ impl Runtime {
         target: &str,
         senders: &BTreeSet<String>,
     ) -> Vec<EventKind> {
-        downstream(&self.state.graph, target)
-            .into_iter()
-            .filter(|name| name != target)
+        let scope = downstream(&self.state.graph, target);
+        let dag = self.state.planner_workspaces();
+        scope
+            .iter()
+            .filter(|name| name.as_str() != target)
+            .cloned()
             .filter_map(|node| {
+                // A reviewer can also depend on a different repair. Keep its
+                // own pending verdict request unless that repair invalidates
+                // the target it reviewed as well.
+                if let Some(notice) = self.state.nodes[&node]
+                    .feedback_continuation
+                    .as_ref()
+                    .filter(|notice| {
+                        dag && notice.sender
+                            && !notice.dispatched
+                            && !scope.contains(&notice.target)
+                    })
+                {
+                    return Some(EventKind::FeedbackContinuationQueued {
+                        node,
+                        continuation: notice.clone(),
+                    });
+                }
                 let previous = self.state.executions.iter().rev().find(|execution| {
                     execution.node == node
                         && execution.completed_at.is_some()

@@ -345,6 +345,7 @@ export const en: Record<string, string> = {
   "项目绑定已失效，请重新选择目录。": "The project binding is no longer valid. Please select the directory again.",
   "正在确认项目绑定，请稍后重试。": "Checking the project binding. Please try again shortly.",
   "发布期间不能介入节点，请等待发布结束或处理发布失败。": "Nodes cannot be changed during publication. Wait for publication to finish or resolve the failure.",
+  "Direct 会话正在启动，请稍候再追加消息。": "Direct is starting. Wait a moment before sending another message.",
   "Planner 正在启动，请稍候再追加消息。": "Planner is starting. Wait a moment before sending another message.",
   "{0}\n\n补充规划要求：\n{1}": "{0}\n\nAdditional planning requirements:\n{1}",
   "移除项目": "Remove workspace",

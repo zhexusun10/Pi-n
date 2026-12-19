@@ -1871,6 +1871,9 @@ impl Snapshot {
 
     fn recovery_is_idle(&self) -> bool {
         self.approved
+            // Between DAG dispatch and delivery there may be no live writer.
+            // An unrelated failure must not turn Pause into a run-wide retry.
+            && !(self.planner_workspaces() && self.scheduling_in_progress() && !self.paused)
             && !matches!(
                 self.phase.as_str(),
                 "completed" | "publishing" | "merging" | "publication_failed"
@@ -2036,10 +2039,25 @@ impl Snapshot {
         self.recovery_hints().1.contains(name)
     }
 
+    /// Direct has no graph-wide Resume button. Stop or crash recovery can
+    /// pause its only task before Started, with no failed attempt to retry.
+    pub(crate) fn paused_direct_task(&self) -> bool {
+        self.plan_type.as_deref() == Some("serial")
+            && self.approved
+            && self.paused
+            && self.phase == "paused"
+            && self.graph.nodes.len() == 1
+            && self.nodes.get("task").is_some_and(|node| {
+                matches!(node.status.as_str(), "waiting" | "dirty")
+            })
+            && !self.activity_facts().has_active_executions()
+    }
+
     /// Backend-owned recovery hint; neither a retry nor a completion claim.
     pub fn can_resume(&self) -> bool {
         self.recovery_is_idle()
-            && (!self.failed_retry_nodes().is_empty()
+            && (self.paused_direct_task()
+                || !self.failed_retry_nodes().is_empty()
                 || !self.preparation_failed_nodes().is_empty())
     }
 

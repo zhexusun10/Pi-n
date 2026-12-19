@@ -120,6 +120,61 @@ fn withdrawing_the_only_review_does_not_restart_an_unchanged_completed_sibling()
 }
 
 #[test]
+fn overlapping_feedback_restores_a_join_only_when_neither_repair_started() {
+    for start_repair in [false, true] {
+        let mut plan = planned(
+            &["a", "b", "ra", "rb", "join"],
+            &[],
+            &[("a", "ra"), ("b", "rb"), ("a", "join"), ("b", "join")],
+        );
+        for (from, to) in [("ra", "a"), ("rb", "b")] {
+            plan.edges.push(Edge {
+                from: from.into(),
+                to: to.into(),
+                feedback: true,
+            });
+        }
+        let (_temp, _source, mut rt) = adaptive(false, plan.clone(), true, 3);
+        for root in rt.jobs().unwrap() {
+            finish_shared(&mut rt, &root, "");
+        }
+        let jobs = rt.jobs().unwrap();
+        let job = |name: &str| jobs.iter().find(|job| job.execution.node == name).unwrap();
+        finish_shared(&mut rt, job("join"), "");
+        finish_shared(&mut rt, job("ra"), "repair\n<FEEDBACK>");
+        if start_repair {
+            // The first repair may finish while the unrelated reviewer is live.
+            let repair = rt.jobs().unwrap().remove(0);
+            assert_eq!(repair.execution.node, "a");
+            finish_shared(&mut rt, &repair, "updated");
+        }
+        finish_shared(&mut rt, job("rb"), "repair\n<FEEDBACK>");
+        rt.drain_feedback().unwrap();
+        assert_eq!(rt.state.nodes["join"].status, "dirty");
+        // The last verdict was b's. Withdrawing it first must not lose
+        // evidence that the join was already complete before either verdict.
+        for reviewer in ["rb", "ra"] {
+            plan.edges.retain(|e| !e.feedback || e.from != reviewer);
+            rt.revise_graph(plan.clone(), PlanningSummary::default())
+                .unwrap();
+            rt.state = rt.store.load(&rt.state.run_id).unwrap();
+            if reviewer == "rb" {
+                assert_eq!(rt.state.nodes["join"].status, "dirty");
+            }
+        }
+        assert_eq!(
+            rt.state.nodes["join"].status,
+            if start_repair { "dirty" } else { "completed" }
+        );
+        let next = rt.jobs().unwrap();
+        assert_eq!(
+            next.iter().any(|j| j.execution.node == "join"),
+            start_repair
+        );
+    }
+}
+
+#[test]
 fn withdrawing_reviews_in_stages_keeps_rechecks_after_a_failed_repair() {
     let mut plan = review_branch(&[]);
     plan.nodes.push(Node {
@@ -174,6 +229,45 @@ fn withdrawing_reviews_in_stages_keeps_rechecks_after_a_failed_repair() {
 }
 
 #[test]
+fn preview_can_observe_a_finished_private_followup_without_starting_new_work() {
+    let plan = planned(&["a"], &["a"], &[]);
+    let (_tmp, source, mut rt) = adaptive(false, plan.clone(), true, 1);
+    let mut first = rt.jobs().unwrap().remove(0);
+    prepare_private(&mut rt, &mut first);
+    finish_private(&mut rt, &first, "first.txt", "");
+    assert!(rt.jobs().unwrap().is_empty());
+    deliver_batch(&mut rt);
+    assert!(rt.jobs().unwrap().is_empty());
+
+    rt.intervene("a", "add details").unwrap();
+    let mut question = rt.jobs().unwrap().remove(0);
+    prepare_private(&mut rt, &mut question);
+    let mut draft = plan.clone();
+    draft.nodes[0].task = "different task".into();
+    rt.emit(EventKind::PlannerPreviewProgress { graph: draft })
+        .unwrap();
+    finish_private(&mut rt, &question, "details.txt", "");
+    assert_eq!(rt.state.phase, "followup");
+    let mut jobs = vec![];
+    rt.collect_jobs(DispatchMode::CurrentPrivateBatch, &[], &mut jobs)
+        .unwrap();
+    assert_eq!(rt.state.phase, "followup", "hold an invalidated result");
+    assert_eq!(rt.planner_node_statuses(&plan)["a"], "awaiting_integration");
+
+    rt.emit(EventKind::PlannerPreviewProgress {
+        graph: plan.clone(),
+    })
+    .unwrap();
+    rt.collect_jobs(DispatchMode::CurrentPrivateBatch, &[], &mut jobs)
+        .unwrap();
+    assert!(jobs.is_empty());
+    deliver_batch(&mut rt);
+    assert_eq!(rt.planner_node_statuses(&plan)["a"], "completed");
+    assert!(source.join("details.txt").exists());
+    assert_eq!(rt.state.executions.len(), 2);
+}
+
+#[test]
 fn changing_the_only_reader_to_private_in_preview_defers_source_writeback() {
     let mut plan = planned(&["a", "slow", "reader"], &["a", "slow"], &[("a", "reader")]);
     let (_tmp, source, mut rt) = adaptive(false, plan.clone(), true, 2);
@@ -207,6 +301,51 @@ fn changing_the_only_reader_to_private_in_preview_defers_source_writeback() {
     assert!(Path::new(&reader.execution.worktree)
         .join("private-only.txt")
         .exists());
+}
+
+#[test]
+fn preview_delivers_independent_terminal_without_exposing_a_revised_branch() {
+    let mut draft = planned(
+        &["parent", "peer", "child"],
+        &["parent", "peer", "child"],
+        &[("parent", "child")],
+    );
+    let (_tmp, source, mut rt) = adaptive(false, draft.clone(), true, 2);
+    let mut roots = rt.jobs().unwrap();
+    for job in &mut roots {
+        prepare_private(&mut rt, job);
+        finish_private(&mut rt, job, &format!("{}.txt", job.execution.node), "");
+    }
+    let mut child = rt.jobs().unwrap().remove(0);
+    prepare_private(&mut rt, &mut child);
+    draft.nodes[2].task = "new child task".into();
+    rt.emit(EventKind::PlannerPreviewProgress {
+        graph: draft.clone(),
+    })
+    .unwrap();
+    finish_private(&mut rt, &child, "obsolete.txt", "");
+    let mut jobs = vec![];
+    rt.collect_jobs(DispatchMode::CurrentPrivateBatch, &[], &mut jobs)
+        .unwrap();
+    assert!(jobs.is_empty());
+    deliver_batch(&mut rt);
+    assert!(source.join("peer.txt").exists());
+    assert!(!source.join("parent.txt").exists() && !source.join("obsolete.txt").exists());
+    let statuses = rt.planner_node_statuses(&draft);
+    assert_eq!(statuses["peer"], "completed");
+    assert_eq!(statuses["parent"], "awaiting_integration");
+
+    rt.revise_graph(draft, PlanningSummary::default()).unwrap();
+    let mut rerun = rt.jobs().unwrap().remove(0);
+    assert_eq!(rerun.execution.node, "child");
+    prepare_private(&mut rt, &mut rerun);
+    finish_private(&mut rt, &rerun, "updated.txt", "");
+    assert!(rt.jobs().unwrap().is_empty());
+    deliver_batch(&mut rt);
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "completed");
+    assert!(source.join("parent.txt").exists() && source.join("updated.txt").exists());
+    assert!(!source.join("obsolete.txt").exists());
 }
 
 #[test]

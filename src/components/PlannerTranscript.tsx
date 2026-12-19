@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useTranscriptCardExpansion } from "../hooks/useTranscriptCardExpansion";
 import { stripPlannerContext } from "../services/plannerText";
 import type { ChatMessage, ImageAttachment, TranscriptItem } from "../types";
 import { VirtualizedList } from "./VirtualizedList";
@@ -50,7 +51,7 @@ const PlannerRow = memo(function PlannerRow({ item, streaming, locked, editing, 
       disabled={locked} />
   </AnimatedUserTurn>;
   if (item.type === "divider") return <div className="transcript-divider" role="separator" aria-hidden="true" />;
-  if (item.type === "activity_summary") return <ActivitySummaryRow item={item} expanded={expanded} transitionPhase={cardsTransition} defaultThinkingExpanded={true} showNotices={showNotices} getChildExpanded={getChildExpanded} onExpandedChange={expand} onChildResize={onChildResize} onChildExpandedChange={onChildExpandedChange} />;
+  if (item.type === "activity_summary") return <ActivitySummaryRow item={item} expanded={expanded} transitionPhase={cardsTransition} showNotices={showNotices} getChildExpanded={getChildExpanded} onExpandedChange={expand} onChildResize={onChildResize} onChildExpandedChange={onChildExpandedChange} />;
   if (item.type === "tool_call") return <ToolCallCard item={item} expanded={expanded} onExpandedChange={expand}
     getChildExpanded={getChildExpanded} onChildResize={onChildResize} onChildExpandedChange={onChildExpandedChange} />;
   if (item.type === "compaction") return <CompactedCard item={item} showCost={showNotices} expanded={expanded} onExpandedChange={expand} />;
@@ -64,7 +65,7 @@ const PlannerRow = memo(function PlannerRow({ item, streaming, locked, editing, 
     <span className={`system-pill${item.isError && item.role === "assistant" ? " conversation-error-message" : ""}`}>{item.content}</span>
   </div>;
   if (item.type === "thinking") return <ThinkingCard item={item} isStreaming={streaming} title="Chain of Thought"
-    defaultExpanded={item.defaultExpanded ?? true} autoExpandWhileStreaming={true} expanded={expanded} onExpandedChange={expand}
+    expanded={expanded} onExpandedChange={expand}
     animateAppear={item.animateAppear ?? false} />;
   if (item.type === "text") {
     // Keep virtualized Markdown rows out of Motion's transform layer: fenced code
@@ -135,7 +136,7 @@ export const PlannerTranscript = memo(function PlannerTranscript(props: Props) {
       }
     }
   }
-  const [, bump] = useState(0);
+  const [expansionVersion, bump] = useState(0);
   useEffect(() => {
     if (props.cardsCollapsed && props.cardsTransition !== "collapsing") return;
     let removed = false;
@@ -167,12 +168,12 @@ export const PlannerTranscript = memo(function PlannerTranscript(props: Props) {
   const handleChildExpandedChange = useCallback((child: TranscriptItem, value: boolean) => {
     expanded.current.set(child.id, value);
   }, []);
-  const getChildExpanded = useCallback((id: string) => expanded.current.get(id), []);
+  const getChildExpanded = useTranscriptCardExpansion(items, expanded.current, props.cardsTransition ?? "idle", expansionVersion);
   const renderRow = (item: TranscriptItem, index: number, allowTransition = true) => <PlannerRow item={item}
     streaming={props.isPlanning && item.status === "running" && (item.type === "thinking" || index === items.length - 1)}
     locked={props.locked && !props.isPlanning} editing={props.editingMessage?.id === item.id}
     draft={props.editingMessage?.id === item.id ? props.draft : ""}
-    expanded={expanded.current.get(item.id)} cardsTransition={allowTransition ? props.cardsTransition : "idle"} animateNotices={animateNotices}
+    expanded={getChildExpanded(item.id)} cardsTransition={allowTransition ? props.cardsTransition : "idle"} animateNotices={animateNotices}
     showNotices={effectiveShowNotices} getChildExpanded={getChildExpanded} onExpandedChange={expand} onChildResize={props.onUserResize}
     onChildExpandedChange={handleChildExpandedChange}
     onDraftChange={props.onDraftChange || noop} onEditMessage={props.onEditMessage} onCancelEdit={props.onCancelEdit}

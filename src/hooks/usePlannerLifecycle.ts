@@ -103,7 +103,8 @@ export function usePlannerLifecycle({
     const scope = planningRecovery.begin(targetRepo);
     const current = () => planningRecovery.current(scope);
     if (completionNotificationsEnabled()) void requestBrowserNotificationPermission();
-    const provisionalId = isContinuing ? undefined : `pending-${Date.now()}`;
+    const admission = isContinuing ? null : planner.beginRun();
+    const provisionalId = admission?.id;
     const extensionId = isContinuing ? undefined : options?.extensionDraftId;
     const draft = provisionalId ? claimPlannerDraft(landingComposerDraftsRef.current, targetRepo, effectiveMode,
       landingGoal, options?.preserveLandingDraft, extensionId) : undefined;
@@ -167,6 +168,7 @@ export function usePlannerLifecycle({
           preview: snapshots.updateView, setRoute: setRouteType, updateStream: setPlannerStream, queueStream: queuePlannerStream,
           confirm(runId, repository) {
             confirmed = true;
+            admission?.confirm(runId);
             bindTiming(runId);
             if (provisionalId) options?.images?.forEach(image => indexOriginalImagePath(image, runId));
             options?.onRunStarted?.();
@@ -232,6 +234,7 @@ export function usePlannerLifecycle({
         if (!reportedFailure) void planningRecovery.finish(scope, error?.summary, error?.planningId);
         setPlannerStream(previous => appendPlannerError(previous, errorMessage, true));
       } finally {
+        admission?.finish();
         draft?.release();
         endLocalWork(scope);
         if (planningAbortControllerRef.current === controller) planningAbortControllerRef.current = null;

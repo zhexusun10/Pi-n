@@ -206,6 +206,10 @@ impl Snapshot {
     /// A recheck is provisional until the repair runs. Walk parents first so
     /// a join cannot regain a result while a different input is still dirty.
     fn restore_withdrawn_rechecks(&mut self, withdrawn: &BTreeSet<String>) {
+        // The notice names the most recent repair, which need not be the
+        // last one withdrawn. Check all descendants of the released inputs.
+        let scope = crate::compiler::DependencyIndex::children(&self.graph)
+            .reachable(withdrawn.iter().map(String::as_str));
         let parents = crate::compiler::DependencyIndex::parents(&self.graph);
         for name in self
             .plan
@@ -219,7 +223,7 @@ impl Snapshot {
             if !node.feedback_was_completed
                 || node.status != "dirty"
                 || recheck.dispatched
-                || !withdrawn.contains(&recheck.target)
+                || !scope.contains(name)
                 || parents
                     .neighbors(name)
                     .iter()

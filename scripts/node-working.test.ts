@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { isNodeWorking, nodeDependenciesCompleted } from "../src/lib/nodeWorking.ts";
 import { resolveGraphPhase } from "../src/lib/graphPhase.ts";
-import { runHasActiveExecutions, runHasLiveWork } from "../src/lib/runPhase.ts";
+import { graphWorkState, runHasActiveExecutions, runHasLiveWork } from "../src/lib/runPhase.ts";
 import { mergeSummaryIndicators } from "../src/services/runIndicators.ts";
 import { RunSnapshotStore } from "../src/services/runSnapshotStore.ts";
 import { emptySnapshot } from "../src/types.ts";
@@ -140,6 +140,18 @@ test("run activity counts result launches and active planning but not queued dir
   assert.equal(runHasActiveExecutions({ ...launching, resultExecution: { status: "completed" } }), false);
 });
 
+test("a Compile preview cannot replace the live graph between scheduling and delivery", () => {
+  const graph = { originalGoal: "question", nodes: [{ id: "a", task: "work", isolatedWorkspace: true }], edges: [] };
+  const snapshot = { ...emptySnapshot, planType: "graph" as const, approved: true, graph };
+  for (const phase of ["running", "followup"]) {
+    const pending = { ...snapshot, phase };
+    assert.equal(runHasActiveExecutions(pending), false);
+    assert.equal(graphWorkState(pending).active, true);
+  }
+  assert.equal(graphWorkState({ ...snapshot, phase: "completed" }).active, false);
+  assert.equal(graphWorkState({ ...snapshot, phase: "followup", graph: emptySnapshot.graph }).active, false);
+});
+
 test("a submitted node message shows working before the next execution starts", () => {
   const previous = { status: "completed", completedAt: 1 };
   assert.equal(isNodeWorking("completed", previous, true, {}), true);
@@ -171,6 +183,20 @@ test("a dirty downstream node waiting for feedback ancestors is not Working", ()
   assert.equal(nodeDependenciesCompleted(graph, nodes, "repair"), true,
     "feedback edges do not participate in dependency readiness");
   assert.equal(nodeDependenciesCompleted(graph, { ...nodes, repair: { status: "completed" } }, "deliver"), true);
+});
+
+test("a standalone question or retry ignores the parent's failed question, not a queued graph input", () => {
+  const graph = { edges: [{ from: "parent", to: "child", feedback: false }] };
+  const node = { revision: 1, head: null, instruction: "", error: null };
+  const parent = { ...node, status: "failed" as const };
+  const child = { ...node, status: "dirty" as const };
+  const message = { sequence: 1, instruction: "question" };
+  const ready = (sourceDirect: boolean, sourceDirectRecovery = false) =>
+    nodeDependenciesCompleted(graph, { parent, child: { ...child, sourceDirectRecovery,
+      pendingMessages: [{ ...message, sourceDirect }] } }, "child");
+  assert.equal(ready(false), false);
+  assert.equal(ready(true), true);
+  assert.equal(ready(false, true), true);
 });
 
 test("settled and delivered messages do not leave working behind", () => {

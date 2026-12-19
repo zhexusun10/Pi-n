@@ -159,15 +159,25 @@ fn standalone_child_question_and_retry_ignore_failed_parent_question() {
     let mut rt = reopen(rt);
     assert!(rt.state.resumable_nodes().contains("review"));
     rt.resume_node("review").unwrap();
+    // Until delivery settles, the topology button must pause the scheduled
+    // retry, not offer to resume the other failed branch as well.
+    let check_scheduling = |rt: &Runtime| {
+        let view = crate::snapshot_view::snapshot_metadata(&rt.state).unwrap();
+        assert_eq!(view["canResume"], false);
+        assert_eq!(view["nodes"]["owner"]["canResume"], true);
+    };
+    check_scheduling(&rt);
     let child = prepare_next(&mut rt, "review");
     assert!(!child.feedback_source && child.parent_heads.is_empty());
     finish_private(&mut rt, &child, "answer.txt", "ordinary answer");
+    check_scheduling(&rt);
     assert!(rt.jobs().unwrap().is_empty());
     deliver_batch(&mut rt);
     assert!(source.join("answer.txt").exists());
     assert_eq!(rt.state.nodes["owner"].status, "failed");
     assert!(rt.jobs().unwrap().is_empty());
     assert_eq!(rt.state.phase, "needs_attention");
+    assert!(rt.state.can_resume());
     rt.intervene("review", "One more question").unwrap();
     let next = prepare_next(&mut rt, "review");
     assert!(!next.feedback_source && next.parent_heads.is_empty());
