@@ -9,8 +9,9 @@ const sourceTests = (...names) => ['scripts/node-ts.mjs', '--test', ...files(nam
 const tsxTests = (...names) => ['--import', 'tsx', '--test', ...files(names)];
 const cargo = (command, ...args) => ['scripts/cargo.mjs', command, '--manifest-path', 'backend/Cargo.toml', ...args];
 const desktopCargo = (command, ...args) => ['scripts/cargo.mjs', command, '--manifest-path', 'src-tauri/Cargo.toml', ...args];
-const productionBuild = cargo('build', '--bin', 'pi-n');
-const headlessBuild = cargo('build', '--no-default-features', '--bin', 'pi-n');
+// Even with default = [], Cargo fingerprints the default feature separately.
+// Reuse the same production CLI across API, prewarm and native acceptance checks.
+export const productionBuild = cargo('build', '--bin', 'pi-n');
 const verifyPi = ['scripts/pi-baseline.mjs', 'verify'];
 
 // Each array is passed directly to the current Node executable, without a shell.
@@ -129,7 +130,7 @@ export const suites = {
     description: 'Ignored Rust prewarm tests, headless backend build and HTTP/native acceptance.',
     steps: [
       cargo('test', '--no-default-features', '--lib', 'prewarm', '--', '--include-ignored', '--test-threads=1'),
-      headlessBuild,
+      productionBuild,
       // Serialize heavy multi-process/disk-I/O prewarm acceptance files (matching
       // Rust `--test-threads=1`) so shared-engine preparation and process pools do
       // not starve each other's startup budgets on CI runners.
@@ -168,11 +169,11 @@ export const suites = {
   },
   'acp-compile': {
     description: 'Headless ACP Planner streaming, automatic graph execution and review with loopback inference.',
-    steps: [headlessBuild, nodeTests('acp-compile.test.mjs')],
+    steps: [productionBuild, nodeTests('acp-compile.test.mjs')],
   },
   'graph-workspace': {
     description: 'Private Graph path acceptance through native launch, source Planner inspection and recovery; scripted loopback responses.',
-    steps: [headlessBuild, nodeTests('graph-workspace-acceptance.test.mjs')],
+    steps: [productionBuild, nodeTests('graph-workspace-acceptance.test.mjs')],
   },
   merger: {
     description: 'Production backend build and native Git composition/publication acceptance.',
@@ -203,7 +204,7 @@ export const suites = {
   },
   'macos-browser': {
     description: 'Headless backend build and macOS-only acceptance; needs a browser.',
-    steps: [headlessBuild, nodeTests('macos-browser-acceptance.test.mjs')],
+    steps: [productionBuild, nodeTests('macos-browser-acceptance.test.mjs')],
   },
   concurrent: {
     description: 'Fixture backend build and concurrent HTTP runs; /bin/sh, skipped on Windows.',

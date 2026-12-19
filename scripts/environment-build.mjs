@@ -2,7 +2,8 @@
 // environment switch. Large offline ML validates optimized production code;
 // the ordinary small functional fixture retains the quicker debug build.
 import { spawnSync } from 'node:child_process';
-const args = ['scripts/cargo.mjs', 'build', '--manifest-path', 'backend/Cargo.toml', '--no-default-features', '--bin', 'pi-n'];
+import { productionBuild } from './test-suites.mjs';
+const args = [...productionBuild];
 if (process.env.PI_N_ENV_TEST_ML_MANIFEST) args.push('--release');
 const result = spawnSync(process.execPath, args, { stdio: 'inherit', env: process.env });
 if (result.error) throw result.error;

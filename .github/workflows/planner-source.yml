@@ -22,9 +22,6 @@ jobs:
   planner-source:
     name: Planner source / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # Linux covers frontend and fixture tests on every event. On Windows and
-    # macOS the jobs below already build the fixture test binary, so they run
-    # the corresponding Rust checks in parallel with production acceptance.
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -55,10 +52,7 @@ jobs:
           enable-cache: false
       - name: Install Linux tools and verify Graph namespace support
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y bubblewrap build-essential git
-          /usr/bin/bwrap --die-with-parent --unshare-user --unshare-pid --cap-drop ALL --bind / / --dev-bind /dev /dev --proc /proc -- /bin/sh -c ': <>/dev/null'
+        uses: ./.github/actions/install-linux-tools
       - name: Install macOS tools and verify Seatbelt support
         if: runner.os == 'macOS'
         run: |
@@ -84,18 +78,20 @@ jobs:
       - name: Verify production native launchers and filesystem boundaries
         timeout-minutes: 6
         run: npm run test:native:scripts
+      - name: Verify Rust-to-TypeScript API wire contract alignment
+        if: runner.os == 'Linux'
+        run: npm run api:check
+      # Weekly and manual probes below reuse the full fixture build.
+      - name: Verify Compile scheduling, snapshot inheritance, failed revisions and event replay
+        if: runner.os == 'Linux' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        run: npm run test:backend
+      - name: Verify production HTTP paths and safe workspace cleanup
+        run: npm run test:hardening
+      # The sidecar lifecycle test needs the production binary built above.
       - name: Verify Tauri v2 desktop shell and packaging contracts
         if: runner.os == 'macOS' || runner.os == 'Windows'
         timeout-minutes: 8
         run: npm run test:desktop
-      - name: Verify Rust-to-TypeScript API wire contract alignment
-        if: runner.os == 'Linux'
-        run: npm run api:check
-      - name: Verify Compile scheduling, snapshot inheritance, failed revisions and event replay
-        if: runner.os == 'Linux'
-        run: npm run test:backend
-      - name: Verify production HTTP paths and safe workspace cleanup
-        run: npm run test:hardening
       # Reuse the production backend built by test:hardening.
       - name: Verify Planner workspace choices and graph RPC contracts
         if: runner.os == 'Linux'
@@ -112,7 +108,7 @@ jobs:
         run: npm run test:prewarm
       - name: Verify macOS filesystem policy with real child processes
         if: runner.os == 'macOS'
-        run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --test sandbox
+        run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --test sandbox
       - name: Select an explicit short Windows test parent (native package path limits)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -164,6 +160,33 @@ jobs:
         timeout-minutes: 8
         run: npm run test:windows-native
 
+  # Keep the fixture build and production acceptance on separate runners.
+  # The full Rust suite also launches the pinned native Pi entry point.
+  linux-backend:
+    name: Linux backend tests
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            backend
+            crates/host
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/install-linux-tools
+      - uses: ./.github/actions/install-node-deps
+      - run: npm run pi:setup
+      - name: Verify Compile scheduling, snapshot inheritance, failed revisions and event replay
+        run: npm run test:backend
+
   windows-terminal:
     name: Windows PTY lifecycle
     runs-on: windows-latest
@@ -171,21 +194,19 @@ jobs:
     env:
       PI_N_ENV_TEST_PARENT: 'C:\g-env-tests'
     steps:
-      # Push-only recovery tests launch results through the native Pi runtime,
-      # even when the agent itself is a fixture. PTY and filesystem tests do not.
       - uses: actions/checkout@v5
-        with:
-          submodules: ${{ github.event_name == 'push' && 'recursive' || 'false' }}
       - uses: actions/setup-node@v5
-        if: github.event_name != 'push'
         with:
           node-version: '22.19.0'
-      - uses: ./.github/actions/install-node-deps
-        if: github.event_name == 'push'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: backend
+          workspaces: |
+            backend
+            crates/host
           save-if: ${{ github.event_name != 'pull_request' }}
       - name: Verify real ConPTY startup, input, resize, output drain and shutdown
         timeout-minutes: 12
@@ -194,36 +215,49 @@ jobs:
       - name: Verify Windows native ACLs, path identity and snapshot integrity
         timeout-minutes: 8
         run: npm run test:filesystem
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
       - name: Verify Compile node scheduling and write-back on Windows
         # Git-heavy fixtures vary with the runner and the number of cases.
         # Bound stalls between results. The job deadline also covers compilation.
         env:
           PI_N_TEST_LIBTEST_IDLE_MINUTES: '5'
         run: npm run test:compile-scheduling
-      # Real-interpreter recovery stays serial on NTFS and only runs on pushes to main.
+
+  # Run independently of Compile. Real-interpreter recovery stays serial on NTFS.
+  windows-recovery:
+    name: Windows native runtime recovery
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PI_N_ENV_TEST_PARENT: 'C:\g-env-tests'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/install-node-deps
       - run: npm run pi:setup
-        if: github.event_name == 'push'
       - name: Verify Windows root-qualified environment capture and recovery
-        if: github.event_name == 'push'
-        timeout-minutes: 10
+        # This step now includes a cold fixture build on a new runner.
+        env:
+          PI_N_TEST_LIBTEST_IDLE_MINUTES: '5'
         run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib rooted_ -- --test-threads=1
       - name: Verify native runtime recovery evidence on Windows
-        if: github.event_name == 'push'
         timeout-minutes: 3
         run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib runtime_evidence -- --test-threads=1
       - name: Verify native runtime codeRef byte preflight on Windows
-        if: github.event_name == 'push'
         timeout-minutes: 3
         run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib runtime_project_code_proof -- --test-threads=1
       - name: Verify streaming Git blobs on Windows
-        if: github.event_name == 'push'
         timeout-minutes: 3
         run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib streaming_git_blob -- --test-threads=1
       - name: Verify trusted Node bootstrap isolation on Windows
-        if: github.event_name == 'push'
         timeout-minutes: 4
         run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib trusted_node_probe_never_loads -- --test-threads=1
 
@@ -248,16 +282,19 @@ jobs:
           workspaces: backend
           save-if: ${{ github.event_name != 'pull_request' }}
       - uses: ./.github/actions/install-node-deps
-      - name: Verify native ACLs, aliases, POSIX links and snapshot integrity on the host volume
-        timeout-minutes: 12
-        run: npm run test:filesystem
+      # Changing PKG_CONFIG_PATH between fixture invocations rebuilds libz
+      # and libgit2, then relinks the entire test binary on Intel macOS.
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Verify native ACLs, aliases, POSIX links and snapshot integrity on the host volume
+        timeout-minutes: 12
+        run: npm run test:filesystem
       # Other events run these fixtures through test:backend below.
       - name: Verify Compile node scheduling and write-back on macOS
         if: github.event_name == 'push'
-        timeout-minutes: 6
+        env:
+          PI_N_TEST_LIBTEST_IDLE_MINUTES: '5'
         run: npm run test:compile-scheduling
       # Exercise both volume behaviors on the same host and test binary.
       - name: Verify the same regressions on case-sensitive APFS

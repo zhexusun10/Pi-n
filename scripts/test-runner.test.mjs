@@ -38,6 +38,15 @@ test('every script test has an executable suite and every suite has an npm entry
   assert.ok(inventory.tests > 0);
 });
 
+test('production acceptance suites share one Cargo build without fixture features', () => {
+  const build = ['scripts/cargo.mjs', 'build', '--manifest-path', 'backend/Cargo.toml', '--bin', 'pi-n'];
+  for (const suite of ['hardening', 'extensions', 'prewarm', 'merger', 'windows-native',
+    'macos-browser', 'graph-workspace', 'acp-compile']) {
+    const builds = suiteSteps(suite).filter(([runner, cmd]) => runner === 'scripts/cargo.mjs' && cmd === 'build');
+    assert.deepEqual(builds, [build], suite);
+  }
+});
+
 test('libtest progress survives a slow build and a suite longer than ten minutes', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const stdout = new PassThrough();

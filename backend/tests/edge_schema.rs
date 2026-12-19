@@ -130,6 +130,8 @@ fn graph_ids_roundtrip_through_events_and_checkpoints() {
     let expected_events = serde_json::to_value(&state.events).unwrap();
     let mut checkpoint = serde_json::to_value(&state).unwrap();
     checkpoint["formatVersion"] = json!(1);
+    // The v1 checkpoint writer includes this index even when Snapshot omits it.
+    checkpoint["standaloneExecutionIds"] = json!(state.standalone_execution_ids);
     checkpoint["events"] = json!([]);
     checkpoint["checksum"] = json!(git2::Oid::hash_object(
         git2::ObjectType::Blob,

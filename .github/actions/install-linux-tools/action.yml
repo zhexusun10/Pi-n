@@ -1,0 +1,10 @@
+name: Install Linux test tools
+description: Install build tools and verify that Graph workers can create isolated namespaces.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y bubblewrap build-essential git
+        /usr/bin/bwrap --die-with-parent --unshare-user --unshare-pid --cap-drop ALL --bind / / --dev-bind /dev /dev --proc /proc -- /bin/sh -c ': <>/dev/null'
