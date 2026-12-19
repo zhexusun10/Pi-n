@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.4] - 2026-12-19
+
 ### Added
 
 - Ambient Hook prompts can read array elements directly, for example `{{payload.items.0.name}}` for the first item's name.
@@ -36,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Adding a Compile node asks for confirmation again if feedback has replaced a shared result since you opened the dialog.
 - During a Planner edit, finished independent branches can write back while results affected by the draft stay private.
 - When two reviews affect the same downstream node, withdrawing both before either repair starts no longer reruns that node.
+- When two Compile repairs affect the same reviewer, it keeps the request to recheck its own feedback instead of receiving only a generic update about the other repair.
 - Stopping Compile during startup now waits for the new conversation’s ID instead of risking an interruption to another Planner.
 - Compile keeps a queued node retry recoverable across restarts, including when the workspace was ready but the first agent turn had not started. Resuming a paused parent no longer silently retries a failed child if its input is unchanged.
 - When retrying one Compile node, the graph keeps **Pause** available during preparation and before write-back, even if another node has failed. **Resume** returns once the retry settles.
@@ -2567,7 +2570,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.8.3...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.8.4...HEAD
+[2.8.4]: https://github.com/zhexusun10/pi-n/compare/v2.8.3...v2.8.4
 [2.8.3]: https://github.com/zhexusun10/pi-n/compare/v2.8.2...v2.8.3
 [2.8.2]: https://github.com/zhexusun10/pi-n/compare/v2.8.1...v2.8.2
 [2.8.1]: https://github.com/zhexusun10/pi-n/compare/v2.8.0...v2.8.1
