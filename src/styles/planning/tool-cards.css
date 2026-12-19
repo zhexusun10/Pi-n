@@ -597,7 +597,6 @@ button.transcript-error-toggle {
 .codemode-filter svg { color: var(--status-warning); }
 .codemode-filter[aria-pressed="true"] {
   background: color-mix(in srgb, currentColor 12%, transparent);
-  box-shadow: inset 0 0 0 1px currentColor;
 }
 .codemode-more { color: var(--brand-default); margin: 4px auto 0; }
 .codemode-filter:hover, .codemode-more:hover,

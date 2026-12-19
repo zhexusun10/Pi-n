@@ -281,12 +281,7 @@ export function summarizeActivityGroup(
   const segments: Array<{ icon: ActivitySummaryIcon; count: number; label: string }> = [];
 
   if (scriptCount) {
-    const calls = scriptCalls === 1 ? tr("1 次子调用") : tr("{0} 次子调用", scriptCalls);
-    segments.push({
-      icon: "codemode",
-      count: scriptCalls || scriptCount,
-      label: scriptCalls ? `Code Mode · ${calls}` : "Code Mode",
-    });
+    segments.push({ icon: "codemode", count: scriptCalls || scriptCount, label: "Code Mode" });
   }
   if (listCount > 0) {
     segments.push({ icon: "folder", count: listCount, label: tr("列出文件") });

@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Code Mode summary bars no longer show the nested call total. The count remains on the tool card.
+- Removed the colored outline from the selected **Issues only** filter on Code Mode cards.
 - Planner now receives Pi’s guidance to batch independent tool calls, chain operations, and filter large results when Code Mode is active.
 - Direct and Compile sessions keep their initial Code Mode across reloads and restarts. Changing the default or connecting an MCP server later no longer switches the session’s tool declarations between script and direct calls.
 - Fixed flickering file icons in Markdown replies on macOS and preserved transparent backgrounds on icons such as `CHANGELOG.md`.
