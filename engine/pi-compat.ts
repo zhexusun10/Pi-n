@@ -644,8 +644,12 @@ async function loadSessionJobs(): Promise<new (pi: ExtensionAPI) => SessionJobRe
       };
       // The custom message already stores script.calls. Add the rows only
       // to live RPC frames and stops, which have no corresponding message.
+      const calls = job.script?.result?.details?.calls ?? [];
+      // A stop has no tool_result delivery. Preserve the rows needed by
+      // replay and forks without copying argument previews or error text.
       const display = job.script ? { ...frame, result: { ...frame.result,
-        details: { ...frame.result.details, calls: job.script.result?.details?.calls ?? [] },
+        details: { ...frame.result.details, calls: notification ? calls :
+          calls.map(({ id, name, status, durationMs }) => ({ id, name, status, durationMs })) },
       } } : frame;
       // Keep the provider ID on Pi's saved branch. Only the live log uses
       // the execution ID that was captured before the job detached.

@@ -184,6 +184,9 @@ fn historical_queries_reconcile_ordered_revisions_without_opening_writers() {
     let initial = poll(json!(null)).unwrap().unwrap();
     assert_eq!(initial["snapshot"]["runId"], "second");
     assert_eq!(initial["snapshot"]["phase"], "completed");
+    let navigation = run_queries::cold_snapshot(&service, false,
+        &json!({"runId":"second", "detail":"metadata", "withVersion":true})).unwrap().unwrap();
+    assert_eq!(navigation, initial, "cold navigation and polls share a cursor");
     let reader = history_reader(temp.path()).unwrap();
     let projection = || run_queries::projection(&service, &reader, "second");
     let cached = projection().unwrap();

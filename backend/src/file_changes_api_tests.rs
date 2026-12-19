@@ -1239,6 +1239,7 @@ fn direct_snapshot_workspace_changes_open_to_content_and_survive_a_commit() {
             planning: None,
         })
         .unwrap();
+    runtime.set_route("serial").unwrap();
     runtime
         .emit(EventKind::Started {
             execution: Execution {
@@ -1400,6 +1401,7 @@ fn direct_preview_large_new_file_beside_an_untracked_sibling_remains_visible() {
             planning: None,
         })
         .unwrap();
+    runtime.set_route("serial").unwrap();
     let execution = serde_json::from_value(serde_json::json!({
         "id":"exec", "node":"task", "revision":1, "attempt":1, "sessionId":"s",
         "startedAt":1, "worktree":work, "before":"", "status":"running"

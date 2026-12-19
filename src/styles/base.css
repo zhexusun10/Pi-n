@@ -90,26 +90,32 @@
     --edge-scrollbar-color: var(--scrollbar-thumb);
   }
 
-  :where([data-edge-scrollbar])::-webkit-scrollbar-thumb {
+  :where([data-edge-scrollbar=""])::-webkit-scrollbar-thumb {
     --edge-scrollbar-color: inherit;
     background-color: var(--edge-scrollbar-color);
   }
 
-  /* WebKit can cache the inherited color in either direction. Use the same
-     pointer state for both paints, leaving an active drag to the native thumb. */
-  :is([data-edge-scrollbar="sidebar"], .is-tauri-macos [data-edge-scrollbar])::-webkit-scrollbar-thumb:not(:active) {
+  /* WebKit can cache the inherited color in either direction. */
+  :is([data-edge-scrollbar="sidebar"], .is-tauri-macos [data-edge-scrollbar=""])::-webkit-scrollbar-thumb:not(:active) {
     background-color: transparent;
   }
 
-  /* A direct entry over the native thumb may not deliver a DOM pointer move. */
-  [data-edge-scrollbar="workbench"]::-webkit-scrollbar-thumb:hover:not(:active),
-  :is([data-edge-scrollbar="sidebar"], .is-tauri-macos [data-edge-scrollbar])[data-scrollbar-hover]::-webkit-scrollbar-thumb:not(:active) {
+  :is([data-edge-scrollbar="sidebar"], .is-tauri-macos [data-edge-scrollbar=""])[data-scrollbar-hover]::-webkit-scrollbar-thumb:not(:active) {
     background-color: var(--scrollbar-thumb);
   }
 
-  /* A pending color transition can block the next WKWebView thumb repaint. */
-  .is-tauri-macos [data-edge-scrollbar="workbench"] {
-    --scrollbar-fade: --edge-scrollbar-color 0s;
+  /* Keep the native workbench thumb painted. Clip only its reserved gutter
+     so direct entry over an empty track reaches the DOM before WebKit can
+     consume the pointer event. Revealing the track restores native dragging. */
+  @supports selector(::-webkit-scrollbar) {
+    [data-edge-scrollbar="workbench"] {
+      --scrollbar-fade: --edge-scrollbar-color 0s;
+      clip-path: inset(0 var(--scrollbar-size) 0 0);
+    }
+
+    [data-edge-scrollbar="workbench"][data-scrollbar-hover] {
+      clip-path: inset(0);
+    }
   }
 
   @supports not selector(::-webkit-scrollbar) {

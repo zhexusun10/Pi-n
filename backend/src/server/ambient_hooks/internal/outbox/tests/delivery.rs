@@ -1,6 +1,94 @@
 use super::*;
 
 #[test]
+fn ambient_mixed_hook_can_review_the_turn_it_requested_without_reentry() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let repo = project.path().to_str().unwrap();
+    let mut rt = Runtime::open(&root).unwrap();
+    rt.create(
+        Graph {
+            original_goal: "work".into(),
+            nodes: vec![Node {
+                id: "task".into(),
+                task: "work".into(),
+                isolated_workspace: None,
+            }],
+            edges: vec![],
+        },
+        serde_json::from_value(json!({"repository":repo,"model":"test/model"})).unwrap(),
+    )
+    .unwrap();
+    rt.set_route("serial").unwrap();
+    rt.approve().unwrap();
+    let run = rt.state.run_id.clone();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(rt),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: root.join("unused"),
+    });
+    register_primary(&service).unwrap();
+    let db = initialize_database(&root).unwrap();
+    let _inbox = changes::Inbox::register(&root);
+    let manifest =
+        json!({"on":["job","pi:conversation.turn.ended"],"prompt":"inspect","target":run});
+    let active = ActiveHook {
+        repository: repo.into(),
+        definition: compact::parse(&serde_json::to_vec(&manifest).unwrap(), None).unwrap(),
+    };
+    let encoded = serde_json::to_string(&active).unwrap();
+    db.execute("INSERT INTO file_hooks VALUES('review',?1)", [&encoded])
+        .unwrap();
+    changes::subscription(&root, "review", Some((repo, &encoded, false)));
+
+    // Submit through the shared HTTP/stdout path. Only the first delivery
+    // should queue an instruction; polling its receipt must not do so again.
+    let send = || {
+        receive_external(
+            database(&root).unwrap(),
+            &service,
+            "review",
+            active.clone(),
+            &encoded,
+            &root,
+            HookEvent::decode(br#"{"id":"start","type":"job","payload":{}}"#).unwrap(),
+            false,
+        )
+        .unwrap()
+    };
+    assert_eq!(send().0, 202);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (code, receipt) = send();
+        assert_eq!(code, 200);
+        if receipt["status"] == "submitted" {
+            break;
+        }
+        assert_eq!(receipt["status"], "accepted", "{receipt}");
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    // Complete the queued job without invoking a model. The same Hook must
+    // see that turn's outcome before deciding whether to wake anyone again.
+    let mut rt = service.runtime.lock().unwrap();
+    let job = rt.jobs().unwrap().remove(0);
+    rt.finish(&job.execution, Ok((String::new(), "done".into())))
+        .unwrap();
+    rt.jobs().unwrap();
+    let (seq, _) = rt.store.provisional(&run, TURN).unwrap().unwrap();
+    seal_turn(&rt, false).unwrap();
+    forward(&rt.store, &db, 32).unwrap();
+    assert_eq!(
+        pending(&db),
+        [(format!("pi:turn:{run}:{seq}"), "review".into())]
+    );
+}
+
+#[test]
 fn ambient_reentry_admits_new_turns_without_growing_lineage_or_replaying_receipts() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

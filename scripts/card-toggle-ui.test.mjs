@@ -1575,9 +1575,21 @@ test("Code Mode renders failed calls even if the script supplied non-string comm
     ]));
     await page.getByTestId("activity-summary-trigger").first().click();
     const script = page.locator(".tool-call-card.codemode");
+    await script.evaluate(card => { card.style.width = "400px"; });
+    const failureStyle = card => card.evaluate(element => {
+      const style = getComputedStyle(element);
+      const label = element.querySelector(":scope > .tool-call-header .tool-status.error > span");
+      return {
+        border: style.border, radius: style.borderRadius, background: style.backgroundColor,
+        visibleLabel: label && label.getBoundingClientRect().width > 1 ? label.textContent : null,
+      };
+    });
+    const parentStyle = await failureStyle(script);
+    assert.equal(parentStyle.visibleLabel, "Failed");
     await script.locator("> .tool-call-header").click();
     for (const type of ["file", "terminal"]) {
       const child = script.locator(`.tool-call-card.${type}`);
+      assert.deepEqual(await failureStyle(child), parentStyle);
       await child.locator(".tool-call-header").click({ timeout: 3000 });
       await child.locator(".tool-result-code").filter({ hasText: "invalid" }).waitFor({ timeout: 3000 });
       assert.match(await child.locator(".tool-args-code").textContent(), /"invalid": true/);

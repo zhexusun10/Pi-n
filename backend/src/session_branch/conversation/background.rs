@@ -80,8 +80,7 @@ impl<'a> BackgroundCalls<'a> {
             }
             display_result(frame, tool, stopped)?
         };
-        end["type"] = "tool_execution_end".into();
-        end["toolName"] = (*tool).into();
+        crate::engine::project_background_end(&mut end, tool);
         end["toolCallId"] = self.launched.remove(job)?.display.into();
         if end["toolName"] == "codemode" {
             let script = if stopped {

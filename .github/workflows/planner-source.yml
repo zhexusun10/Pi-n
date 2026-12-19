@@ -68,8 +68,6 @@ jobs:
       - name: Verify development scripts and test inventory
         if: runner.os == 'Linux'
         run: npm run test:scripts
-      # Frontend tests run through tsx, which strips types without checking
-      # them; type errors would otherwise surface only in the release build.
       # The check is host-neutral, so Linux covers it.
       - name: Type-check the frontend
         if: runner.os == 'Linux'
@@ -93,12 +91,15 @@ jobs:
       - name: Verify Rust-to-TypeScript API wire contract alignment
         if: runner.os == 'Linux'
         run: npm run api:check
-      - name: Verify snapshot inheritance, failed revisions and event replay
+      - name: Verify Compile scheduling, snapshot inheritance, failed revisions and event replay
         if: runner.os == 'Linux'
         run: npm run test:backend
       - name: Verify production HTTP paths and safe workspace cleanup
         run: npm run test:hardening
       # Reuse the production backend built by test:hardening.
+      - name: Verify Planner workspace choices and graph RPC contracts
+        if: runner.os == 'Linux'
+        run: npm run test:extensions
       - name: Verify private Graph path mapping through Planner switching and recovery
         timeout-minutes: 6
         run: node --test scripts/graph-workspace-acceptance.test.mjs
@@ -193,13 +194,15 @@ jobs:
       - name: Verify Windows native ACLs, path identity and snapshot integrity
         timeout-minutes: 8
         run: npm run test:filesystem
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify Compile node scheduling and write-back on Windows
+        timeout-minutes: 6
+        run: npm run test:compile-scheduling
       # Real-interpreter recovery stays serial on NTFS and only runs on pushes to main.
       - run: npm run pi:setup
         if: github.event_name == 'push'
-      - uses: actions/setup-python@v6
-        if: github.event_name == 'push'
-        with:
-          python-version: '3.12'
       - name: Verify Windows root-qualified environment capture and recovery
         if: github.event_name == 'push'
         timeout-minutes: 10
@@ -245,6 +248,14 @@ jobs:
       - name: Verify native ACLs, aliases, POSIX links and snapshot integrity on the host volume
         timeout-minutes: 12
         run: npm run test:filesystem
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      # Other events run these fixtures through test:backend below.
+      - name: Verify Compile node scheduling and write-back on macOS
+        if: github.event_name == 'push'
+        timeout-minutes: 6
+        run: npm run test:compile-scheduling
       # Exercise both volume behaviors on the same host and test binary.
       - name: Verify the same regressions on case-sensitive APFS
         timeout-minutes: 8
@@ -329,11 +340,7 @@ jobs:
           retention-days: 7
       # Reuse the fixture library built for both filesystem passes. Keep the
       # browser checks ahead of the long suite so failures surface early.
-      - uses: actions/setup-python@v6
-        if: github.event_name != 'push'
-        with:
-          python-version: '3.12'
-      - name: Verify snapshot inheritance, failed revisions and event replay
+      - name: Verify Compile scheduling, snapshot inheritance, failed revisions and event replay
         if: github.event_name != 'push'
         run: npm run test:backend
 

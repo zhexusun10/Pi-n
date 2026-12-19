@@ -14,7 +14,7 @@ impl Runtime {
             let (environment, reason) = if self.batch_workspaces() {
                 (
                     None,
-                    "Native admission is deferred to each dispatch batch".into(),
+                    "Native environments are selected at dispatch".into(),
                 )
             } else {
                 crate::environment_automatic::resolve(&repository, self.is_serial())?
@@ -30,7 +30,7 @@ impl Runtime {
         }
         workspace::validate_binding(&repository)?;
         // Approval authorizes execution, not a particular workspace. Only
-        // private batch admission initializes native inputs and snapshots.
+        // private workspace admission initializes native inputs and snapshots.
         self.emit(EventKind::Approved { base: String::new() })
     }
 
@@ -189,13 +189,7 @@ impl Runtime {
             .mergers
             .iter()
             .any(|merger| merger.status == "running")
-            || self.state.nodes.values().any(|node| {
-                node.source_direct_recovery
-                    || node
-                        .pending_messages
-                        .iter()
-                        .any(|message| message.source_direct)
-            })
+            || self.state.nodes.values().any(|node| node.pending_intent() == TurnIntent::Standalone)
         {
             return Err(
                 "Wait for publication or the active follow-up to finish before adding a node"
@@ -393,17 +387,26 @@ impl Runtime {
     /// this Run. They may be reworked (task/input edits), never removed — even
     /// while a rework is pending (`dirty`). Completed nodes in a newer private
     /// batch whose heads have not been delivered yet remain removable.
+    #[cfg(test)]
     pub(crate) fn published_node_ids(&self) -> Vec<String> {
         self.delivery_protected_nodes(&[])
     }
 
-    /// Publication pins its inputs before writing source. A concurrent draft
-    /// must not accept a deletion which will be illegal as soon as it commits.
+    /// A draft may wait for workers to drain. Protect live source writers
+    /// during that wait without recording them as successfully delivered.
     pub(crate) fn planner_unremovable_nodes(&self) -> Vec<String> {
         let pinned = self.state.publication.as_ref()
             .filter(|_| matches!(self.state.phase.as_str(), "publishing" | "merging"))
             .map_or(&[][..], |publication| publication.heads.as_slice());
-        self.delivery_protected_nodes(pinned)
+        let mut protected = self.delivery_protected_nodes(pinned);
+        if self.state.planner_workspaces() {
+            protected.extend(self.state.executions.iter()
+                .filter(|e| e.status == "running" && self.state.execution_in_source(e))
+                .map(|e| e.node.clone()));
+            protected.sort();
+            protected.dedup();
+        }
+        protected
     }
 
     fn delivery_protected_nodes(&self, pinned: &[String]) -> Vec<String> {
@@ -444,7 +447,8 @@ impl Runtime {
                 EventKind::Created { graph, .. } | EventKind::DraftEdited { graph, .. }
                 | EventKind::ManualGraphRevised { graph, .. }
                 | EventKind::GraphRevised { graph: Some(graph), .. } => topology = Some(graph),
-                EventKind::Started { execution, .. } if delivered_attempts.remove(execution.id.as_str()) => {
+                EventKind::Started { execution, .. } if delivered_attempts.remove(execution.id.as_str())
+                    && !self.state.is_standalone(execution) => {
                     if let Some(graph) = topology {
                         published.extend(Self::dependency_ancestors_in(graph, &execution.node));
                     }
@@ -564,8 +568,8 @@ impl Runtime {
                     || self.state.nodes.get(&node.id).is_none_or(|state| state.status != "completed")
             }),
         });
-        // Retained private batches keep their prepared inputs. New batches
-        // capture current source at dispatch, including Planner writes.
+        // Retained workspaces keep their prepared inputs. Fresh snapshots
+        // capture the current source at dispatch, including Planner writes.
         let mut events = vec![EventKind::GraphRevised {
             graph: (graph != self.state.graph).then_some(graph),
             planning_id: planning.planning_id.clone(),

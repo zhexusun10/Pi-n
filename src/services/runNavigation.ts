@@ -1,6 +1,7 @@
 import { t } from "../i18n";
 import type { ProjectItem, Snapshot } from "../types";
 import { RunNotFoundError } from "./runtime";
+import type { NavigationRead } from "./runQueries";
 import type { RunSnapshotStore } from "./runSnapshotStore";
 import { snapshotBelongsToWorkspace } from "./workspaceConversations";
 
@@ -18,7 +19,7 @@ interface OpenRun {
 /** Owns the single read allowed to navigate, not the lifetime of the Run.
  * Superseding a read never stops its Planner or invalidates durable poll data. */
 export function createRunNavigation(store: RunSnapshotStore,
-  read: (id: string, signal: AbortSignal) => Promise<Snapshot>, pendingChanged: (id: string | null) => void) {
+  read: (id: string, signal: AbortSignal) => Promise<Snapshot | NavigationRead>, pendingChanged: (id: string | null) => void) {
   const generation = { current: 0 };
   let pending: { id: string; controller: AbortController } | null = null;
   const cancel = (id?: string) => {
@@ -38,8 +39,8 @@ export function createRunNavigation(store: RunSnapshotStore,
       // Refetch once rather than selecting stale content or silently staying put.
       for (let attempt = 0; attempt < 2; attempt++) {
         const since = store.capture();
-        let fresh: Snapshot;
-        try { fresh = await read(id, request.controller.signal); }
+        let result: Snapshot | NavigationRead;
+        try { result = await read(id, request.controller.signal); }
         catch (error) {
           if (!current()) return;
           if (error instanceof RunNotFoundError && error.runId === id) options.onMissing?.(id);
@@ -47,6 +48,7 @@ export function createRunNavigation(store: RunSnapshotStore,
           return;
         }
         if (!current()) return;
+        const fresh = "snapshot" in result ? result.snapshot : result;
         const owner = fresh.config?.repository;
         const project = owner && !snapshotBelongsToWorkspace(fresh, options.repository) ? options.findProject?.(owner) : undefined;
         const destination = project?.path ?? options.repository;
@@ -56,7 +58,7 @@ export function createRunNavigation(store: RunSnapshotStore,
           return;
         }
         const switched = store.getView().runId !== id;
-        const snapshot = store.selectRead(fresh, since, candidate => snapshotBelongsToWorkspace(candidate, destination));
+        const snapshot = store.selectRead(result, since, candidate => snapshotBelongsToWorkspace(candidate, destination));
         if (snapshot) { options.onSelect(snapshot, switched, project); return; }
         if (!current()) return;
       }

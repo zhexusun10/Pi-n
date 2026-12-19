@@ -270,11 +270,11 @@ impl Runtime {
         }) {
             return Err("No previous node session to continue; revise the plan instead".into());
         }
-        let standalone = self.validate_node_turn(node, true)?;
-        // Failed executions also retain a session, even without a result head.
-        // Replies on a node's unique terminal workspace update that shared tree
-        // directly, so completed descendants remain valid and stay completed.
-        let shared_workspace = !standalone && self.terminal_workspace_for(node).is_some();
+        let standalone = self.validate_node_turn(node, true)? == TurnIntent::Standalone;
+        // Only legacy graphs can transfer a terminal's lineage back to a parent.
+        let shared_workspace = !standalone
+            && !self.state.planner_workspaces()
+            && self.terminal_workspace_for(node).is_some();
         self.sync_failed_node_models(Some(&[node.to_string()]))?;
         self.emit(EventKind::Invalidated {
             nodes: vec![node.into()],
@@ -337,7 +337,7 @@ impl Runtime {
         if !has_message_content(instruction, images.as_deref()) {
             return Err("Enter a replacement message".into());
         }
-        let standalone = self.validate_node_turn(node, false)?;
+        let standalone = self.validate_node_turn(node, false)? == TurnIntent::Standalone;
         let anchor = self
             .state
             .executions
@@ -688,35 +688,13 @@ impl Runtime {
         (!queued && (!dispatched || recover), literal)
     }
 
-    /// Only the selected conversation runs after completion. DAG placement
-    /// still decides whether its files are edited in source or in a private slot.
-    fn standalone_context(&self, node: &str) -> bool {
-        let Some(turn) = self.state.nodes.get(node) else {
-            return false;
-        };
-        if turn.standalone_followup() {
-            return true;
-        }
-        if !self.batch_workspaces() {
-            return false;
-        }
-        match turn.status.as_str() {
-            "completed" => self.state.phase == "completed"
-                || (matches!(self.state.phase.as_str(), "followup" | "needs_attention")
-                    && self.state.only_standalone_work()),
-            "failed" | "running" => self.state.latest_attempt(node)
-                .is_some_and(|e| self.state.is_standalone(e)),
-            _ => false,
-        }
-    }
-
     /// All turns respect publication and writer ownership. Only an in-graph
     /// turn can invalidate descendants or require the old source snapshot.
     fn validate_node_turn(
         &self,
         node: &str,
         allow_disjoint_publication: bool,
-    ) -> Result<bool, String> {
+    ) -> Result<TurnIntent, String> {
         if self
             .state
             .result_execution
@@ -742,8 +720,8 @@ impl Runtime {
             return Err("Select a node".into());
         }
         self.require_current_file_contract()?;
-        if self.standalone_context(node) {
-            return Ok(true);
+        if self.batch_workspaces() && self.state.message_intent(node) == TurnIntent::Standalone {
+            return Ok(TurnIntent::Standalone);
         }
         let affected = downstream(&self.state.graph, node);
         if self.state.executions.iter().any(|execution| {
@@ -766,15 +744,18 @@ impl Runtime {
             &self.root,
             self.state.config.as_ref().ok_or("Missing config")?,
         )?;
-        if !self.is_serial()
-            && !self.shared_source_workspace()
-            && !workspace::is_standard_git(&repository)
-        {
+        let private = if self.state.planner_workspaces() {
+            self.state.graph.nodes.iter().find(|n| n.id == node)
+                .is_some_and(|n| self.dag_private_workspace(n))
+        } else {
+            self.batch_workspaces() && !self.shared_source_workspace()
+        };
+        if private && !workspace::is_standard_git(&repository) {
             // Explicit node updates must not be blocked by live user edits;
             // they only require the recorded source snapshot to still exist.
             workspace::check_shadow_base(&repository, self.latest_source_head())?;
         }
-        Ok(false)
+        Ok(TurnIntent::Graph)
     }
 
     pub fn resolved(&mut self, node: &str) -> Result<(), String> {

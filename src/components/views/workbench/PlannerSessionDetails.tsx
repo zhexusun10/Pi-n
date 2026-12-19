@@ -19,7 +19,7 @@ interface PlannerSessionDetailsProps {
 
 export function PlannerSessionDetails({ state, failedPlanning, config, envOverrides, isPlanning, startedAt, plannerTurnHistory }: PlannerSessionDetailsProps) {
   // Actual per-turn cwd comes from backend selection, never inferred from the
-  // newest node card (linear handoff and parallel branches can change ownership).
+  // newest node card.
   // Checkpointed snapshots may omit older selection events, so fold in the
   // durable current/failed summaries rather than showing an empty history.
   const plannerWorkspaces = useMemo(() => {

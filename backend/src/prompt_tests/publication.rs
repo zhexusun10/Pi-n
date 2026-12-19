@@ -201,7 +201,6 @@ fn merger_continuation_before_treats_a_reclaimed_snapshot_as_absent() {
     // error that would fail the continuation request.
     crate::workspace::remove_shadow_repo(&source).unwrap();
     assert_eq!(merger_continuation_before(&source).unwrap(), "");
-    // Standard Git keeps reading its own repository.
     let git_source = temp.path().join("git-source");
     fs::create_dir_all(&git_source).unwrap();
     fs::write(git_source.join("a.txt"), "a").unwrap();

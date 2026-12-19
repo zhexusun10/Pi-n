@@ -188,7 +188,7 @@ test("oversized viewed snapshots keep only their versioned durable delta base un
   assert.ok(next.base!.bytes > ticket.base!.bytes);
   assert.equal(store.beginPoll("")?.base, undefined);
   store.finishPoll(next, { version: "two", snapshot: null, activity: [] }, runId);
-  assert.equal(store.beginPoll(runId)?.base, undefined, "held views release the poll cursor");
+  assert.equal(store.beginPoll(runId)?.base?.snapshot, next.base?.snapshot, "the durable cursor survives a held view");
   store.updateView(emptySnapshot);
   assert.equal(store.latest(runId), undefined, "oversized bases are not retained after leaving");
 });
@@ -205,14 +205,17 @@ test("a held Planner view is never the delta base and a push during its read sta
   assert.equal(store.getView().graph.originalGoal, "preview");
   assert.equal(store.latest("planner")?.graph, durable.graph);
   const next = store.beginPoll("planner")!;
-  assert.equal(next.version, null);
+  assert.equal(next.version, "one");
   assert.equal(next.pending?.version, "during");
-  store.finishPoll(next, result);
-  assert.deepEqual(store.getView(), durable);
-  const unchanged = store.beginPoll("planner")!;
-  assert.deepEqual(unchanged.base?.snapshot, durable);
-  store.finishPoll(unchanged, { ...result, snapshot: null }, "planner");
-  assert.equal(store.beginPoll("planner")?.version, null);
+  assert.deepEqual(next.base?.snapshot, durable);
+  store.finishPoll(next, { ...result, snapshot: null }, "planner");
+  assert.equal(store.getView().graph.originalGoal, "preview");
+  const newer = { ...durable, graph: { ...durable.graph, originalGoal: "committed" } };
+  store.finishPoll(store.beginPoll("planner")!, { ...result, version: "two", snapshot: newer }, "planner");
+  assert.equal(store.getView().graph.originalGoal, "preview");
+  store.releaseDraft("planner");
+  assert.deepEqual(store.getView(), newer);
+  assert.equal(store.beginPoll("planner")?.version, "two");
 });
 
 test("graph cards share identities by ID through selection and insertions", () => {

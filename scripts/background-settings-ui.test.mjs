@@ -91,7 +91,7 @@ test("Harness defaults keep Feedback opt-in and saved choices survive reload", {
       get_file_changes: fixtureFileChanges(body), extension_command: { instance: "standalone", commands: [] },
       snapshot_if_changed: { version: "fixed", snapshot: null }, repository_status: { repository, valid: true, error: null },
       list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] }, provider_auth: catalog,
-      pi_extensions: { globalDirectory: "mock", extensions: [] }, environment_capabilities: { platform: "windows", arch: "x86_64", nativeWorkspace: true } };
+      pi_extensions: { globalDirectory: "mock", extensions: [] } };
     if (!(command in defaults)) errors.push(`Unexpected API: ${command}`);
     return route.fulfill({ json: { result: defaults[command] ?? null } });
   });
@@ -197,7 +197,7 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
       get_file_changes: fixtureFileChanges(body), extension_command: { instance: "standalone", commands: [] },
       snapshot_if_changed: { version: "fixed", snapshot: null }, repository_status: { repository, valid: true, error: null },
       list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] }, provider_auth: catalog,
-      pi_extensions: { globalDirectory: "mock", extensions: [] }, environment_capabilities: { platform: "windows", arch: "x86_64", nativeWorkspace: true } };
+      pi_extensions: { globalDirectory: "mock", extensions: [] } };
     if (!(command in defaults)) errors.push(`Unexpected API: ${command}`);
     return route.fulfill({ json: { result: defaults[command] ?? null } });
   });
@@ -351,7 +351,7 @@ test("home background saves only after acceptance, persists, and preserves the a
       get_file_changes: fixtureFileChanges(body), extension_command: { instance: "standalone", commands: [] },
       snapshot_if_changed: { version: "fixed", snapshot: null }, repository_status: { repository, valid: true, error: null },
       list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] }, provider_auth: catalog,
-      pi_extensions: { globalDirectory: "mock", extensions: [] }, environment_capabilities: { platform: "windows", arch: "x86_64", nativeWorkspace: true } };
+      pi_extensions: { globalDirectory: "mock", extensions: [] } };
     if (!(command in defaults)) errors.push(`Unexpected API: ${command}`);
     return route.fulfill({ json: { result: defaults[command] ?? null } });
   });
@@ -572,7 +572,7 @@ test("UI settings switch live messages from Steer to Queue without losing interr
       snapshot_if_changed: { version: "fixed", snapshot: null }, repository_status: { repository, valid: true },
       get_file_changes: fixtureFileChanges(body), extension_command: { instance: "standalone", commands: [] },
       list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] }, provider_auth: catalog,
-      pi_extensions: { globalDirectory: "mock", extensions: [] }, environment_capabilities: { nativeWorkspace: true } };
+      pi_extensions: { globalDirectory: "mock", extensions: [] } };
     const result = command === "get_execution_output" ? fixtureExecutionPage(body, [run]) : results[command];
     return route.fulfill({ json: { result: result ?? null } });
   });
@@ -632,7 +632,7 @@ test("Graph status labels and sidebar logo keep their colors when display prefer
         get_file_changes: fixtureFileChanges(body), extension_command: { instance: "standalone", commands: [] },
         snapshot_if_changed: { version: "fixed", snapshot: null }, repository_status: { repository, valid: true, error: null },
         list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] }, provider_auth: catalog,
-        pi_extensions: { globalDirectory: "mock", extensions: [] }, environment_capabilities: { platform: "macos", arch: "arm64", nativeWorkspace: true },
+        pi_extensions: { globalDirectory: "mock", extensions: [] },
       };
       return route.fulfill({ json: { result: results[command] ?? null } });
     });
@@ -748,7 +748,6 @@ test("execution graph overview defaults off, sits between UI sections, and commi
       repository_status: { repository, valid: true, error: null },
       list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] }, provider_auth: catalog,
       pi_extensions: { globalDirectory: "mock", extensions: [] },
-      environment_capabilities: { platform: "windows", arch: "x86_64", nativeWorkspace: true },
     };
     if (!(command in defaults)) errors.push(`Unexpected API: ${command}`);
     return route.fulfill({ json: { result: defaults[command] ?? null } });
@@ -868,8 +867,6 @@ test("completion notifications default to on, notify with agent final output whe
       { id: repository, path: repository, name: "Notify", lastOpened: 1 },
       { id: otherRepository, path: otherRepository, name: "Other", lastOpened: 0 },
     ]));
-    localStorage.setItem("pi_n_workspace_runs", JSON.stringify({ [repository]: ["notify-run"] }));
-    localStorage.setItem("pi_n_run_labels", JSON.stringify({ "notify-run": "Refactor parser" }));
     window.__sentNotifications = [];
     window.__notificationInstances = [];
     window.__unfocused = false;
@@ -931,7 +928,6 @@ test("completion notifications default to on, notify with agent final output whe
       list_skills: { skills: [] },
       provider_auth: catalog,
       pi_extensions: { globalDirectory: "mock", extensions: [] },
-      environment_capabilities: { platform: "macos", arch: "arm64", nativeWorkspace: true },
     };
     if (!(command in defaults)) errors.push(`Unexpected API: ${command}`);
     return route.fulfill({ json: { result: defaults[command] ?? null } });
@@ -1079,8 +1075,6 @@ test("completion notification fires for the currently viewed conversation when h
   await context.addInitScript(({ repository }) => {
     localStorage.setItem("pi_n_language_v1", "en");
     localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "HiddenNotify", lastOpened: 1 }]));
-    localStorage.setItem("pi_n_workspace_runs", JSON.stringify({ [repository]: ["viewed-notify-run"] }));
-    localStorage.setItem("pi_n_run_labels", JSON.stringify({ "viewed-notify-run": "Hidden active run" }));
     window.__sentNotifications = [];
     window.__docHidden = false;
     Object.defineProperty(document, "hidden", { configurable: true, get: () => window.__docHidden });
@@ -1140,7 +1134,6 @@ test("completion notification fires for the currently viewed conversation when h
       list_skills: { skills: [] },
       provider_auth: catalog,
       pi_extensions: { globalDirectory: "mock", extensions: [] },
-      environment_capabilities: { platform: "macos", arch: "arm64", nativeWorkspace: true },
     };
     if (!(command in defaults)) errors.push(`Unexpected API: ${command}`);
     return route.fulfill({ json: { result: defaults[command] ?? null } });
@@ -1278,7 +1271,6 @@ test("accent color stages with Settings, keeps sidebar cards gray and updates bu
       list_skills: { skills: [] },
       provider_auth: catalog,
       pi_extensions: { globalDirectory: "mock", extensions: [] },
-      environment_capabilities: { platform: "macos", arch: "arm64", nativeWorkspace: true },
     };
     if (!(command in defaults)) errors.push(`Unexpected API: ${command}`);
     return route.fulfill({ json: { result: defaults[command] ?? null } });
@@ -1503,7 +1495,6 @@ test("custom hex accent color validates input, updates preview, applies on save,
       repository_status: { repository, valid: true, error: null },
       list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] }, provider_auth: catalog,
       pi_extensions: { globalDirectory: "mock", extensions: [] },
-      environment_capabilities: { platform: "macos", arch: "arm64", nativeWorkspace: true },
     };
     return route.fulfill({ json: { result: defaults[command] ?? null } });
   });

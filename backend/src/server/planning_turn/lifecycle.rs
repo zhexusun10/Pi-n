@@ -11,10 +11,32 @@ pub(in crate::server) enum StopScope {
 
 // Register the actual owner. A new Run can be admitted before the service's
 // previous selection is replaced, so the busy bit alone cannot identify it.
-type ActiveTurns = HashMap<String, Option<StopScope>>;
+#[derive(Default)]
+struct ActiveTurn {
+    stop: Option<StopScope>,
+    // Only discover a turn after publication. The same lifecycle that owns
+    // cancellation also retires this hint on completion, failure or unwind.
+    published: Option<(PathBuf, String)>,
+}
+type ActiveTurns = HashMap<String, ActiveTurn>;
 fn active_turns() -> &'static Mutex<ActiveTurns> {
     static ACTIVE: OnceLock<Mutex<ActiveTurns>> = OnceLock::new();
     ACTIVE.get_or_init(Default::default)
+}
+
+pub(in crate::server) fn active_planning_ids(root: &std::path::Path) -> ApiResult<Vec<(String, String)>> {
+    Ok(active_turns().lock()?.iter().filter_map(|(run, turn)| {
+        let (directory, planning) = turn.published.as_ref()?;
+        (directory == root).then(|| (run.clone(), planning.clone()))
+    }).collect())
+}
+
+pub(in crate::server) fn active_planning_id(runtime: &Runtime) -> ApiResult<Option<String>> {
+    let turns = active_turns().lock()?;
+    Ok(turns.get(&runtime.state.run_id)
+        .and_then(|turn| turn.published.as_ref())
+        .filter(|(root, _)| root == &runtime.root)
+        .map(|(_, id)| id.clone()))
 }
 
 /// Called under the Run lock so a late Stop cannot land on the next turn.
@@ -27,7 +49,8 @@ pub(in crate::server) fn cancel_planning(
         return Ok(());
     }
     let mut active = active_turns().lock()?;
-    if let Some(status) = active.get_mut(run_id) {
+    if let Some(turn) = active.get_mut(run_id) {
+        let status = &mut turn.stop;
         // A conversation Stop cannot downgrade an existing Run-wide Stop.
         if *status != Some(StopScope::Run) {
             *status = Some(scope);
@@ -41,7 +64,7 @@ pub(in crate::server) fn cancel_planning(
 
 pub(in crate::server) fn check_planning_cancelled(run_id: &str) -> Result<(), String> {
     let active = active_turns().lock().map_err(|e| e.to_string())?;
-    if matches!(active.get(run_id), Some(Some(_))) {
+    if active.get(run_id).is_some_and(|turn| turn.stop.is_some()) {
         return Err("Planning was stopped for this Run".into());
     }
     Ok(())
@@ -49,7 +72,7 @@ pub(in crate::server) fn check_planning_cancelled(run_id: &str) -> Result<(), St
 
 #[cfg(all(test, feature = "fixture"))]
 pub(in crate::server) fn planner_conversation_stopped(run_id: &str) -> ApiResult<bool> {
-    Ok(active_turns().lock()?.get(run_id) == Some(&Some(StopScope::Planner)))
+    Ok(active_turns().lock()?.get(run_id).and_then(|turn| turn.stop) == Some(StopScope::Planner))
 }
 
 pub(in crate::server) struct Lifecycle {
@@ -94,7 +117,7 @@ impl Lifecycle {
         if active.contains_key(&owner) {
             return Ok(None);
         }
-        active.insert(owner.clone(), None);
+        active.insert(owner.clone(), ActiveTurn::default());
         service.planning.store(true, Ordering::SeqCst);
         Ok(Some(Self {
             service: service.clone(),
@@ -103,6 +126,13 @@ impl Lifecycle {
             pause_sequence: None,
             released: false,
         }))
+    }
+
+    pub(super) fn publish_identity(&self, root: &std::path::Path, planning_id: &str) {
+        let mut active = active_turns().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(turn) = active.get_mut(&self.owner) {
+            turn.published = Some((root.to_path_buf(), planning_id.to_owned()));
+        }
     }
 
     pub fn check_cancelled(&self) -> ApiResult<()> {
@@ -150,7 +180,7 @@ impl Lifecycle {
         let mut active = active_turns()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let stop = active.remove(&self.owner).flatten();
+        let stop = active.remove(&self.owner).and_then(|turn| turn.stop);
         crate::process_control::clear_owner_stop(&crate::process_control::planning_owner(
             &self.owner,
         ));

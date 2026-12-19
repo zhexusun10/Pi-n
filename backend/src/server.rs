@@ -334,7 +334,7 @@ fn materialize_job_source_in_batch(
                 ));
             }
         };
-        // Short lock: durable ownership and the one-time source snapshot event.
+        // Short lock: durable ownership and the source snapshot event.
         service
             .runtime
             .lock()
@@ -468,32 +468,15 @@ fn bootstrap_projection(
     discover_repository: bool,
     include_conversations: bool,
 ) -> Result<Bootstrap, String> {
-    let active_config = if service.planning.load(Ordering::SeqCst) {
-        let active = list_plannings(service, None)?
-            .into_iter()
-            .find(|summary| summary.status.as_deref() == Some("running"));
-        let root = service
-            .runtime
-            .lock()
-            .map_err(|e| e.to_string())?
-            .root
-            .clone();
-        active
-            .and_then(|summary| {
-                fs::read(
-                    root.join("planning")
-                        .join(summary.planning_id)
-                        .join("request.json"),
-                )
-                .ok()
-            })
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .and_then(|value| serde_json::from_value::<Config>(value["config"].clone()).ok())
-    } else {
-        None
-    };
-    let (root, snapshot, runs, event_config, app) = {
+    let (root, snapshot, runs, event_config, app, active_id) = {
         let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+        // Capture the owner with its snapshot. Other services can run newer
+        // Planners for entirely different projects in the same data directory.
+        let active_id = if service.planning.load(Ordering::SeqCst) {
+            active_planning_id(&runtime)?
+        } else {
+            None
+        };
         let snapshot = if metadata {
             snapshot_metadata(&runtime.state)?
         } else {
@@ -505,6 +488,7 @@ fn bootstrap_projection(
             runtime.store.runs()?,
             runtime.state.config.clone(),
             runtime.app.clone(),
+            active_id,
         )
     };
     #[cfg(feature = "fixture")]
@@ -519,7 +503,12 @@ fn bootstrap_projection(
     // Settings describe future Runs. Model updates for unstarted/failed nodes
     // are recorded separately; the current Run keeps its original config.
     let mut config = saved_settings.map(|s| s.config)
-        .or(active_config)
+        .or_else(|| {
+            let path = root.join("planning").join(active_id?).join("request.json");
+            let bytes = fs::read(crate::path_safety::real_child_path(&root, &path, true).ok()??).ok()?;
+            let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+            serde_json::from_value(value["config"].clone()).ok()
+        })
         .or(event_config)
         .unwrap_or(Config {
             repository: detected_repo

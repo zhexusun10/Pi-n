@@ -190,7 +190,7 @@ test("actual App preserves a landing draft while authoritative bootstrap blocks 
   const saved = { ...empty, runId: "fast", config, planType: "graph", approved: true, phase: "completed",
     graph: { originalGoal: "Existing conversation", nodes: [{ id: "worker", task: "Task" }], edges: [] },
     nodes: { worker: { status: "completed", revision: 1, instruction: "", error: null } },
-    plan: { executionBatches: [["worker"]], roots: ["worker"], terminals: ["worker"], warnings: [] },
+    plan: { executionBatches: [["worker"]], terminals: ["worker"], warnings: [] },
     events: [{ type: "created", sequence: 1, planning_id: "old-plan", timestamp: 1 }] };
   let releaseBootstrap;
   const bootstrapGate = new Promise(resolve => { releaseBootstrap = resolve; });
@@ -258,7 +258,7 @@ test("actual App preserves a landing draft while authoritative bootstrap blocks 
   }
 });
 
-test("actual App re-attaches a running revision plan without locking or stale route badges", { timeout: 45_000 }, async () => {
+test("actual App re-attaches a running revision plan without locking", { timeout: 45_000 }, async () => {
   const config = { repository: "/mock/recovered-revision", model: "test/model", thinkingLevel: "medium", maxParallel: 2, maxFeedback: 3, autoApprove: true };
   const empty = { runId: "", config: null, graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {},
     plan: null, executions: [], events: [], approved: false, paused: false, phase: "draft", base: "", feedbackCounts: {} };
@@ -296,8 +296,6 @@ test("actual App re-attaches a running revision plan without locking or stale ro
     await input.waitFor();
     assert.equal(await input.isDisabled(), false, "recovering a plan must not lock the composer");
     await page.locator(".planner-result-cards.is-hidden").waitFor({ state: "attached" });
-    assert.equal(await page.getByText("Evaluating task routing...").count(), 0,
-      "a running revision must not render the initial auto-route badge");
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

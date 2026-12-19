@@ -1150,8 +1150,6 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       collapseFollowTimerRef.current = null;
     }
 
-    // Keep auto-follow suppressed across the full 220ms collapse/expand animation
-    // so intermediate height frames do not fight the reveal or trigger premature scroll snapping.
     collapseFollowTimerRef.current = setTimeout(() => {
       collapseFollowTimerRef.current = null;
       suppressAutoFollowRef.current = false;

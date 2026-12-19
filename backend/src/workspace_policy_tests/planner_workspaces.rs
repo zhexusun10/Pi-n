@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "dag_transition_review.rs"]
+mod dag_transition_review;
+
 #[path = "dag_review_regressions.rs"]
 mod dag_review_regressions;
 
@@ -25,7 +28,12 @@ fn dag_shared_results_are_protected_before_first_private_delivery() {
     let plan = planned(&["shared", "private"], &["private"], &[]);
     let (_temp, _source, mut rt) = adaptive(false, plan.clone(), true, 2);
     let jobs = rt.jobs().unwrap();
+    // Preview must reject deletion before waiting for this writer to drain.
+    // A private sibling is still removable and neither result is delivered.
+    assert_eq!(rt.planner_unremovable_nodes(), ["shared"]);
+    assert!(rt.published_node_ids().is_empty());
     finish_shared(&mut rt, &jobs[0], "");
+    assert_eq!(rt.published_node_ids(), ["shared"]);
     assert_eq!(rt.planner_unremovable_nodes(), ["shared"]);
     let mut revised = plan;
     revised.nodes[0].task = "new task".into();
@@ -37,6 +45,25 @@ fn dag_shared_results_are_protected_before_first_private_delivery() {
         .revise_graph(revised, PlanningSummary::default())
         .unwrap_err()
         .contains("published"));
+}
+
+#[test]
+fn dag_shared_message_ignores_an_unrelated_private_snapshot() {
+    let plan = planned(&["shared", "private"], &["private"], &[]);
+    let (_temp, source, mut rt) = adaptive(false, plan, true, 2);
+    let jobs = rt.jobs().unwrap();
+    finish_shared(&mut rt, &jobs[0], "");
+    rt.finish(&jobs[1].execution, Err("preparation failed".into()))
+        .unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "needs_attention");
+    assert!(!rt.latest_source_head().is_empty());
+    workspace::remove_shadow_repo(&source).unwrap();
+    rt.intervene("shared", "continue the task").unwrap();
+    let next = rt.jobs().unwrap().remove(0);
+    assert_eq!(next.execution.node, "shared");
+    assert!(next.source_direct);
+    assert!(!rt.state.is_standalone(&next.execution));
 }
 
 #[test]
@@ -389,6 +416,8 @@ fn dag_interrupted_publication_retries_only_the_original_inputs() {
     assert_eq!(rt.state.phase, "publication_failed");
     rt.retry_publication().unwrap();
     assert_eq!(rt.state.publication.as_ref().unwrap().heads, pinned);
+    let consumers = &rt.state.batch_handoff.as_ref().unwrap().consumers;
+    assert_eq!(consumers.as_ref().unwrap(), &["consumer"]);
     deliver_batch(&mut rt);
     assert!(source.join("a.txt").exists() && !source.join("b.txt").exists());
     let consumer = rt.jobs().unwrap().remove(0);
@@ -484,6 +513,8 @@ fn dag_feedback_repair_receives_sender_changes_without_waiting_for_an_independen
     prepare_private(&mut rt, &mut review);
     finish_private(&mut rt, &review, "review.txt", "fix this\n<FEEDBACK>");
     assert!(rt.jobs().unwrap().is_empty());
+    let consumers = &rt.state.batch_handoff.as_ref().unwrap().consumers;
+    assert_eq!(consumers.as_ref().unwrap(), &["owner"]);
     deliver_batch(&mut rt);
     assert!(source.join("review.txt").exists());
     let owner = rt.jobs().unwrap().remove(0);

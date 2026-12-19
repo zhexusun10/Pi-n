@@ -126,7 +126,7 @@ interface WorkspaceDetailsPanelProps {
   waitingForBackgroundJobs?: boolean;
   /** Overrides the generic Working label for a known lifecycle phase. */
   workingLabel?: string;
-  /** Defaults to the node wording; Planner turns may use different workspaces. */
+  /** Defaults to the node wording. */
   label?: string;
   summaryAction?: React.ReactNode;
   children: React.ReactNode;

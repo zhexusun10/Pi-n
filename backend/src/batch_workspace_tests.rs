@@ -549,6 +549,136 @@ fn source_nodes_accept_external_edits_before_and_during_execution() {
 }
 
 #[test]
+fn driver_dag_shared_chain_completes_during_private_preflight() {
+    assert_dag_slow_preflight(false);
+}
+
+#[test]
+fn driver_dag_pause_discards_pending_preflight_after_shared_progress() {
+    assert_dag_slow_preflight(true);
+}
+
+fn assert_dag_slow_preflight(pause: bool) {
+    let (temp, repo, service) = setup(true, true, true);
+    fs::remove_file(temp.path().join("fail-a")).unwrap();
+    let started = temp.path().join("probe-started");
+    let release = temp.path().join("release-probe");
+    {
+        let mut rt = service.runtime.lock().unwrap();
+        let mut config = rt.state.config.clone().unwrap();
+        config.max_parallel = 2;
+        config.environment.as_mut().unwrap().baseline = vec![
+            crate::native::trusted_node().unwrap().to_string_lossy().into_owned(),
+            "-e".into(),
+            r#"const fs = require('node:fs');
+            fs.writeFileSync(process.argv[1], 'ready');
+            const deadline = Date.now() + 30000;
+            while (!fs.existsSync(process.argv[2])) {
+                if (Date.now() > deadline) process.exit(1);
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+            }"#.into(),
+            started.to_string_lossy().into_owned(),
+            release.to_string_lossy().into_owned(),
+        ];
+        let mut graph = rt.state.graph.clone();
+        graph.nodes.retain(|n| n.id != "d");
+        for node in &mut graph.nodes {
+            node.isolated_workspace = Some(node.id == "a");
+        }
+        graph.edges.push(Edge { from: "b".into(), to: "c".into(), feedback: false });
+        rt.create(graph, config).unwrap();
+        rt.set_route("graph").unwrap();
+        rt.approve().unwrap();
+    }
+    drive(service.clone());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let during = loop {
+        let mut rt = service.runtime.lock().unwrap();
+        if (started.exists() && rt.state.nodes["c"].status == "completed")
+            || Instant::now() >= deadline || !service.driving.load(Ordering::SeqCst)
+        {
+            if pause {
+                rt.pause(true).unwrap();
+            }
+            break rt.state.clone();
+        }
+        drop(rt);
+        thread::sleep(Duration::from_millis(15));
+    };
+    // New edits must not leak into A while it waits for its environment.
+    fs::write(repo.join("external.txt"), "after snapshot").unwrap();
+    fs::write(release, "continue").unwrap();
+    let after = wait_for_idle(&service);
+    assert!(started.exists());
+    assert_eq!(during.nodes["b"].status, "completed");
+    assert_eq!(during.nodes["c"].status, "completed");
+    assert_eq!(during.nodes["a"].status, "waiting");
+    assert!(during.environment_baseline.is_none());
+    assert!(during.events.iter().any(|e| matches!(e.kind, EventKind::SourceSnapshotted { .. })));
+    if pause {
+        assert!(after.paused && after.environment_baseline.is_none());
+        assert_eq!(after.nodes["a"].status, "waiting");
+        let versions = temp.path().join("runtime/environments").join(&after.run_id).join("files/versions");
+        assert!(!versions.exists() || fs::read_dir(versions).unwrap().next().is_none());
+    } else {
+        assert_eq!(after.phase, "completed", "{:?}", after.nodes);
+        assert_eq!(after.events.iter().filter(|e| matches!(e.kind, EventKind::EnvironmentInitialized { .. })).count(), 1);
+        let audit: serde_json::Value = serde_json::from_slice(&fs::read(temp.path().join("audit-a.json")).unwrap()).unwrap();
+        assert_eq!(audit["externalFilePresent"], false);
+        assert!(repo.join("a.txt").exists() && repo.join("b.txt").exists() && repo.join("c.txt").exists());
+    }
+}
+
+#[test]
+fn driver_dag_refills_after_blocking_one_private_candidate_beside_a_shared_writer() {
+    let (temp, _repo, service) = setup(true, true, true);
+    fs::remove_file(temp.path().join("fail-a")).unwrap();
+    fs::write(temp.path().join("hold-b"), "hold").unwrap();
+    {
+        let mut rt = service.runtime.lock().unwrap();
+        let mut config = rt.state.config.clone().unwrap();
+        config.max_parallel = 2;
+        let env = config.environment.as_mut().unwrap();
+        // c requires a private environment from a shared parent and cannot start.
+        env.best_effort = false;
+        env.authority.insert("c".into(), "a".into());
+        let mut graph = rt.state.graph.clone();
+        for node in &mut graph.nodes {
+            node.isolated_workspace = Some(node.id == "c");
+        }
+        for name in ["c", "b", "d"] {
+            graph.edges.push(Edge {
+                from: "a".into(),
+                to: name.into(),
+                feedback: false,
+            });
+        }
+        rt.create(graph, config).unwrap();
+        rt.set_route("graph").unwrap();
+        rt.approve().unwrap();
+    }
+    drive(service.clone());
+    // b waits on our marker. Without an immediate refill d would wait for b.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !(temp.path().join("active-b").exists() && temp.path().join("audit-d.json").exists())
+        && Instant::now() < deadline
+        && service.driving.load(Ordering::SeqCst)
+    {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let during = service.runtime.lock().unwrap().state.clone();
+    fs::write(temp.path().join("release-b"), "release").unwrap();
+    let after = wait_for_idle(&service);
+    assert_eq!(during.nodes["c"].status, "blocked");
+    assert_eq!(during.nodes["b"].status, "running");
+    assert_eq!(after.nodes["d"].status, "completed");
+    assert!(matches!(
+        during.nodes["d"].status.as_str(),
+        "running" | "completed"
+    ));
+}
+
+#[test]
 fn driver_dag_publishes_and_runs_a_shared_consumer_while_an_independent_private_node_is_live() {
     assert_dag_handoff_while_private_node_runs(false);
 }
@@ -1203,6 +1333,7 @@ fn assert_private_followup_during_publication(fail_publication: bool) {
             .emit_outputs(vec![
                 EventKind::BatchHandoffRequested {
                     recovery_execution_ids: vec![],
+                    consumers: None,
                 },
                 EventKind::PublicationStarted {
                     repository: repo.to_string_lossy().into(),

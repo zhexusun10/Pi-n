@@ -107,7 +107,7 @@ pub(crate) fn validate_scope_layout_at(
 
 /// Rebuildable tool caches, not installed dependencies or runnable output.
 /// A directory name does not prove that a manifest/registry can reproduce its
-/// bytes. node_modules, .next, .nuxt, dist/build/out/target/zig-out and
+/// bytes. node_modules, .next, .nuxt, dist/build/out/zig-out and
 /// standalone bytecode therefore follow the ordinary project Git channel,
 /// including ignored files, while strictly internal cache subtrees (such as
 /// `node_modules/.cache`, `node_modules/.vite*`, `.next/cache`, `.nuxt/cache`,
@@ -1498,8 +1498,6 @@ fn stage_scoped_impl(path: &Path, exclusions: &[String], local: bool) -> Result<
     let tracked_host_metadata = capture_tracked_host_metadata(path, exclusions, local)?;
     // Runtime deliberately overrides Git's ignore rules for project files:
     // every ordinary project file becomes part of the node/source Git snapshot.
-    // Only Pi^n internals, Runtime data, managed environment scopes and
-    // untracked macOS host metadata stay outside the code snapshot.
     let mut pathspecs = vec![
         ":(exclude,glob).pi-n*".to_string(),
         ":(exclude,glob).pi-n*/**".to_string(),

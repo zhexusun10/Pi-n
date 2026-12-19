@@ -1,5 +1,5 @@
 // On-demand Pi RPC workers for extension commands outside a Pi^n Run.
-// Each worker uses the ordinary extension discovery and current project cwd.
+// Each worker uses the ordinary extension discovery.
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';

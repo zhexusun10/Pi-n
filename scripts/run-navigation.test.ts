@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createRunNavigation } from "../src/services/runNavigation.ts";
 import { RunSnapshotStore } from "../src/services/runSnapshotStore.ts";
-import { RunNotFoundError } from "../src/services/runtime.ts";
+import { startSnapshotPolling } from "../src/services/snapshotPolling.ts";
+import { dispatchSnapshotChangedForTest } from "../src/services/runtimeEvents.ts";
+import { RunNotFoundError, runtimeService } from "../src/services/runtime.ts";
 import { defaultConfig, emptySnapshot, type Snapshot } from "../src/types.ts";
 
 const snapshot = (runId: string, repository = "/here"): Snapshot => ({ ...emptySnapshot, runId, config: { ...defaultConfig, repository } });
@@ -18,6 +20,116 @@ function fixture() {
   }), id => loading.push(id));
   return { store, reads, navigation, loading };
 }
+
+test("a versioned navigation skips the duplicate full poll and drafts keep only the durable cursor", async context => {
+  const previous = globalThis.document;
+  Object.defineProperty(globalThis, "document", { configurable: true, value: Object.assign(new EventTarget(), { hidden: false }) });
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const opened = { ...snapshot("chosen"), phase: "completed" };
+  const store = new RunSnapshotStore(emptySnapshot);
+  store.seedSummaries([{ runId: "chosen", title: "Saved", phase: "completed", lastSequence: 1, repository: "/here" }], store.capture());
+  const scheduler = startSnapshotPolling(store);
+  const targets = { viewedRunId: "", runIds: ["chosen"], viewedPhase: "", viewedHasActiveExecutions: false,
+    heldRunId: "", workingRunIds: [], hiddenNotifications: false };
+  scheduler.update({ ...targets });
+  const calls: string[] = [], versions: unknown[] = [];
+  context.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    calls.push(url);
+    if (url === "/api/snapshot") {
+      assert.equal(body.withVersion, true);
+      return Response.json({ result: { snapshot: opened, version: "v1", activity: [] } });
+    }
+    versions.push([body.version, body.delta]);
+    return Response.json({ result: { snapshot: null, version: "v1", activity: [] } });
+  });
+  const tick = async () => {
+    context.mock.timers.tick(5);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  try {
+    const navigation = createRunNavigation(store, runtimeService.navigationSnapshot, () => {});
+    await navigation.open("chosen", { repository: "/here", onSelect: () => {
+      targets.viewedRunId = "chosen";
+      targets.viewedPhase = "completed";
+      scheduler.update({ ...targets });
+    } });
+    await tick();
+    assert.deepEqual(calls, ["/api/snapshot"]);
+    scheduler.update({ ...targets, heldRunId: "chosen" });
+    store.updateView(s => ({ ...s, graph: { ...s.graph, originalGoal: "preview" } }));
+    dispatchSnapshotChangedForTest({ runId: "chosen", version: "v1" });
+    await tick();
+    assert.equal(versions.length, 0, "the durable cursor suppresses duplicate versioned hints during preview");
+    for (let i = 0; i < 3; i++) {
+      dispatchSnapshotChangedForTest({ runId: "chosen", version: "" });
+      await tick();
+    }
+    assert.deepEqual(versions, Array(3).fill(["v1", true]));
+    assert.equal(store.getView().graph.originalGoal, "preview");
+    scheduler.update(targets);
+    assert.deepEqual(store.getView(), opened);
+    assert.equal(store.beginPoll("chosen")?.base?.version, "v1");
+  } finally {
+    scheduler.stop();
+    if (previous) Object.defineProperty(globalThis, "document", { configurable: true, value: previous });
+    else Reflect.deleteProperty(globalThis, "document");
+  }
+});
+
+test("a delayed versioned navigation cannot rewind an activity-only poll", () => {
+  const store = new RunSnapshotStore(emptySnapshot);
+  const runId = "chosen";
+  const read = { snapshot: snapshot(runId), version: "v1", activity: [] };
+  store.finishPoll(store.beginPoll(runId)!, read);
+  const since = store.capture();
+  const activity = [{ kind: "workspace_prepare", nodes: ["task"] }];
+  store.push(runId, "");
+  store.finishPoll(store.beginPoll(runId)!, { version: read.version, snapshot: null, activity });
+  assert.equal(store.status(runId).pending, null);
+  assert.ok(store.selectRead(read, since, () => true));
+  assert.deepEqual(store.getActivity(), activity);
+  assert.equal(store.beginPoll(runId)?.base?.version, read.version);
+});
+
+test("an overlapping poll and navigation with different cursors at the same sequence need a conditional refresh", () => {
+  const store = new RunSnapshotStore(emptySnapshot);
+  const runId = "chosen";
+  const state = { ...snapshot(runId), phase: "running", events: [{ sequence: 1, type: "started", timestamp: 1 }] };
+  const poll = store.beginPoll(runId)!;
+  const since = store.capture();
+  // Transcript output changes the version without appending a browser event.
+  const read = (version: string, outputBytes: number) => ({ version, activity: [],
+    snapshot: { ...state, executions: [{ id: "task", status: "running", outputBytes } as Snapshot["executions"][number]] } });
+  store.finishPoll(poll, read("first", 10));
+  const opened = read("second", 20);
+  store.selectRead(opened, since, () => true);
+  assert.equal(store.getView().executions[0].outputBytes, 10, "an overlapping read cannot overwrite a poll");
+  const refresh = store.beginPoll(runId)!;
+  assert.ok(refresh.pending, "the cached poll cursor does not confirm the navigation response");
+  assert.equal(refresh.version, "first");
+  store.finishPoll(refresh, opened);
+  assert.equal(store.getView().executions[0].outputBytes, 20);
+  assert.equal(store.status(runId).pending, null);
+});
+
+test("releasing a draft without a cached projection forces a full read", () => {
+  const store = new RunSnapshotStore(emptySnapshot);
+  const runId = "evicted";
+  store.finishPoll(store.beginPoll(runId)!, { snapshot: snapshot(runId), version: "v1", activity: [] }, runId);
+  for (let i = 0; i < 64; i++) store.commit(snapshot(`other-${i}`));
+  assert.equal(store.latest(runId), undefined);
+  const saved = snapshot(runId);
+  store.updateView({ ...saved, graph: { ...saved.graph, originalGoal: "preview" } });
+  const old = store.beginPoll(runId)!;
+  store.releaseDraft(runId);
+  store.finishPoll(old, { version: "v1", snapshot: null, activity: [] });
+  const next = store.beginPoll(runId)!;
+  assert.ok(next.pending);
+  assert.equal(next.version, null, "an unchanged response could leave the preview visible forever");
+  store.finishPoll(next, { version: "v1", snapshot: saved, activity: [] });
+  assert.deepEqual(store.getView(), saved);
+});
 
 test("a late notification cannot switch workspaces or unlock a newer sidebar navigation", async () => {
   const { navigation, reads, loading, store } = fixture();

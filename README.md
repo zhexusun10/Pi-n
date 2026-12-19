@@ -205,7 +205,7 @@ Outside Code Mode, when `pi-simple-timeout` is enabled, foreground and backgroun
 | **[`pi-continuity`](https://github.com/zhexusun10/pi-continuity)** | On | Output-limit truncations, dropped streams, and transient errors fail turns with no clean recovery | Resumes output-cap truncations, dropped streams, retry cooldowns, quota polling, empty replies, and dangling tool tails cleanly via Pi's public session boundaries—zero synthetic `"Continue"` prompts. |
 | **[`pi-goal-rail`](https://github.com/zhexusun10/pi-goal-rail)** | On | The agent can stop before verifying the result | `/goal <task>` rechecks the original requirements after the first completion claim. The loop stops after two consecutive confirmations or six rounds by default. Available in Direct and the Compile Planner. |
 | **[`pi-simple-timeout`](https://github.com/zhexusun10/pi-timeout)** | On | Models that omit timeouts can hang test suites or shell commands indefinitely | Foreground `bash` commands default to **120s**. Use `/timeout` to change the current session and the default for new sessions. Outside Code Mode, Direct and Planner support background Bash jobs. Use `/bg` to list them, `/bg stop <id>` to stop one, or `/bg on` and `/bg off` to change the default for new sessions. |
-| **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | On | Ships with no `web_search` tool for live docs, RFCs, or API lookups | Unified `web_search` + URL fetching across **Parallel, Octen, Keenable, Exa, Perplexity, and DeepSeek**. Parallel and Octen use dedicated schemas without cross-provider fallback; other routes fall back automatically. Open **Settings → Extensions → Web Search → Configure** to manage keys, choose one preferred provider for search and fetch, or enable the free public endpoint in the Keenable row. |
+| **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | On | Ships with no `web_search` tool for live docs, RFCs, or API lookups | Unified `web_search` + URL fetching across **Parallel, Octen, Keenable, Exa, Perplexity, and DeepSeek**. Parallel and Octen use dedicated schemas without cross-provider fallback; other routes fall back automatically. Open **Settings → Extensions → Configure** to manage keys, choose one preferred provider for search and fetch, or enable the free public endpoint in the Keenable row. |
 | **`pi-n-fast`** | Off | Switch OpenAI service tiers per conversation | For supported OpenAI models, including those accessed through Codex, click the lightning bolt beside the model name or use `/fast` and `/ultra` to switch tiers. **Global** starts new sessions in Fast. |
 
 > **100% Pi ecosystem compatible:** Auto-discovers `~/.pi/agent` extensions (opt-in in Settings), supports Pi's built-in **MCP** client (`mcp.json` / `.pi/mcp.json`, managed via `/mcp`), loads workspace and global **Skills** (`/skill:...`), and stays synced with `~/.pi/agent/models.json`.
@@ -234,28 +234,19 @@ Coding goal
   ├── Direct (default) ──→ Single Pi Agent (+ default plugins) ──→ Your project
   │
   └── Compile
-          │
-          ▼
-       Planner ──→ Execution Graph ──→ Rust Compiler ──→ Approval (Auto or Manual)
-                                                               │
-                                                               ▼
-                                                   Deterministic Rust Runtime
-                                                      ├── Pi Agent A ──┐
-                                                      ├── Pi Agent B ──┼──→ Git Workspace Inheritance
-                                                      └── Pi Agent C ──┘            │
-                                                                                    ▼
-                                                                            Downstream Agent(s)
-                                                                                    │
-                                                                                    ▼
-                                                                           Atomic Publish to Project
-                                                                                    │
-                                                                                    ▼
-                                                                       Post-task Planner Review (Loop)
+        ├── Plan: Planner → task graph → Rust compiler → approval (automatic or manual)
+        ├── Run: Rust starts each node when its inputs and a worker are ready
+        │     ├── Shared node → edits project files directly
+        │     └── Private node → saves a snapshot
+        │           ├── Private consumer → uses the snapshot directly
+        │           └── Shared consumer → waits for the inputs to be written back
+        ├── When work settles → write back remaining successful branches
+        └── After full delivery → optional Planner review and further work
 ```
 
 1. **Self-contained tasks** — Dependencies carry workspace results, not conversations. The [default Planner](backend/resources/prompts/planner.md) spells out key decisions, a concrete approach and how to check the result. For integration and verification, it also describes what users should see and how to resolve disagreements between components. [See an example](docs/user-guide.md#what-a-node-receives).
 2. **No Supervisor in the Execution Loop** — The Planner compiles the execution graph once, then steps out completely. No middle-manager LLM summarizing instructions, babysitting workers, or burning tokens between hops.
-3. **Deterministic** — Dependency resolution, bounded concurrency (2–40 workers), per-node workspace selection (macOS Seatbelt / Linux `bubblewrap` for private workspaces), retries, invalidation, and atomic publication are all deterministic Rust state transitions.
+3. **Deterministic** — Dependency resolution, bounded concurrency (2–40 workers), per-node workspace selection (macOS Seatbelt / Linux `bubblewrap` for private workspaces), retries, invalidation, and on-demand write-back are all deterministic Rust state transitions.
 4. **Autonomous Loops & Bounded Feedback** — **Auto Approve** and **Post-task Planner review** are on by default so the Planner inspects delivered code and drives follow-up iterations automatically. Turn on **Enable Feedback** to wire verification nodes back to upstream nodes with explicit retry budgets.
 5. **Node-level recovery** — A failed or paused private node leaves independent branches running. Retries reuse its session and workspace. Shared consumers get their upstream results without waiting for unrelated private branches. [Recovery and retries →](docs/user-guide.md#recover-without-starting-over)
 6. **Zero Hardcoded Role Theater** — Every node runs a full-capability Pi coding agent; specialization comes purely from its task objective and inherited repository state.
@@ -370,8 +361,8 @@ npm run dev
 <summary>System requirements &amp; platform isolation notes</summary>
 
 - **Desktop installers:** Network access and model provider auth only.
-- **Archives &amp; source builds:** Node.js 22.19+, Git, and npm; source builds also require stable Rust and native toolchains (macOS Xcode Command Line Tools; Windows MSVC Build Tools).
-- **[Workspace isolation](docs/user-guide.md#choose-node-workspace-isolation):** Compile has no project size limit. Pi^n adjusts private workspace concurrency to available disk space. If scheduling pauses, free space on the indicated drive and click **Resume**. macOS uses Seatbelt, Linux uses `bubblewrap` with unprivileged namespaces, and Windows uses separate directories with the current user's filesystem permissions.
+- **source builds:** Node.js 22.19+, Git, and npm; source builds also require stable Rust and native toolchains (macOS Xcode Command Line Tools; Windows MSVC Build Tools).
+- **[Workspace isolation](docs/user-guide.md#choose-node-workspace-isolation):** Compile has no project size limit. Pi^n adjusts private workspace concurrency to available disk space. Ready shared nodes can still start when a private checkout won't fit. If scheduling pauses, free space on the indicated drive and click **Resume**. macOS uses Seatbelt, Linux uses `bubblewrap` with unprivileged namespaces, and Windows uses separate directories with the current user's filesystem permissions.
 - **Keep screen on:** On macOS and Windows, turn on **Settings → Desktop → Keep screen on** to prevent idle sleep from pausing agents. Off by default.
 
 </details>

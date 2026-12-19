@@ -7,7 +7,7 @@ export function fixtureSummaries(snapshots) {
     title: snapshot.title || snapshot.graph.originalGoal,
     planType: snapshot.planType,
     phase: snapshot.phase,
-    hasActiveExecutions: snapshot.planning?.status === 'running' || snapshot.planningProcess?.running === true ||
+    hasActiveExecutions: snapshot.planning?.status === 'running' ||
       [...(snapshot.executions ?? []), ...(snapshot.mergers ?? [])]
         .some(execution => execution.status === 'running'),
   }));

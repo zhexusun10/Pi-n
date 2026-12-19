@@ -36,7 +36,7 @@ pub(super) fn decide(
     let inputs = DependencyIndex::parents(&state.graph);
     // A post-delivery conversation is not a new evaluation of the graph.
     // Cut its incoming edges for readiness, failure propagation and binding.
-    let standalone = |id: &str| state.nodes[id].standalone_followup();
+    let standalone = |id: &str| state.nodes[id].pending_intent() == TurnIntent::Standalone;
     // A follow-up keeps completed descendants intact until we know whether
     // the result changed. Their old heads cannot feed new work in the meantime.
     // Only walk from completed nodes with a pending parent. Ordinary graphs

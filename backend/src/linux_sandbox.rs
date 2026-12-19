@@ -1,5 +1,5 @@
 //! Linux Graph filesystem boundary. A Harbor task container is NOT a
-//! per-node sandbox: each Graph node needs its own filesystem view.
+//! per-node sandbox.
 #![cfg(target_os = "linux")]
 
 use std::{

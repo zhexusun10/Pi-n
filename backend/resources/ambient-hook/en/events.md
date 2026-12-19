@@ -6,7 +6,7 @@ Mix sources with `"on":[{"event":"pi:conversation.turn.ended","status":"failed"}
 
 A project turn ends with just runId and status (completed/failed/stopped) in the payload. Filter by the source runId independently of the destination. For an internal event a local program can read the first PI_N_SOURCE_LOG_BYTES bytes of PI_N_SOURCE_LOG. Both are unset without a log. For a final answer, select the last JSONL entry with type=message, message.role=assistant and message.stopReason=stop. Join the text of the type=text blocks in message.content. Filter the data you need without loading an entire session to guess the format.
 
-By default a Hook does not receive another turn ending from its own chain of wakes. For repeated or mutual wakes, set top-level `"reentrant":true` and verify it with `--check-hook`. Each turn gets a new event ID. Retrying the same ID is still deduplicated.
+A Hook can start work on an external event and inspect the result by subscribing to `pi:conversation.turn.ended`. The external wake does not count as a turn callback. If that callback wakes a conversation again, further turn endings in that chain skip this Hook by default. For repeated checks, retries or mutual wakes, set top-level `"reentrant":true`, verify it with `--check-hook` and let the handler decide when to continue or stop. Each turn gets a new event ID. Retrying the same ID is still deduplicated.
 
 If no built-in event fits, look for a source where the change is observable. A `listen` program can read that source, evaluate the condition and emit a custom event whose type does not start with `pi:`. For conversation content, see `history.md` for read-only records. Scope reads to the project and source conversation first. To resume across restarts, keep progress in `PI_N_LOCAL_DATA` and reuse the same event ID for the same change.
 
@@ -14,7 +14,9 @@ Pi-n supervises long-running listeners in the Hook directory. PI_N_PROJECT point
 
 Listeners restart even after a clean exit. If `listen` defines at least one listener, you can set top-level `restartDelayMs` in `hook.json` to specify how long to wait after exit before restarting. Use an integer from 100 to 86400000 milliseconds. The default is 2000.
 
-An ordinary event occupies one UTF-8 line, `{"id":"stable unique string","type":"event name","payload":{}}`, at most 64 KiB. IDs are at most 256 bytes. Neither id nor type may start with pi:. Coordinate IDs across sources. Retry with identical ID and content. The pipe waits when workers are busy. For per-event receipts use HTTP.
+Use `listen.stdout` for new managed listeners. An ordinary event occupies one UTF-8 line, `{"id":"stable unique string","type":"event name","payload":{}}`, at most 64 KiB. Include each top-level field exactly once. Both id and type must be nonempty strings. IDs are at most 256 bytes. Neither id nor type may start with pi:. Coordinate IDs across sources. Retry with identical ID and content. The pipe waits when workers are busy. For per-event receipts use HTTP.
+
+Adapt logs, commands and third-party JSON inside the listener. For example, derive a stable ID from the source record's key and revision, set the type yourself and put only needed fields in the payload object. Never forward raw lines to stdout: top-level `{"finished":true}` ends the Hook permanently, while the same field inside payload is just data.
 
 Only independent senders read url and token from adjacent connection.json at runtime (do not open it while authoring). Legacy listen strings and direct command objects ignore stdout and use PI_N_HOOK_URL and PI_N_HOOK_TOKEN. Local POST application/json, Authorization: Bearer <token>, same body as above. Repost the identical event to check its receipt; retry 429.
 

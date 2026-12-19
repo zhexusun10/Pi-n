@@ -29,6 +29,24 @@ impl ReadImageStore {
     }
 }
 
+/// A history page may start after the launch. Mark only confirmed background
+/// results: inline Bash has the same bashStatus, including on failure.
+pub(crate) fn project_background_end(event: &mut Value, tool: &str) {
+    event["type"] = "tool_execution_end".into();
+    event["toolName"] = tool.into();
+    if tool == "bash" {
+        let outcome = if event["isError"] == true {
+            "failed"
+        } else {
+            "completed"
+        };
+        if let Some(details) = event.pointer_mut("/result/details").and_then(Value::as_object_mut) {
+            // Preserve bashStatus for the specific cancellation/timeout label.
+            details.insert("backgroundStatus".into(), outcome.into());
+        }
+    }
+}
+
 /// A fork rebuilds its display log from Pi's original session, so its image
 /// references must belong to the new Run even if the source is later deleted.
 pub(crate) fn project_session_read_image(message: &mut Value, root: &Path, run: &str) -> bool {

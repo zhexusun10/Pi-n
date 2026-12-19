@@ -336,6 +336,38 @@ fn batches_switch_shared_private_shared_private_and_deliver_before_dependents_ru
 }
 
 #[test]
+fn legacy_batch_paused_followups_do_not_reopen_reviewer_dependencies() {
+    let mut plan = graph(&["owner", "review"], &[("owner", "review")]);
+    plan.edges.push(Edge {
+        from: "review".into(),
+        to: "owner".into(),
+        feedback: true,
+    });
+    let (_temp, _source, mut rt) = adaptive(false, plan, true, 2);
+    for output in ["", "<ACCEPT>"] {
+        let job = rt.jobs().unwrap().remove(0);
+        finish_shared(&mut rt, &job, output);
+    }
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "completed");
+
+    rt.intervene("owner", "explain the implementation").unwrap();
+    let question = rt.jobs().unwrap().remove(0);
+    rt.pause(true).unwrap();
+    rt.intervene("review", "explain the verdict").unwrap();
+    rt.resume_scheduling().unwrap();
+    rt.finish(&question.execution, Err("transient".into()))
+        .unwrap();
+    let mut next = rt.jobs().unwrap();
+    assert_eq!(next.len(), 1);
+    let reply = next.remove(0);
+    assert_eq!(reply.execution.node, "review");
+    assert!(!reply.feedback_source && rt.state.is_standalone(&reply.execution));
+    finish_shared(&mut rt, &reply, "ordinary answer");
+    assert_eq!(rt.state.nodes["review"].status, "completed");
+}
+
+#[test]
 fn queued_and_recovered_source_followups_cannot_override_a_new_private_batch() {
     for failed in [false, true] {
         let (_temp, source, mut runtime) = adaptive(false, graph(&["owner"], &[]), true, 0);
@@ -487,6 +519,7 @@ fn failed_planner_workspace_is_not_recycled_by_idle_slot_allocation() {
         .emit_outputs(vec![
             EventKind::BatchHandoffRequested {
                 recovery_execution_ids: vec![],
+                consumers: None,
             },
             EventKind::PublicationStarted {
                 repository: source.to_string_lossy().into(),

@@ -186,6 +186,11 @@ fn add_trigger_scope(report: &mut Value, definition: &Definition) {
     let count = if let Some(plan) = &definition.compact {
         if matches!(definition.source, Source::Internal {}) {
             report["reentrant"] = json!(plan.reentrant);
+            report["reentryHint"] = json!(if plan.reentrant {
+                "This Hook can receive repeated turn endings in the same chain. Decide when to stop waking in the handler."
+            } else {
+                "External wakes do not count as turn callbacks. For repeated checks after a turn callback wakes a conversation, set reentrant:true. See events.md."
+            });
         }
         for (event, source, filters) in plan.event_scopes().take(CHECK_LIMIT) {
             push(event, source, filters);
@@ -1136,6 +1141,8 @@ mod tests {
             let mut report = json!({});
             add_trigger_scope(&mut report, &restored);
             assert_eq!(report["reentrant"], enabled);
+            let hint = report["reentryHint"].as_str().unwrap();
+            assert_eq!(hint.contains("reentrant:true"), !enabled);
         }
     }
 

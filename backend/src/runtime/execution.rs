@@ -34,12 +34,8 @@ impl Runtime {
         self.jobs_with_publication(true)
     }
 
-    /// Terminal result sets match when they contain exactly the same commits;
-    /// order follows plan terminals and is not stable across revisions.
-    /// Terminal results that still need delivery. A completed publication
-    /// already wrote the listed heads into the source, so asking publication to
-    /// compose them again adds nothing and can fail once their internal objects
-    /// are reclaimed.
+    /// Keep only undelivered inputs from this write-back. Re-merging a
+    /// published head can fail once its internal objects have been reclaimed.
     pub(super) fn undelivered_heads(published: &[String], heads: &[String]) -> Vec<String> {
         heads
             .iter()
@@ -85,6 +81,7 @@ impl Runtime {
         jobs: &mut Vec<Job>,
     ) -> Result<(), String> {
         self.collect_dispatch(mode, pending_sources, jobs, None, None)
+            .map(|_| ())
     }
 
     fn scheduling_decision(
@@ -119,13 +116,15 @@ impl Runtime {
                 .drain(..)
                 .map(|node| EventKind::Blocked {
                     node,
-                    error: "Required upstream branch failed or is blocked".into(),
+                    error: ExecutionFailure::upstream_blocked(),
                 })
                 .collect(),
         )?;
         Ok(decision)
     }
 
+    /// True asks the driver to rerank after launching jobs or a new capture
+    /// with independent, already sealed peers.
     pub(crate) fn collect_dispatch(
         &mut self,
         mode: DispatchMode,
@@ -133,7 +132,7 @@ impl Runtime {
         jobs: &mut Vec<Job>,
         baselines: Option<&mut crate::file_changes::DeferredBaselines>,
         preflight: Option<&mut BatchPreflight>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let dag = self.batch_workspaces() && self.state.planner_workspaces();
         let current_batch_only = mode == DispatchMode::CurrentPrivateBatch;
         let publishing = matches!(self.state.phase.as_str(), "publishing" | "merging");
@@ -142,7 +141,7 @@ impl Runtime {
                 || self.state.phase != "running"
                 || self.state.stop_requested)
         {
-            return Ok(());
+            return Ok(false);
         }
         if !self.state.approved
             || self.result_writer_active()
@@ -153,7 +152,7 @@ impl Runtime {
                 "publication_failed" | "completed"
             )
         {
-            return Ok(());
+            return Ok(false);
         }
         self.require_current_file_contract()?;
         if !publishing || dag {
@@ -177,7 +176,7 @@ impl Runtime {
                         .any(|id| affected.contains(id))
                 })
             {
-                return Ok(());
+                return Ok(false);
             }
         }
         let batch_workspaces = self.batch_workspaces();
@@ -297,14 +296,14 @@ impl Runtime {
             Ok(pending) => pending,
             // The driver owns live completion channels. Do not unwind it over
             // an admission error before unrelated workers have been settled.
-            Err(_) if self.active() => return Ok(()),
+            Err(_) if self.active() => return Ok(false),
             Err(error) => return Err(error),
         };
         let resolved_repository = match resolved_repository {
             Some(repository) => repository,
             None => {
                 let Some(repository) = self.prepare_execution_batch(&ready, &alternatives, mode, slot)? else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 // A later node may fail admission after the batch committed.
                 // Preserve its durable baseline even on a partial dispatch.
@@ -342,7 +341,7 @@ impl Runtime {
             planned_private: None,
             budget,
         };
-        self.bind_dispatch_batch(batch, &config, jobs, baselines)?;
+        self.bind_dispatch_batch(batch, &config, jobs, baselines, false)?;
         if !self.state.paused
             && mode == DispatchMode::Normal
             && !publishing
@@ -360,13 +359,13 @@ impl Runtime {
                     .prepare_execution_batch(&[], &[], mode, &mut BatchPreflight::inline())?
                     .is_none()
             {
-                return Ok(());
+                return Ok(false);
             }
             // Source edits are already delivered. Private admission returns
             // early until its handoff completes; never publish terminals twice.
             self.emit(EventKind::Settled)?;
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Returns whether admission durably blocked a candidate. Busy workspaces
@@ -377,6 +376,7 @@ impl Runtime {
         config: &Config,
         jobs: &mut Vec<Job>,
         mut baselines: Option<&mut crate::file_changes::DeferredBaselines>,
+        other_preflight: bool,
     ) -> Result<bool, String> {
         let mut blocked = false;
         let DispatchBatch {
@@ -452,7 +452,7 @@ impl Runtime {
                 Admission::Blocked(error) => {
                     self.emit(EventKind::Blocked {
                         node: node.id,
-                        error,
+                        error: error.into(),
                     })?;
                     blocked = true;
                 }
@@ -493,7 +493,7 @@ impl Runtime {
             }
         }
         if let Some(shortage) = deferred {
-            if jobs.is_empty() && !self.active() {
+            if jobs.is_empty() && !self.active() && !other_preflight {
                 self.emit(shortage.event())?;
             }
         }
@@ -1684,7 +1684,7 @@ impl Runtime {
                 if kind == FailureKind::WorkspaceConflict {
                     self.emit(EventKind::Blocked {
                         node: execution.node.clone(),
-                        error,
+                        error: ExecutionFailure::new(kind, error),
                     })?;
                 }
                 self.sync_failed_node_models(Some(std::slice::from_ref(&execution.node)))?;

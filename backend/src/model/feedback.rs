@@ -2,6 +2,43 @@
 use super::*;
 
 impl NodeState {
+    /// Executions are appended at Started. Every pinned reviewer ran after
+    /// the result it reviewed and before the first repair attempt. Even a
+    /// superseded repair spent its round, so stop at any target execution.
+    pub(super) fn refund_unstarted_feedback(
+        &self,
+        target: &str,
+        executions: &[Execution],
+        counts: &mut BTreeMap<String, usize>,
+        withdrawn: impl Fn(&str) -> bool,
+    ) {
+        if self.feedback_inputs.is_empty() {
+            return;
+        }
+        for sender in executions.iter().rev().take_while(|e| e.node != target) {
+            if !self.feedback_inputs.contains_key(&sender.id) || !withdrawn(&sender.id) {
+                continue;
+            }
+            let key = feedback_key(&sender.node, target);
+            if let Some(count) = counts.get_mut(&key) {
+                if *count > 1 {
+                    *count -= 1;
+                } else {
+                    counts.remove(&key);
+                }
+            }
+        }
+    }
+
+    /// A withdrawn repair's bound prompt includes obsolete reviewer text.
+    /// Restore only its undelivered user turns, before any later messages.
+    pub(super) fn restore_feedback_claims(&mut self) {
+        if !self.feedback_claims.is_empty() {
+            self.feedback_claims.append(&mut self.pending_messages);
+            self.pending_messages = std::mem::take(&mut self.feedback_claims);
+        }
+    }
+
     pub(super) fn clear_feedback_inputs(&mut self) {
         self.feedback_inputs.clear();
         self.feedback_parts.clear();
@@ -92,6 +129,7 @@ impl Snapshot {
             .map(String::as_str)
             .collect();
         let mut abandoned = Vec::new();
+        let mut withdrawn = BTreeSet::new();
         for (target, node) in &mut self.nodes {
             if !node
                 .feedback_inputs
@@ -104,51 +142,40 @@ impl Snapshot {
             // A failed or manually resolved repair may already have composed
             // the withdrawn files. Never retry that slot or its bound prompt.
             let mut previous = None;
-            let prior_attempts = abandoned.len();
+            let mut started = false;
             for attempt in self
                 .executions
                 .iter()
                 .rev()
-                .filter(|e| e.node == *target && !retired.contains(e.id.as_str()))
+                .filter(|e| e.node == *target)
             {
-                if attempt.status == "completed" {
+                let superseded = retired.contains(attempt.id.as_str());
+                if !superseded && attempt.status == "completed" {
                     previous = Some(attempt);
                     break;
                 }
-                abandoned.push(attempt.id.clone());
-            }
-            let remaining = node.remaining_feedback(&retired);
-            if abandoned.len() == prior_attempts {
-                // An unstarted repair never spent this round. A replacement
-                // reviewer on the same edge can still request its first fix.
-                for sender in self.executions.iter().filter(|e| {
-                    node.feedback_inputs.contains_key(&e.id)
-                        && (remaining.is_none() || retired.contains(e.id.as_str()))
-                }) {
-                    let key = feedback_key(&sender.node, target);
-                    if let Some(count) = self.feedback_counts.get_mut(&key) {
-                        if *count > 1 {
-                            *count -= 1;
-                        } else {
-                            self.feedback_counts.remove(&key);
-                        }
-                    }
+                // An earlier revision may already have retired this repair.
+                // Its writes still rule out restoring old downstream results.
+                started = true;
+                if !superseded {
+                    abandoned.push(attempt.id.clone());
                 }
             }
+            let remaining = node.remaining_feedback(&retired);
+            node.refund_unstarted_feedback(
+                target,
+                &self.executions,
+                &mut self.feedback_counts,
+                |id| remaining.is_none() || retired.contains(id),
+            );
             node.head = previous.and_then(|e| e.after.clone());
             node.result = previous.and_then(|e| e.result.clone());
             node.baseline_head = None;
             node.error = None;
             node.failure_kind = None;
             node.continuation = false;
-            // Started removed these exact messages from the FIFO. The
-            // abandoned input binding also contains withdrawn reviewer text,
-            // so restore the original turns ahead of later additions instead.
-            if !node.feedback_claims.is_empty() {
-                node.feedback_claims.append(&mut node.pending_messages);
-                node.pending_messages = std::mem::take(&mut node.feedback_claims);
-            }
             if let Some(instruction) = remaining {
+                node.restore_feedback_claims();
                 node.feedback_inputs
                     .retain(|id, _| !retired.contains(id.as_str()));
                 node.feedback_parts
@@ -159,6 +186,9 @@ impl Snapshot {
                 node.clear_turn_directive();
                 if node.head.is_some() && node.pending_messages.is_empty() {
                     node.status = "completed".into();
+                    if !started {
+                        withdrawn.insert(target.clone());
+                    }
                 } else {
                     // User messages queued behind a verdict still own their turn.
                     node.human_instruction = node.head.is_some();
@@ -168,5 +198,55 @@ impl Snapshot {
             }
         }
         self.superseded_execution_ids.extend(abandoned);
+        if !withdrawn.is_empty() {
+            self.restore_withdrawn_rechecks(&withdrawn);
+        }
+    }
+
+    /// A recheck is provisional until the repair runs. Walk parents first so
+    /// a join cannot regain a result while a different input is still dirty.
+    fn restore_withdrawn_rechecks(&mut self, withdrawn: &BTreeSet<String>) {
+        let parents = crate::compiler::DependencyIndex::parents(&self.graph);
+        for name in self
+            .plan
+            .iter()
+            .flat_map(|p| p.execution_batches.iter().flatten())
+        {
+            let node = &self.nodes[name];
+            let Some(recheck) = &node.feedback_continuation else {
+                continue;
+            };
+            if !node.feedback_was_completed
+                || node.status != "dirty"
+                || recheck.dispatched
+                || !withdrawn.contains(&recheck.target)
+                || parents
+                    .neighbors(name)
+                    .iter()
+                    .any(|&p| self.nodes[p].status != "completed")
+            {
+                continue;
+            }
+            let Some(anchor) = self.executions.iter().rev().find(|e| {
+                e.id == recheck.anchor_execution_id
+                    && e.node == *name
+                    && e.status == "completed"
+                    && !self.superseded_execution_ids.contains(&e.id)
+            }) else {
+                continue;
+            };
+            let node = self.nodes.get_mut(name).unwrap();
+            node.clear_turn_directive();
+            node.head = anchor.after.clone();
+            node.result = anchor.result.clone();
+            node.failure_kind = None;
+            if node.pending_messages.is_empty() {
+                node.status = "completed".into();
+            } else {
+                // Only the user turn remains. Compare its result as usual.
+                node.human_instruction = true;
+                node.baseline_head = node.head.clone();
+            }
+        }
     }
 }

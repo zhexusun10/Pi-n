@@ -561,8 +561,7 @@ button.transcript-error-toggle {
   overflow-wrap: anywhere;
 }
 
-/* Code Mode shares the standard disclosure and result viewer. Inside a script
-   the steps form one compact list, without repeated card borders or shadows. */
+/* Code Mode groups standard tool cards inside the script. */
 .tool-call-card.codemode { container-type: inline-size; }
 .codemode > .tool-call-header .tool-badge { font-family: inherit; }
 .codemode .section-label { font-size: 11px; color: var(--text-secondary); }
@@ -592,9 +591,8 @@ button.transcript-error-toggle {
 }
 .codemode-filter {
   margin-inline-start: auto;
-  color: var(--status-warning-text);
+  color: var(--status-error);
 }
-.codemode-filter svg { color: var(--status-warning); }
 .codemode-filter[aria-pressed="true"] {
   background: color-mix(in srgb, currentColor 12%, transparent);
 }
@@ -602,22 +600,11 @@ button.transcript-error-toggle {
 .codemode-filter:hover, .codemode-more:hover,
 .nested-call > .tool-call-header:hover { background: var(--bg-surface-hover); }
 .codemode-steps {
-  border: var(--border-width) solid var(--border-subtle);
-  border-radius: var(--radius-compact);
-  overflow: hidden;
-}
-.codemode-steps > .card-reveal + .card-reveal { border-top: var(--border-width) solid var(--border-subtle); }
-.tool-call-card.nested-call {
-  width: 100%;
-  max-width: 100%;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 .codemode .tool-call-header { gap: 8px; }
-.nested-call > .tool-call-header { padding: 5px 8px; }
-.nested-call .tool-call-body { padding: 8px; }
 .nested-call .tool-badge { max-width: calc(100% - 50px); overflow: hidden; text-overflow: ellipsis; }
 .nested-call .tool-header-right { gap: 6px; }
 .nested-time { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
@@ -627,7 +614,7 @@ button.transcript-error-toggle {
 @container (max-width: 440px) {
   .codemode-purpose { display: none; }
   .codemode-count.compact-only { display: inline; }
-  .codemode .tool-header-right .tool-status > span {
+  .codemode .tool-header-right .tool-status:not(.error) > span {
     position: absolute;
     width: 1px;
     height: 1px;

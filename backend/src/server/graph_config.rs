@@ -61,7 +61,6 @@ pub(super) fn add_manual_node(
     service: &Arc<Service>,
 ) -> ApiResult<Snapshot> {
     // Match the source-lock -> Run-lock ordering used by Planner revisions.
-    // The source snapshot is captured atomically with the graph event.
     let repository = {
         let runtime = service.runtime.lock()?;
         if runtime.state.run_id != run_id {

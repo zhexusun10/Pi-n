@@ -53,6 +53,18 @@ fn reopen(rt: Runtime) -> Runtime {
 
 #[test]
 fn legacy_to_dag_must_keep_unpublished_result_on_followup() {
+    check_migrated_followup(|_| {});
+}
+
+#[test]
+fn legacy_to_dag_preserves_unpublished_work_across_shared_default_normalization() {
+    check_migrated_followup(|plan| plan.nodes[0].isolated_workspace = Some(false));
+    check_migrated_followup(|plan| {
+        plan.nodes.remove(1); // Removing the last choice normalizes a to false.
+    });
+}
+
+fn check_migrated_followup(revise: impl FnOnce(&mut Graph)) {
     let mut plan = graph(&["a", "b", "c", "d"], &[]);
     let (_tmp, source, mut rt) = adaptive(false, plan.clone(), true, 4);
     let mut jobs = rt.jobs().unwrap();
@@ -67,11 +79,19 @@ fn legacy_to_dag_must_keep_unpublished_result_on_followup() {
     assert!(rt.jobs().unwrap().is_empty());
     assert_eq!(rt.state.phase, "needs_attention");
     assert!(!source.join("original_work.txt").exists());
+    rt.pause(true).unwrap();
     plan.nodes[1].isolated_workspace = Some(true);
-    rt.revise_graph(plan, PlanningSummary::default()).unwrap();
+    rt.revise_graph(plan.clone(), PlanningSummary::default())
+        .unwrap();
+    revise(&mut plan);
+    if plan != rt.state.graph {
+        rt.revise_graph(plan, PlanningSummary::default()).unwrap();
+    }
     assert!(rt.state.planner_workspaces());
+    assert_eq!(rt.state.nodes["a"].status, "completed");
     rt.intervene("a", "please build on the previous result")
         .unwrap();
+    rt.pause(false).unwrap();
     let mut next = rt.jobs().unwrap();
     let mut a = next.remove(next.iter().position(|j| j.execution.node == "a").unwrap());
     prepare_private(&mut rt, &mut a);
@@ -185,6 +205,45 @@ fn private_retry_during_writeback_checks_pinned_paths_and_keeps_receipt() {
     assert_eq!(rt.state.publication.as_ref().unwrap().heads, pinned);
     deliver_batch(&mut rt);
     assert!(source.join("a.txt").exists() && !source.join("b.txt").exists());
+}
+
+#[test]
+fn standalone_retry_unblocks_new_graph_work_without_restarting_completed_children() {
+    let plan = planned(&["owner", "old"], &[], &[("owner", "old")]);
+    let (_temp, _source, mut rt) = adaptive(false, plan, true, 2);
+    for name in ["owner", "old"] {
+        let job = rt.jobs().unwrap().remove(0);
+        assert_eq!(job.execution.node, name);
+        finish_shared(&mut rt, &job, "");
+    }
+    assert!(rt.jobs().unwrap().is_empty());
+    rt.intervene("owner", "Explain this").unwrap();
+    let question = rt.jobs().unwrap().remove(0);
+    rt.finish(&question.execution, Err("transient".into()))
+        .unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+
+    let revised = planned(
+        &["owner", "old", "new", "end"],
+        &[],
+        &[("owner", "old"), ("owner", "new"), ("new", "end")],
+    );
+    rt.revise_graph(revised, PlanningSummary::default())
+        .unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.nodes["end"].status, "blocked");
+    rt.resume_node("owner").unwrap();
+    let retry = rt.jobs().unwrap().remove(0);
+    assert!(rt.state.is_standalone(&retry.execution));
+    finish_shared(&mut rt, &retry, "");
+    for name in ["new", "end"] {
+        let jobs = rt.jobs().unwrap();
+        assert_eq!(jobs.len(), 1, "{name} should be unblocked");
+        assert_eq!(jobs[0].execution.node, name);
+        finish_shared(&mut rt, &jobs[0], "");
+    }
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "completed");
 }
 
 #[test]
@@ -411,6 +470,32 @@ fn reviewer_removal_restores_undelivered_user_message() {
     );
     assert!(!next.task.contains("stale notes"));
     assert!(rt.state.nodes["owner"].pending_messages.is_empty());
+}
+
+#[test]
+fn revising_repair_target_preserves_undelivered_user_messages() {
+    let mut plan = review_graph();
+    let (_temp, _source, mut rt) = adaptive(false, plan.clone(), true, 2);
+    complete_owner(&mut rt);
+    let review = prepare_next(&mut rt, "review");
+    finish_private(&mut rt, &review, "review.txt", "obsolete notes\n<FEEDBACK>");
+    rt.drain_feedback().unwrap();
+    rt.intervene("owner", "first request").unwrap();
+    let repair = rt.jobs().unwrap().remove(0);
+    assert!(repair.task.contains("first request"));
+    rt.finish(&repair.execution, Err("preparation failed".into()))
+        .unwrap();
+    rt.intervene("owner", "second request").unwrap();
+    plan.nodes[0].task = "revised task".into();
+    rt.revise_graph(plan, PlanningSummary::default()).unwrap();
+    let mut rt = reopen(rt);
+    let next = prepare_next(&mut rt, "owner");
+    assert!(next.task.starts_with("revised task\n\n"));
+    assert!(!next.task.contains("obsolete notes"));
+    assert_eq!(next.task.matches("first request").count(), 1);
+    assert_eq!(next.task.matches("second request").count(), 1);
+    assert!(next.task.find("first request").unwrap() < next.task.find("second request").unwrap());
+    assert!(next.parent_heads.is_empty());
 }
 
 #[test]

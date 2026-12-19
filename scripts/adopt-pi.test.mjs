@@ -85,8 +85,6 @@ test('local model-data overlay overrides the baseline and keeps upstream validat
 });
 
 test('Pi package builds follow workspace dependency order', t => {
-  // Upstream's root build script builds chord before pi-telemetry even though
-  // chord depends on it; a clean offline build must order packages itself.
   const directory = mkdtempSync(join(tmpdir(), 'pi-n-pi-build-order-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const internal = (name) => `@earendil-works/${name}`;

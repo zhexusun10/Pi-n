@@ -71,7 +71,6 @@ for (const language of ["en", "zh-CN"]) {
       extension_command: { instance: "standalone", commands: [] },
       pi_extensions: { globalDirectory: "/mock", extensions: [] },
       storage_usage: { dataBytes: 1024, workspaceBytes: 0, engineBytes: 0, partial: false },
-      environment_capabilities: { platform: "windows", arch: "x86_64", nativeWorkspace: true },
     };
     const errors = [];
     let context;

@@ -101,7 +101,7 @@ pub(super) fn open_file_roots(
         return Ok(roots);
     }
 
-    // Planner writes can live only in a separate planning workspace. Only
+    // Planner writes can live in a separate planning workspace. Only
     // prefer it when the Planner is the sole owner of the path; otherwise an
     // execution may already contain a newer inherited version.
     let planner_only = !nodes.is_empty() && nodes.iter().all(|node| node == "planner");

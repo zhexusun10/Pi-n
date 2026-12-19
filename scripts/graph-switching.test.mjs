@@ -127,13 +127,12 @@ for (const reducedMotion of ["no-preference"]) {
     let context;
     try {
       context = await browser.newContext({ viewport: { width: 1280, height: 768 }, reducedMotion });
-      await context.addInitScript(({ repository, config }) => {
+      await context.addInitScript(({ repository }) => {
         localStorage.setItem("pi_n_language_v1", "en");
         localStorage.setItem("pi_n_execution_overview_v1", "1");
         localStorage.setItem("pi_n_workbench_split_ratio", "0.55");
         localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "Project", lastOpened: 1 }]));
-        localStorage.setItem("pi_n_config", JSON.stringify(config));
-      }, { repository, config });
+      }, { repository });
       await context.route("**/api/*", async route => {
         const command = new URL(route.request().url()).pathname.slice(5);
         const body = route.request().postDataJSON();
@@ -975,11 +974,10 @@ test("history Markdown images settle before first reveal and returning home stay
   let context;
   try {
     context = await browser.newContext({ viewport: { width: 1280, height: 768 } });
-    await context.addInitScript(({ repository, config }) => {
+    await context.addInitScript(({ repository }) => {
       localStorage.setItem("pi_n_language_v1", "en");
       localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "Project", lastOpened: 1 }]));
-      localStorage.setItem("pi_n_config", JSON.stringify(config));
-    }, { repository, config });
+    }, { repository });
     await context.route("**/api/*", async route => {
       const command = new URL(route.request().url()).pathname.slice(5);
       const body = route.request().postDataJSON();

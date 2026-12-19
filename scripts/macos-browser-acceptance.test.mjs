@@ -172,16 +172,14 @@ test('macOS browser drives /goal through Compile publication and a persistent Di
       };
       const bootstrap = await until(async () => { try { return await api('bootstrap'); } catch { return false; } }, 'backend startup');
       const config = { ...bootstrap.config, repository: project, model: 'browser-local/native', thinkingLevel: 'off',
-        maxParallel: 4, isolateParallelNodes: true, autoApprove: false, postTaskReview: false };
+        maxParallel: 2, autoApprove: false, postTaskReview: false };
       await api('save_config', { config });
       browser = await chromium.launch({ channel: process.env.PI_N_BROWSER_CHANNEL || 'chromium', headless: true });
       context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'en-US', reducedMotion: 'reduce' });
-      await context.addInitScript(({ project, config }) => {
+      await context.addInitScript(({ project }) => {
         localStorage.setItem('pi_n_language_v1', 'en');
-        localStorage.setItem('pi_n_plan_mode', 'graph');
-        localStorage.setItem('pi_n_config', JSON.stringify(config));
         localStorage.setItem('pi_n_projects', JSON.stringify([{ id: project, path: project, name: 'macOS acceptance', lastOpened: 1 }]));
-      }, { project, config });
+      }, { project });
       page = await context.newPage();
       page.on('pageerror', error => browserErrors.push(String(error)));
       page.on('response', response => {
@@ -192,7 +190,7 @@ test('macOS browser drives /goal through Compile publication and a persistent Di
       const composer = page.locator('.landing-screen textarea');
       await composer.waitFor({ timeout: 30_000 });
       await page.getByRole('button', { name: 'Compile', exact: true }).click();
-      // The join needs all four private inputs in the shared source.
+      // Two worker slots still require four private results before the shared join.
       await composer.fill('/goal BROWSER_MAC create four branches and combine their results');
       await composer.press('Enter');
       const approve = page.getByRole('button', { name: 'Approve', exact: true });
@@ -204,7 +202,10 @@ test('macOS browser drives /goal through Compile publication and a persistent Di
       const planned = await api('snapshot', { runId });
       assert.equal(planned.phase, 'awaiting_approval');
       assert.deepEqual(calls.filter(call => call.review).map(call => call.role), ['planner']);
+      assert.equal(planned.config.maxParallel, 2);
       assert.equal(planned.graph.nodes.length, 5);
+      assert.deepEqual(Object.fromEntries(planned.graph.nodes.map(node => [node.id, node.isolatedWorkspace])),
+        { alpha: true, beta: true, gamma: true, delta: true, join: false });
       assert.equal(planned.graph.edges.length, 4);
       await assert.rejects(readFile(join(project, 'result.txt')), { code: 'ENOENT' }, 'no node runs before approval');
       await approve.click();

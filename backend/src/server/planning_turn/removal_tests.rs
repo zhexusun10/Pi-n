@@ -201,6 +201,53 @@ fn start(service: &Arc<Service>, config: &Config) -> (Lifecycle, Turn) {
 }
 
 #[test]
+fn concurrent_planners_keep_bootstrap_and_discovery_scoped_to_their_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = primary(&temp.path().join("data"));
+    let first = config(&temp.path().join("first"));
+    let second = config(&temp.path().join("second"));
+    let (_owner, turn) = start(&service, &first);
+    let child = service_for_run(&service, &Uuid::new_v4().to_string(), true).unwrap();
+    let (_other, mut sibling) = start(&child, &second);
+    sibling.running.created_at = Some(turn.running.created_at.unwrap() + 1);
+    write_planning_summary(&sibling.directory, &sibling.running).unwrap();
+
+    let projection = || bootstrap_projection(&service, true, false, false).unwrap();
+    assert_eq!(projection().config.repository, first.repository);
+    assert_eq!(active_plannings(&service, None).unwrap().len(), 2);
+
+    // A damaged sidecar must not hide a different Run's healthy Planner.
+    fs::write(sibling.directory.join("summary.json"), b"{").unwrap();
+    let active = active_plannings(&service, Some(first.repository.clone())).unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].planning_id, turn.running.planning_id);
+    assert!(get_planning(sibling.running.planning_id, &service).is_err());
+    assert_eq!(projection().config.repository, first.repository);
+}
+
+#[test]
+fn active_planner_discovery_is_scoped_to_published_live_turns() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = primary(&temp.path().join("data"));
+    let cfg = config(temp.path());
+    let (lifecycle, turn) = start(&service, &cfg);
+    let list = |repo: &str| dispatch(&service, "list_plannings",
+        serde_json::json!({"repository":repo,"activeOnly":true})).unwrap();
+    let running = list(&cfg.repository);
+    assert_eq!(running.as_array().unwrap().len(), 1);
+    assert_eq!(running[0]["planningId"], turn.running.planning_id);
+    assert!(list("").as_array().unwrap().is_empty());
+    assert!(list(temp.path().to_str().unwrap()).as_array().unwrap().is_empty());
+    let other = primary(&temp.path().join("other"));
+    assert!(active_plannings(&other, None).unwrap().is_empty());
+    drop(lifecycle);
+    // Simulate an interrupted service: even a valid "running" sidecar is not
+    // evidence of a writer once its admission has been released.
+    assert_eq!(list_plannings(&service, None).unwrap().len(), 1);
+    assert!(list(&cfg.repository).as_array().unwrap().is_empty());
+}
+
+#[test]
 fn workspace_deletion_admission_marker_preserves_recovery_after_planning_started() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");

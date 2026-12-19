@@ -235,28 +235,19 @@
   ├── Direct（默认）──→ 单 Pi Agent（+ 默认插件）──→ 用户项目
   │
   └── Compile
-          │
-          ▼
-       Planner ──→ 执行拓扑图 ──→ Rust 编译器 ──→ 批准（自动或手动）
-                                                        │
-                                                        ▼
-                                                确定性 Rust 运行时
-                                                   ├── Pi Agent A ──┐
-                                                   ├── Pi Agent B ──┼──→ Git 工作区状态继承
-                                                   └── Pi Agent C ──┘            │
-                                                                                 ▼
-                                                                           下游执行节点
-                                                                                 │
-                                                                                 ▼
-                                                                         原子发布写回项目
-                                                                                 │
-                                                                                 ▼
-                                                                      任务后 Planner 复盘（闭环）
+        ├── 规划：Planner → 任务图 → Rust 编译器 → 批准（自动或手动）
+        ├── 执行：输入就绪且有空闲执行槽时，Rust 运行时即可启动该节点
+        │     ├── 共享节点 → 直接修改项目文件
+        │     └── 独立节点 → 保存私有快照
+        │           ├── 下游使用独立工作区 → 直接使用快照
+        │           └── 下游共享源目录 → 先写回所需的上游成果
+        ├── 所有可执行的节点都已结束 → 写回成功分支的剩余成果
+        └── 全图完成并交付 → 可选的 Planner 复盘与后续迭代
 ```
 
 1. **节点任务可独立理解** — 依赖边传递工作区成果，不传递对话。[默认 Planner](backend/resources/prompts/planner.md) 会把关键决策、具体做法和检查方法写进任务。负责集成或验收的节点还会拿到预期的端到端行为，知道各部分实现不一致时该以什么为准。[查看示例](docs/user-guide.md#what-a-node-receives)。
 2. **No Supervisor in the Execution Loop（执行循环零主管）** — Planner 编译出执行图后即彻底退出调度循环，没有居中传话、反复总结或消耗 Token 的“主管 LLM”。
-3. **Deterministic（全链路确定性）** — 依赖解析、有界并发（2–40 并发）、按节点分配工作区（独立工作区使用 macOS Seatbelt / Linux `bubblewrap` 沙箱）、重试、失效重算与原子发布全部由确定性 Rust 状态机驱动。
+3. **Deterministic（全链路确定性）** — 依赖解析、有界并发（2–40 并发）、按节点分配工作区（独立工作区使用 macOS Seatbelt / Linux `bubblewrap` 沙箱）、重试、失效重算与按需写回全部由确定性 Rust 状态机驱动。
 4. **自主闭环与有界反馈** — **Auto Approve** 与 **任务后 Planner 复盘** 默认开启，交付后自动审查仓库并推进后续迭代；开启 **启用 Feedback** 可为测试/审查节点挂载带重试预算的返工回路。
 5. **节点级恢复** — 独立工作区内，单个节点失败或暂停时，无依赖关系的分支继续执行。重试复用原会话和工作区。共享节点需要的上游成果按需写回，不必等待无关的独立分支。[恢复与重试 →](docs/user-guide.md#recover-without-starting-over)
 6. **拒绝预定义“角色扮演”** — 每个节点都是全能力的通用 Pi Coding Agent，专业化完全源于任务目标与继承的代码状态。
@@ -371,8 +362,8 @@ npm run dev
 <summary>系统依赖与平台隔离说明</summary>
 
 - **桌面端安装包：** 仅需网络与模型服务商认证。
-- **发布包与源码构建：** 需 Node.js 22.19+、Git 与 npm；源码构建另需稳定版 Rust 及本机编译工具（macOS 需 Xcode Command Line Tools；Windows 需 MSVC Build Tools）。
-- **[工作区隔离](docs/user-guide.md#choose-node-workspace-isolation)：** Compile 启动时不限制项目大小。需要独立工作区时，系统根据快照和工作区所在磁盘的可用空间调整并发数。空间不足时执行会暂停，释放空间后点击「继续」即可重新检查。macOS 使用 Seatbelt，Linux 使用 `bubblewrap` 和非特权 namespace，Windows 按目录隔离工作区，沿用当前用户的文件访问权限。
+- **源码构建：** 需 Node.js 22.19+、Git 与 npm；源码构建另需稳定版 Rust 及本机编译工具（macOS 需 Xcode Command Line Tools；Windows 需 MSVC Build Tools）。
+- **[工作区隔离](docs/user-guide.md#choose-node-workspace-isolation)：** Compile 启动时不限制项目大小。需要独立工作区时，系统根据快照和工作区所在磁盘的可用空间调整并发数。空间不足时，满足条件的共享节点仍可启动。若执行暂停，释放空间后点击「继续」即可重新检查。macOS 使用 Seatbelt，Linux 使用 `bubblewrap` 和非特权 namespace，Windows 按目录隔离工作区，沿用当前用户的文件访问权限。
 - **保持屏幕常亮：** macOS 和 Windows 客户端可在「设置 → 桌面 → 保持屏幕常亮」中开启，避免系统自动休眠导致 Agent 暂停。默认关闭。
 
 </details>

@@ -14,8 +14,8 @@ const MAX_HIGHLIGHTED_CHARS = 100_000;
 const HIGHLIGHT_CACHE_LIMIT = 64;
 const highlightCache = new Map<string, SyntaxSpan[]>();
 
-/** Fast 64-bit dual FNV-1a hash so cache keys stay ~32 bytes instead of
- * retaining up to 100 KB source strings in the JS heap. */
+/** Fast 64-bit hash so cache keys stay ~32 bytes instead of
+ * retaining source strings in the JS heap. */
 function hashText(text: string): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;

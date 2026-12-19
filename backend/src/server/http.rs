@@ -559,6 +559,9 @@ pub(super) fn handle_http_request_with_options(
                         );
                     })),
                     |run_id| {
+                        if let Some(receipt) = &stream_receipt {
+                            receipt.planner_started(run_id);
+                        }
                         #[cfg(not(feature = "fixture"))]
                         if let Some(reservation) = home.take() {
                             reservation.commit();

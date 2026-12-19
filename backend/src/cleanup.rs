@@ -481,7 +481,7 @@ pub(crate) fn validate(root: &Path, run_id: &str, manifest: &Manifest) -> Result
 /// - `protected_commits` retains Git commit objects for every non-deleted Run
 ///   so historical file-change diffs keep working after completion.
 /// - `retained_agent_views` retains bulky `agent-views/<commit>/` directories
-///   only for non-completed Runs and published managed result descriptors
+///   for non-completed Runs and published managed result descriptors
 ///   (`verify_native_inputs`), allowing completed Runs' intermediate views to
 ///   be reclaimed promptly.
 pub(crate) fn shadow_retention_for_repository(
@@ -600,9 +600,6 @@ fn latest_batch_result_is_current(state: &Snapshot) -> bool {
 }
 
 /// Explicit fixed-layout policies retain workspaces across completion.
-/// Automatic discovery policies (`automatic-lazy`) only retain workspaces when
-/// an active/failed result execution or a current published result actually
-/// bound a fixed-layout native environment (`launch.environment.is_some()`).
 pub(crate) fn retains_managed_environment_workspaces(root: &Path, state: &Snapshot) -> bool {
     let Some(policy) = state
         .config

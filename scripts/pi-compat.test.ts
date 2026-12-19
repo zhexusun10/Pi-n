@@ -1079,6 +1079,68 @@ test('codemode preserves Pi options and delivers background results with the Bas
   assert.deepEqual(charges, [usage, usage], 'the model call before launch cancellation is charged once');
 });
 
+for (const launch of ['explicit', 'steer']) test(`stopping a background codemode job keeps replay metadata and usage (${launch})`, { timeout: 15000 }, async t => {
+  const { createHarness, getToolResult } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage, fauxToolCall } = await import('../pi/packages/ai/src/index.ts');
+  t.after(installQueueIdentity());
+  const bridge = createBashTimeoutBridge('direct');
+  const started = Promise.withResolvers<void>();
+  let resultHooks = 0;
+  const harness = await createHarness({
+    initialActiveToolNames: ['codemode'],
+    extensionFactories: [pi => {
+      withBackgroundCodemode(pi, bridge, false).registerTool({
+        name: 'codemode', label: 'Script', description: 'Test sandbox', parameters: obj({ code: { type: 'string' } }),
+        async execute(_id, _args, signal) {
+          // Pi returns a final nested-call snapshot even on cancellation.
+          started.resolve();
+          await new Promise<void>(resolve => signal!.addEventListener('abort', () => resolve(), { once: true }));
+          return {
+            content: [{ type: 'text', text: 'private-output' }],
+            usage: { ...fauxAssistantMessage('').usage, input: 3, totalTokens: 3 },
+            details: { calls: [
+              { id: 'stop/1', name: 'read', args: 'private-args', status: 'ok', durationMs: 12 },
+              { id: 'stop/2', name: 'bash', args: 'private-args', status: 'cancelled', error: 'private-error', durationMs: 34 },
+            ] },
+          };
+        },
+      });
+      pi.on('tool_result', event => {
+        if (event.toolName === 'codemode') resultHooks++;
+      });
+    }],
+  });
+  t.after(async () => { await bridge.jobs?.shutdown(); harness.cleanup(); });
+  const { session } = harness;
+  await session.bindExtensions({ mode: 'rpc' });
+  let deliveries = 0;
+  session.sendCustomMessage = async () => { deliveries++; };
+  const code = launch === 'explicit' ? '// @options: {"background":true}\nreturn 1' : 'return 1';
+  harness.setResponses([
+    fauxAssistantMessage([fauxToolCall('codemode', { code }, { id: 'stop' })], { stopReason: 'toolUse' }), fauxAssistantMessage('waiting'),
+  ]);
+  const turn = session.prompt('run', { source: 'rpc' });
+  await started.promise;
+  if (launch === 'steer') bridge.jobs!.foreground.steer();
+  await turn;
+  const { jobId, fullOutputPath } = getToolResult(harness, 'codemode').details as any;
+  if (fullOutputPath) t.after(() => rmSync(fullOutputPath, { force: true }));
+  assert.ok(await bridge.jobs!.stop(jobId));
+  const entries = session.sessionManager.getBranch();
+  const stop = entries.find(entry => entry.type === 'custom' && entry.customType === 'pi-n:background-stop');
+  assert.ok(stop?.type === 'custom');
+  assert.equal(deliveries, 0);
+  assert.equal(resultHooks, 0);
+  assert.doesNotMatch(JSON.stringify(stop), /private-/);
+  const details = (stop.data as any).piNJobResult.result.details;
+  assert.equal(details.backgroundStatus, 'stopped');
+  assert.deepEqual(details.calls, [
+    { id: 'stop/1', name: 'read', status: 'ok', durationMs: 12 },
+    { id: 'stop/2', name: 'bash', status: 'cancelled', durationMs: 34 },
+  ]);
+  assert.deepEqual(entries.flatMap(entry => entry.type === 'usage' && entry.kind === 'codemode' ? [entry.usage.totalTokens] : []), [3]);
+});
+
 test('explicit background codemode filters the actual result once before logging or delivery', { timeout: 15000 }, async t => {
   const { createHarness, getMessageText, getToolResult } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
   const { fauxAssistantMessage, fauxToolCall } = await import('../pi/packages/ai/src/index.ts');

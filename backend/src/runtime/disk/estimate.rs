@@ -11,6 +11,14 @@ pub(in crate::runtime) struct Inputs {
 }
 
 impl Inputs {
+    pub(in crate::runtime) fn selected(&self, id: &str) -> bool {
+        self.heads.contains_key(id) && !self.alternatives.contains(id)
+    }
+
+    pub(in crate::runtime) fn alternative(&self, id: &str) -> bool {
+        self.alternatives.contains(id)
+    }
+
     pub fn for_batch(
         runtime: &Runtime,
         ready: &[Node],
@@ -43,7 +51,7 @@ impl Inputs {
         }
         for edge in state.graph.edges.iter().filter(|edge| !edge.feedback) {
             if let Some(heads) = nodes.get_mut(&edge.to) {
-                if state.nodes[&edge.to].standalone_followup() {
+                if state.nodes[&edge.to].pending_intent() == TurnIntent::Standalone {
                     continue;
                 }
                 can_reuse = true;
@@ -53,11 +61,16 @@ impl Inputs {
             }
         }
         for heads in nodes.values_mut() {
-            heads.retain(|head| !head.is_empty() && !state.published_heads.contains(head));
+            heads.retain(|head| state.needs_writeback(head));
         }
+        let alternatives = alternatives
+            .iter()
+            .filter(|node| nodes.contains_key(&node.id))
+            .map(|node| node.id.clone())
+            .collect();
         Self {
             heads: nodes,
-            alternatives: alternatives.iter().map(|node| node.id.clone()).collect(),
+            alternatives,
             idle: reuse::candidates(runtime),
             can_reuse,
         }

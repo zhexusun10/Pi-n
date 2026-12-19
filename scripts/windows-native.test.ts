@@ -1,5 +1,5 @@
 // Native Windows acceptance: stock Pi/Planner Bash, then the production HTTP
-// backend + pinned Pi + Git. These small Graph batches use shared source;
+// backend + pinned Pi + Git. These Graph nodes use shared source;
 // this test does not exercise private workspace composition or publication.
 // Only model responses are deterministic/local; there is no fixture engine,
 // sandbox, VM, provider credential, or external API.
@@ -54,11 +54,14 @@ test('production Windows Planner/Graph: concurrent shared-source runs, dependenc
       let text = 'Completed';
       if (planner) {
         if (results === 0) tools = [{ name: 'bash', arguments: { command: 'printf planned > planned.txt' } }];
+        // Verify both an explicit shared choice and the default for a new Planner graph.
         if (results === 1) tools = [
           { id: 'alpha', task: `${label} LEAF_ALPHA: create a.txt containing alpha using Bash.` },
           { id: 'beta', task: `${label} LEAF_BETA: create b.txt containing beta using Bash.` },
           { id: 'join', task: `${label} JOIN_BRANCHES: verify a.txt and b.txt and create joined.txt containing alpha-beta.` },
-        ].map(arguments_ => ({ name: 'edit_graph', arguments: { nodes: [arguments_] } }));
+        ].map(node => ({ name: 'edit_graph', arguments: {
+          nodes: [label === 'WIN_ONE' ? { ...node, isolatedWorkspace: false } : node],
+        } }));
         if (results === 4) tools = [
           { from: 'alpha', to: 'join' },
           { from: 'beta', to: 'join' },
@@ -164,6 +167,9 @@ test('production Windows Planner/Graph: concurrent shared-source runs, dependenc
       assert.equal(snapshot.planType, 'graph');
       assert.equal(snapshot.phase, 'awaiting_approval');
       assert.equal(snapshot.graph.nodes.length, 3);
+      for (const node of snapshot.graph.nodes) {
+        assert.equal(node.isolatedWorkspace, false, `${label} must plan ${node.id} in shared source`);
+      }
       assert.equal(snapshot.graph.edges.length, 2);
       assert.equal(await readFile(join(repository, 'planned.txt'), 'utf8'), 'planned');
       progress(`Planner ${label} ready for approval: ${snapshot.runId}`);
@@ -174,7 +180,7 @@ test('production Windows Planner/Graph: concurrent shared-source runs, dependenc
     await Promise.all(plans.map(plan => api('control', { action: 'approve', runId: plan.runId })));
     const completed = await Promise.all(plans.map(plan => until(async () => {
       const snapshot = await api('snapshot', { runId: plan.runId });
-      assert.ok(!['failed', 'publication_failed'].includes(snapshot.phase), JSON.stringify(snapshot));
+      assert.ok(!['needs_attention', 'failed', 'publication_failed'].includes(snapshot.phase), JSON.stringify(snapshot));
       return snapshot.phase === 'completed' && snapshot;
     }, `Graph ${plan.label} did not complete`)));
     for (const [index, plan] of plans.entries()) {
@@ -195,7 +201,11 @@ test('production Windows Planner/Graph: concurrent shared-source runs, dependenc
       const alpha = executions.find((execution: any) => execution.node === 'alpha');
       const beta = executions.find((execution: any) => execution.node === 'beta');
       assert.ok(alpha.startedAt <= beta.completedAt && beta.startedAt <= alpha.completedAt, 'Branches must overlap');
-      assert.equal(snapshot.isolatedWorkspaces, false, 'two-node batches use source');
+      const joinStart = snapshot.events.find((event: any) => event.type === 'started' && event.execution.node === 'join');
+      for (const parent of [alpha, beta]) {
+        const finish = snapshot.events.find((event: any) => event.type === 'finished' && event.execution_id === parent.id);
+        assert.ok(finish && joinStart && finish.sequence < joinStart.sequence, `The join waits for ${parent.node}`);
+      }
       for (const execution of executions) {
         assert.equal(resolve(execution.worktree).toLowerCase(), resolve(plan.repository).toLowerCase());
         assert.equal(execution.after, '', 'shared-source jobs do not manufacture result commits');
@@ -205,7 +215,8 @@ test('production Windows Planner/Graph: concurrent shared-source runs, dependenc
     progress('Both shared-source Graph runs completed; dependencies and direct source edits verified');
     const startWriter = async (label: string) => {
       progress(`Starting background writer ${label}`);
-      const snapshot = await api('save_graph', { graph: { originalGoal: label, nodes: [{ id: 'worker', task: `${label} LONG_RUNNING` }], edges: [] }, config: config(repositories.get(label)!) });
+      const snapshot = await api('save_graph', { graph: { originalGoal: label,
+        nodes: [{ id: 'worker', task: `${label} LONG_RUNNING`, isolatedWorkspace: false }], edges: [] }, config: config(repositories.get(label)!) });
       await api('control', { action: 'approve', runId: snapshot.runId });
       const marker = join(directory, `writer-${label}.txt`);
       try {

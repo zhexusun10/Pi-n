@@ -49,8 +49,8 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     ...Array.from({ length: 7 }, (_, index) => ({ id: `${repository}-${index}`, path: `${repository}-${index}`, name: `Project ${index}`, lastOpened: 1 })),
   ];
   const graph = { originalGoal: "Responsive layout test", nodes: [
-    { id: "first", task: "Inspect the first task" },
-    { id: "second", task: "Inspect the second task" },
+    { id: "first", task: "Inspect the first task", isolatedWorkspace: true },
+    { id: "second", task: "Inspect the second task", isolatedWorkspace: false },
   ], edges: [{ from: "first", to: "second", feedback: false }] };
   const snapshot = {
     runId: "responsive-run", config, planType: "graph", phase: "completed", approved: true, paused: false,
@@ -68,13 +68,12 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     await server.listen();
     browser = await connectOrLaunchBrowser();
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-US", reducedMotion });
-    await context.addInitScript(({ config, projects }) => {
+    await context.addInitScript(({ projects }) => {
       localStorage.setItem("pi_n_language_v1", "en");
       localStorage.setItem("pi_n_execution_overview_v1", "1");
       localStorage.setItem("pi_n_projects", JSON.stringify(projects));
-      localStorage.setItem("pi_n_config", JSON.stringify(config));
       localStorage.setItem("pi_n_workbench_split_ratio", "0.15");
-    }, { config, projects });
+    }, { projects });
     await context.route("**/api/*", async route => {
       const command = new URL(route.request().url()).pathname.slice(5);
       const body = route.request().postDataJSON();
@@ -90,7 +89,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
         case "list_plannings": case "list_files": case "list_skills": result = command === "list_plannings" ? [] : command === "list_files" ? { files: [] } : { skills: [] }; break;
         case "provider_auth": result = { providers: [], models: [], warning: null }; break;
         case "pi_extensions": result = { globalDirectory: "/mock", extensions: [] }; break;
-        case "environment_capabilities": result = { platform: "windows", arch: "x86_64", nativeWorkspace: true }; break;
+        case "storage_usage": result = { dataBytes: 1024, workspaceBytes: 0, engineBytes: 0, partial: false }; break;
         default: errors.push(`Unexpected API: ${command}`); result = null;
       }
       try { await route.fulfill({ json: { result } }); } catch { /* Navigation may abort a request. */ }
@@ -259,15 +258,15 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     });
     assert.deepEqual(dividers, { continuous: true, aligned: true, joinedRows: true,
       joinsHeader: true, joinsPublication: true, nonInteractive: true, uniformStroke: true },
-    "overview dividers span the batch area and meet adjacent rules without gaps");
+    "overview dividers span the layer list and meet adjacent rules without gaps");
     // Exercise label widths without changing the mocked run or its graph layout.
     const labelLayouts = await page.locator(".plan-batches-list").evaluate(list => {
       const rows = [...list.children];
       const labels = rows.map(row => row.querySelector(".plan-batch-label"));
       const original = labels.map(label => label.textContent);
       try {
-        return [["批次 1", "批次 2"], ["批次 9", "批次 10"],
-          ["Batch 9", "Batch 10"], ["Batch 99", "Batch 100"]].map(texts => {
+        return [["第 1 层", "第 2 层"], ["第 9 层", "第 10 层"],
+          ["Layer 9", "Layer 10"], ["Layer 99", "Layer 100"]].map(texts => {
           labels.forEach((label, index) => { label.textContent = texts[index]; });
           const bounds = list.getBoundingClientRect();
           const cells = rows.map((row, index) => {
@@ -293,10 +292,10 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     });
     for (const layout of labelLayouts) {
       assert.ok(layout.separated && layout.aligned && layout.fits && layout.uniformStroke,
-        `batch labels retain padding beside a continuous, uniformly thin divider: ${JSON.stringify(layout)}`);
+        `layer labels retain padding beside a continuous, uniformly thin divider: ${JSON.stringify(layout)}`);
     }
     assert.ok(labelLayouts[1].width > labelLayouts[0].width && labelLayouts[3].width > labelLayouts[2].width,
-      "the shared label column grows with two- and three-digit batch numbers");
+      "the shared label column grows with two- and three-digit layer numbers");
     const storedRatio = await page.evaluate(() => localStorage.getItem("pi_n_workbench_split_ratio"));
 
     // The graph canvas has its own sizing container. Both the workbench and

@@ -84,6 +84,15 @@ export const suites = {
     steps: [['scripts/cargo.mjs', 'test', '--manifest-path', 'crates/host/Cargo.toml', '--lib'],
       cargo('test', '--no-default-features', '--features', 'fixture')],
   },
+  'compile-scheduling': {
+    description: 'Compile node dispatch, workspace placement, write-back, feedback and retry (Rust fixtures, Git, Node and Python).',
+    steps: [cargo('test', '--locked', '--no-default-features', '--features', 'fixture', '--lib', '--',
+      'workspace_policy::planner_workspaces::', 'batch_workspace_tests::driver_dag_',
+      'environment::tests::dag_', 'publication_driver::tests::dag_merger_',
+      'legacy_batch_checkpoint_replays_a_standalone_turn_before_retry',
+      'old_dag_checkpoints_require_replay',
+      'runtime_pipeline_failure_kind', '--test-threads=2')],
+  },
   pi: {
     description: 'Pinned Pi verification, setup helpers, transport and SDK compatibility.',
     steps: [

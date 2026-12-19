@@ -3,11 +3,11 @@ import { isManagedAttachmentPath } from "../utils/attachmentPath";
 import { DesktopBackendError, fetchApi, getTauriInvoke, isCurrentApiResponse, isTauriDesktop, probeDesktopBackendError, resolveBackendBaseUrl } from "./apiBase";
 import { invalidateTranscriptCaches } from "./transcriptCache";
 import { ApiRequestError, requestPolicy, jsonRequest, observeApiResponse, requestHeaders, responseError, recoverOperationResponse, retryLookupRead } from "./apiClient";
-import type { ApiCommand, ExecutionOutputPage, PlanningOutputPage, OperationStatus, ConversationSearchResponse, StorageUsage } from "./apiContract.generated";
+import type { ApiCommand, ExecutionOutputPage, PlanningOutputPage, OperationOutcome, OperationStatus, ConversationSearchResponse, StorageUsage } from "./apiContract.generated";
 import { validateSnapshot } from "./snapshotDelta";
 import { createRunQueries } from "./runQueries";
 import { createRunControl } from "./runControls";
-import { RequestTimeoutError, withRequestTimeout } from "./requestTimeout";
+import { combineAbortSignals, RequestTimeoutError, withRequestTimeout } from "./requestTimeout";
 import type { Bootstrap, Config, GitBranchStatus, FileChangeSummary, Graph, HostPreflight, ManualNodeRequest, OpenWorkspaceFileRequest, Plan, PlanMode, PlanningSummary, ReplyCheckpoint, WorkspaceDirectory, SkillItem, Snapshot } from "../types";
 
 const filesCache = new Map<string, string[]>();
@@ -74,6 +74,19 @@ async function request<T>(command: ApiCommand, body: Record<string, unknown> = {
       operationKey: typeof body.requestId === "string" ? `${command}:${body.runId ?? ""}:${body.requestId}` : undefined,
       validate: result => normalizeSnapshotResult(result as T),
       revalidateReplay: refreshReplayedResult,
+      recoverProjection: async (outcome, deadline) => {
+        const { runId, projection } = outcome;
+        if (runId !== null && (typeof runId !== "string" || !runId)) throw new Error("Invalid operation Run");
+        if (typeof body.runId === "string" && body.runId && runId !== body.runId && command !== "branch_conversation") {
+          throw new Error(t("执行记录与请求不匹配"));
+        }
+        if (projection === "bootstrap" && command === "save_config") {
+          const bootstrap = await request<Bootstrap>("bootstrap", {}, deadline);
+          return (runId ? { ...bootstrap, snapshot: await runtimeService.snapshotForRun(runId, deadline) } : bootstrap) as T;
+        }
+        if (projection !== "snapshot" || !runId || !mutatesSnapshot) throw new Error("Invalid operation projection");
+        return await runtimeService.snapshotForRun(runId, deadline) as T;
+      },
     });
   } catch (error) {
     if (error instanceof ApiRequestError && error.code === "RUN_NOT_FOUND" && typeof body.runId === "string" && body.runId) {
@@ -209,7 +222,20 @@ export const runtimeService = {
     // A silent SSE response may still have a running writer. Keep ownership
     // of this submission and show its durable log until its receipt settles.
     let followingLog = false;
-    const followPending = async () => {
+    const receiptRun = (id: unknown) => {
+      if (typeof id !== "string" || !id || (revisionRunId && id !== revisionRunId) || (startedRunId && id !== startedRunId)) {
+        throw new Error("Invalid planning receipt Run");
+      }
+      return id;
+    };
+    const confirmAdmission = (runId: string) => {
+      if (startedRunId || signal?.aborted) return;
+      startedRunId = runId;
+      onEvent({ type: "run_started", runId });
+    };
+    const followPending = async (admittedRunId?: string) => {
+      if (signal?.aborted) return;
+      if (admittedRunId) confirmAdmission(receiptRun(admittedRunId));
       if (!startedRunId || followingLog || signal?.aborted) return;
       const snapshot = await runtimeService.snapshotForRun(startedRunId, signal).catch(() => null);
       const planning = snapshot?.planning;
@@ -219,44 +245,56 @@ export const runtimeService = {
       followingLog = true;
       onEvent({ type: "planning_recovery", runId: startedRunId, planningId: planning.planningId });
     };
-    const completeFromReceipt = async (response: Response): Promise<Snapshot> => {
-      const body = await response.json();
+    const completeFromReceipt = async (receipt: Response | OperationOutcome): Promise<Snapshot> => {
+      let runId: string;
+      if (receipt instanceof Response) {
+        const body = await receipt.json();
+        if (signal?.aborted) throw signal.reason;
+        if (!receipt.ok) {
+          // A turn may already have failed by the first lookup. Only an
+          // admitted failure has a saved planning identity, unlike a rejection.
+          const admitted = body?.summary?.runId ?? body?.runId;
+          if (admitted && body?.planningId) confirmAdmission(receiptRun(admitted));
+          onEvent({ type: "error", error: body?.error, planningId: body?.planningId, summary: body?.summary });
+          throw responseError(body, receipt.status, requestId, operationId);
+        }
+        runId = receiptRun(normalizeSnapshot(body?.result?.snapshot).runId);
+      } else {
+        runId = receiptRun(receipt.projection === "planner" ? receipt.runId : null);
+      }
+      const fresh = await runtimeService.snapshotForRun(runId, signal).catch(error => {
+        // A failed read cannot undo a confirmed write. Keep the conversation
+        // available to the normal poller, but never resurrect a deleted Run.
+        if (!(error instanceof RunNotFoundError)) confirmAdmission(runId);
+        throw error;
+      });
       if (signal?.aborted) throw signal.reason;
-      if (!response.ok) {
-        onEvent({ type: "error", error: body?.error, planningId: body?.planningId, summary: body?.summary });
-        throw responseError(body, response.status, requestId, operationId);
-      }
-      const snapshot = normalizeSnapshot(body?.result?.snapshot);
-      if (!snapshot.runId || (revisionRunId && snapshot.runId !== revisionRunId) ||
-          (startedRunId && snapshot.runId !== startedRunId)) {
-        throw new Error("Invalid planning receipt Run");
-      }
-      const fresh = await runtimeService.snapshotForRun(snapshot.runId, signal);
       historyRequests.clear();
       onEvent({ type: "complete", snapshot: fresh });
       return fresh;
     };
-    const recoverInterruptedStream = async (error: unknown): Promise<Snapshot> => {
+    const recoverInterruptedStream = async (error: unknown, stream?: Response): Promise<Snapshot> => {
       const recovered = !signal?.aborted && operationId
         ? await recoverOperationResponse(operationId, signal, followPending) : null;
       if (signal?.aborted) throw signal.reason ?? error;
       if (recovered) return completeFromReceipt(recovered);
-      if (isTauriDesktop() && isCurrentApiResponse(response)) error = await probeDesktopBackendError(error, signal) ?? error;
+      if (stream && isTauriDesktop() && isCurrentApiResponse(stream)) error = await probeDesktopBackendError(error, signal) ?? error;
       if (error instanceof Error && Object.isExtensible(error)) Object.assign(error, { requestId, operationId, outcomeUnknown: true });
       throw error;
     };
+    // The operation may already have been accepted before the SSE headers
+    // reach us. Bound that wait too, but never replay the submission.
+    const idleMessage = t("规划连接长时间未收到心跳，请刷新检查规划记录。");
+    const idleMs = 45_000;
     let response: Response;
     try {
-      response = await fetchApi("/api/plan_goal_stream", {
-        method: "POST", headers, body: JSON.stringify(streamBody), signal,
-      });
+      response = await withRequestTimeout(deadline => fetchApi("/api/plan_goal_stream", {
+        // Keep caller cancellation connected to the response body even after
+        // the header deadline is cleared (including JSON receipt responses).
+        method: "POST", headers, body: JSON.stringify(streamBody), signal: combineAbortSignals(deadline, signal),
+      }), idleMs, idleMessage, signal);
     } catch (error) {
-      const recovered = !signal?.aborted && operationId ? await recoverOperationResponse(operationId, signal) : null;
-      if (recovered) response = recovered;
-      else {
-        if (error instanceof Error && Object.isExtensible(error)) Object.assign(error, { requestId, operationId, outcomeUnknown: true });
-        throw error;
-      }
+      return recoverInterruptedStream(error);
     }
 
     observeApiResponse(response);
@@ -273,7 +311,6 @@ export const runtimeService = {
       throw new Error(t("浏览器不支持流式响应读取"));
     }
 
-    const idleMessage = t("规划连接长时间未收到心跳，请刷新检查规划记录。");
     const decoder = new TextDecoder();
     let partialLine = "";
     let skipLF = false;
@@ -286,9 +323,9 @@ export const runtimeService = {
           // The server sends a comment every 15s even while a model or tool
           // is silent. Any bytes, including a partial UTF-8 character, reset
           // this deadline. The finally block cancels the old reader on timeout.
-          chunk = await withRequestTimeout(() => reader.read(), 45_000, idleMessage, signal);
+          chunk = await withRequestTimeout(() => reader.read(), idleMs, idleMessage, signal);
         } catch (readError) {
-          return recoverInterruptedStream(readError);
+          return recoverInterruptedStream(readError, response);
         }
         const { done: completed, value } = chunk;
         if (completed) break;
@@ -347,7 +384,7 @@ export const runtimeService = {
           }
         }
       }
-      return recoverInterruptedStream(new Error(t("规划连接已结束，但未收到完成结果。请刷新检查规划记录后重试。")));
+      return recoverInterruptedStream(new Error(t("规划连接已结束，但未收到完成结果。请刷新检查规划记录后重试。")), response);
     } finally {
       void reader.cancel().catch(() => { });
       reader.releaseLock();
@@ -452,6 +489,8 @@ export const runtimeService = {
       "get_planning_output", { planningId, role, ranges }, signal),
   getPlanning: (planningId: string, signal?: AbortSignal) => request<PlanningSummary>("get_planning", { planningId }, signal),
   listPlannings: (repository?: string, signal?: AbortSignal) => request<PlanningSummary[]>("list_plannings", repository ? { repository } : {}, signal),
+  activePlannings: (repository: string, signal?: AbortSignal) =>
+    request<PlanningSummary[]>("list_plannings", { repository, activeOnly: true }, signal),
   searchConversations: (
     repository: string,
     query: string,

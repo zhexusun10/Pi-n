@@ -704,11 +704,7 @@ test("expanded thinking card keeps its streaming glow until smooth typing finish
 });
 
 for (const reducedMotion of ["no-preference"]) {
-  test(`resolving an auto route keeps a Planner reader where they scrolled to (${reducedMotion})`, { timeout: 30_000 }, async () => {
-    // Auto routing renders the Planner pane while the route is still undecided.
-    // Folding the raw route into the conversation key turned the Partitioner's
-    // answer into a view switch that dropped the reader's position and follow
-    // state, snapping a historical read back to the newest row.
+  test(`resolving a route keeps a Planner reader where they scrolled to (${reducedMotion})`, { timeout: 30_000 }, async () => {
     const { context, page, errors } = await fixture("plannerRoute", undefined, reducedMotion);
     try {
       await page.locator(".conversation-ready").waitFor();

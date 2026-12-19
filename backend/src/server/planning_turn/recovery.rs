@@ -10,8 +10,8 @@ pub(super) fn record_failure(
     if let Err(error) = write_planning_summary(&turn.directory, &summary) {
         eprintln!("Cannot persist planning failure: {error}");
     }
-    // Planner writes already live in source. Only a new private batch
-    // snapshots them; recovery checks the retained Run without a source lock.
+    // Planner writes already live in source. Fresh snapshots capture them
+    // at dispatch; recovery checks the retained Run without a source lock.
     if !turn.input.kind.initial() && turn.workspace_selected {
         if let Err(error) = validate_retained_run(lifecycle) {
             lifecycle.keep_paused();

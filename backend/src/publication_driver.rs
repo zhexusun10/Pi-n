@@ -72,14 +72,21 @@ pub(super) fn merger_query(state: &Snapshot) -> String {
 }
 
 fn handoff_merger_query(state: &Snapshot) -> Option<String> {
-    if state.batch_handoff.is_none()
-        || (state.pending_feedback.is_empty()
-            && state.graph.nodes.iter().all(|node| {
-                state
-                    .nodes
-                    .get(&node.id)
-                    .is_some_and(|node| node.status == "completed")
-            }))
+    let handoff = state.batch_handoff.as_ref()?;
+    if let Some(consumers) = &handoff.consumers {
+        // The same producers can feed private jobs already in flight and
+        // shared readers outside the ranked window. Neither requested this merge.
+        return (!consumers.is_empty())
+            .then(|| handoff_objective(state, consumers.iter().map(String::as_str).collect()));
+    }
+    // Historical receipts did not name readers. Infer them from the topology.
+    if state.pending_feedback.is_empty()
+        && state.graph.nodes.iter().all(|node| {
+            state
+                .nodes
+                .get(&node.id)
+                .is_some_and(|node| node.status == "completed")
+        })
     {
         return None;
     }
@@ -180,6 +187,26 @@ fn handoff_merger_query(state: &Snapshot) -> Option<String> {
             }
         }
     }
+    if state.planner_workspaces() {
+        targets = state
+            .graph
+            .nodes
+            .iter()
+            .filter(|node| {
+                targets.contains(node.id.as_str())
+                    && node.isolated_workspace != Some(true)
+                    && state
+                        .nodes
+                        .get(&node.id)
+                        .is_some_and(|s| matches!(s.status.as_str(), "waiting" | "dirty"))
+            })
+            .map(|node| node.id.as_str())
+            .collect();
+    }
+    Some(handoff_objective(state, targets))
+}
+
+fn handoff_objective(state: &Snapshot, targets: BTreeSet<&str>) -> String {
     let tasks: Vec<_> = state
         .graph
         .nodes
@@ -192,7 +219,7 @@ fn handoff_merger_query(state: &Snapshot) -> Option<String> {
         objective.push_str("\n\nDownstream workspace objectives:\n\n");
         objective.push_str(&tasks.join("\n\n"));
     }
-    Some(objective)
+    objective
 }
 
 /// A missing saved prompt must use the execution's launch context, even after
@@ -470,6 +497,7 @@ mod tests {
             .collect();
         snapshot.batch_handoff = Some(BatchHandoff {
             recovery_execution_ids: vec![],
+            consumers: None,
         });
         snapshot.publication = Some(Publication {
             repository: "/source".into(),
@@ -481,6 +509,35 @@ mod tests {
             completed_at: None,
         });
         snapshot
+    }
+
+    #[test]
+    fn dag_merger_objective_uses_only_the_readers_of_this_receipt() {
+        let mut state = handoff_state();
+        for node in &mut state.graph.nodes {
+            node.isolated_workspace = Some(!matches!(node.id.as_str(), "qa" | "later"));
+        }
+        state.graph.edges.push(Edge {
+            from: "left".into(),
+            to: "unrelated".into(),
+            feedback: false,
+        });
+        // This private consumer started before right was ready. Even a DAG
+        // receipt from before consumer IDs were recorded must exclude it.
+        state.nodes.get_mut("unrelated").unwrap().status = "running".into();
+        assert!(!merger_query(&state).contains("Node unrelated:"));
+
+        state.graph.edges.push(Edge {
+            from: "right".into(),
+            to: "later".into(),
+            feedback: false,
+        });
+        state.batch_handoff.as_mut().unwrap().consumers = Some(vec!["qa".into()]);
+        let query = merger_query(&state);
+        assert!(query.contains("Node qa:"));
+        assert!(!query.contains("Node unrelated:") && !query.contains("Node later:"));
+        state.batch_handoff.as_mut().unwrap().consumers = Some(vec![]);
+        assert!(merger_query(&state).starts_with(&state.graph.original_goal));
     }
 
     #[test]
@@ -681,6 +738,7 @@ mod tests {
         }
         append(EventKind::BatchHandoffRequested {
             recovery_execution_ids: vec![],
+            consumers: Some(vec!["qa".into()]),
         });
         append(EventKind::PublicationStarted {
             repository: "/source".into(),

@@ -11,7 +11,6 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { removeSandboxMasks } from './fixtures/sandbox-masks.mjs';
-import { privateGraph } from './fixtures/current-run.mjs';
 
 const root = resolve('.');
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -26,7 +25,7 @@ const delay = (ms: number) => new Promise(completed => setTimeout(completed, ms)
 
 // Real Pi processes make the Windows production path roughly twice as slow
 // as local runs; keep headroom so host load is not reported as a hang.
-test('production Planner writes source directly; legacy private Runs retain node and publication Mergers', { timeout: 600000 }, async () => {
+test('production Planner writes source directly and private nodes resolve fan-in and publication conflicts', { timeout: 600000 }, async () => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'pi-n-merger-')));
   const agent = join(directory, 'agent');
   const data = join(directory, 'data');
@@ -40,8 +39,7 @@ test('production Planner writes source directly; legacy private Runs retain node
     '-c', 'core.longpaths=true', '-c', 'commit.gpgsign=false', '-c', 'user.name=Test', '-c', 'user.email=test@localhost', ...args,
   ], { cwd: repository, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   // Exercise Windows' canonical extended prefix through the real HTTP/CLI path.
-  // The post-task Planner review is a Planning turn accepted by its own harness; this
-  // deterministic local model must only answer the Merger/node turns under test, so
+  // The post-task Planner review is a Planning turn accepted by its own harness;
   // the review would otherwise write the source out from under these assertions.
   const config = (repository: string) => ({ repository: toNamespacedPath(repository), model: 'merger-test/native', thinkingLevel: 'off', maxParallel: 2, maxFeedback: 1, autoApprove: false, postTaskReview: false });
   const modelServer = createServer(async (request, response) => {
@@ -89,12 +87,16 @@ test('production Planner writes source directly; legacy private Runs retain node
             response.end(JSON.stringify({ error: { message: 'Simulated planner turn failure' } }));
             return;
           }
-          tool = { name: 'edit_graph', arguments: { nodes: [{ id: revision ? 'late' : 'verify',
+          tool = { name: 'edit_graph', arguments: { nodes: [{ id: revision ? 'late' : 'verify', isolatedWorkspace: false,
             task: `${label} ${revision ? 'VERIFY_PLANNER_REVISION' : 'VERIFY_PLANNER_SOURCE'}` }] } };
         } else if (revision && turnResults.length === 2) {
           tool = { name: 'edit_graph', arguments: { edges: [{ from: 'verify', to: 'late' }] } };
         }
       } else if (merger) {
+        if (!continuation) {
+          assert.equal((await readFile(join(scenario.repository, 'shared.txt'), 'utf8')).trim(), 'base',
+            'neither conflicting private result may appear in source before resolution');
+        }
         const system = messages.filter((message: any) => message.role === 'system')
           .map((message: any) => JSON.stringify(message.content)).join('\n');
         assert.ok(system.includes('You are a coding assistant.'), 'Merger must retain the default coding prompt');
@@ -279,16 +281,20 @@ test('production Planner writes source directly; legacy private Runs retain node
         }
         initial = await api('plan_goal', { goal: `${label} plan a verification task`, mode: 'graph', config: config(repository) });
         assert.equal(initial.phase, 'awaiting_approval');
+        assert.equal(initial.graph.nodes[0].isolatedWorkspace, false);
         assert.equal((await readFile(join(repository, 'shared.txt'), 'utf8')).trim(), 'planner change');
         assert.equal(initial.planning.roles.merger, undefined, 'source-native planning needs no publication Merger');
       } else {
         const nodes = [{ id: 'left', task: `${label} WRITE_LEFT` }, { id: 'right', task: `${label} WRITE_RIGHT` }];
         if (kind === 'node') nodes.push({ id: 'join', task: `${label} VERIFY_RESOLUTION` });
-        // Keep historical node-Merger coverage: new adaptive batches deliver
-        // private results before downstream dispatch rather than at its fan-in.
-        initial = await privateGraph(api, data, { config: config(repository), graph: { originalGoal: label, nodes,
+        // A private join composes both parent heads before publication.
+        // Independent terminals meet for the first time during publication.
+        initial = await api('save_graph', { config: config(repository), graph: { originalGoal: label,
+          nodes: nodes.map(node => ({ ...node, isolatedWorkspace: true })),
           edges: kind === 'node' ? [{ from: 'left', to: 'join', feedback: false },
             { from: 'right', to: 'join', feedback: false }] : [] } });
+        assert.equal(initial.phase, 'awaiting_approval');
+        assert.ok(initial.graph.nodes.every((node: any) => node.isolatedWorkspace === true));
       }
       await api('control', { action: 'approve', runId: initial.runId });
       const state = await until(async () => {
@@ -302,6 +308,13 @@ test('production Planner writes source directly; legacy private Runs retain node
       else assert.ok(requests.includes(`${label}:merger:completed`));
       const merger = kind === 'planner' ? undefined : state.mergers[0];
       if (kind !== 'planner') {
+        assert.ok(state.executions.every((execution: any) => normalize(execution.worktree) !== normalize(repository)));
+        const publications = state.events.filter((event: any) => event.type === 'publication_started');
+        assert.equal(publications.length, fail ? 0 : 1, 'private-only graphs deliver successful terminal branches at settlement');
+        if (kind === 'node' && !fail) {
+          const join = state.executions.find((execution: any) => execution.node === 'join');
+          assert.ok(state.publication.heads.includes(join.after), 'the write-back includes the resolved join');
+        }
         assert.equal(state.mergers.length, 1);
         assert.equal(merger.node, kind === 'node' ? 'merge:join' : 'merger');
         assert.equal(merger.status, fail ? 'failed' : 'completed');
@@ -325,7 +338,7 @@ test('production Planner writes source directly; legacy private Runs retain node
         assert.equal((await readFile(join(repository, 'shared.txt'), 'utf8')).trim(), kind === 'planner' ? 'planner change' : 'resolved');
         if (kind !== 'publication') assert.equal(await readFile(join(repository, 'verified.txt'), 'utf8'), 'verified');
         if (kind === 'planner') {
-          assert.equal(state.isolatedWorkspaces, false);
+          assert.ok(state.executions.every((execution: any) => normalize(execution.worktree) === normalize(repository) && execution.after === ''));
           assert.equal(state.publication, null, 'shared-source results are already visible');
         } else assert.equal(state.publication.status, 'completed');
         if (kind === 'publication') {
@@ -355,7 +368,9 @@ test('production Planner writes source directly; legacy private Runs retain node
           assert.equal(git(repository, 'rev-parse', 'HEAD'), originalHead);
           assert.equal(git(repository, 'log', '--format=%s', `${originalHead}..HEAD`), '');
           assert.equal(git(repository, 'for-each-ref', '--format=%(refname)', 'refs/pi-n'), '');
-          for (const execution of state.executions) assert.throws(() => git(repository, 'cat-file', '-e', `${execution.after}^{commit}`));
+          for (const execution of state.executions) {
+            if (execution.after) assert.throws(() => git(repository, 'cat-file', '-e', `${execution.after}^{commit}`));
+          }
           assert.ok(git(repository, 'status', '--porcelain').includes('shared.txt') || git(repository, 'status', '--porcelain').includes('verified.txt'));
         } else {
           await assert.rejects(readFile(join(repository, '.git')), /ENOENT/);
@@ -385,6 +400,8 @@ test('production Planner writes source directly; legacy private Runs retain node
           return current.phase === 'completed' && current.nodes.late?.status === 'completed' && current;
         });
         assert.equal(revised.base, state.base, 'approval is immutable');
+        assert.deepEqual(revised.graph.nodes.map((node: any) => node.isolatedWorkspace), [false, false]);
+        assert.ok(revised.executions.every((execution: any) => normalize(execution.worktree) === normalize(repository) && execution.after === ''));
         // Shared-source revisions retain the graph and read current files at
         // dispatch; neither Git nor plain sources manufacture snapshot heads.
         assert.ok(revised.events.some((event: any) => event.type === 'graph_revised'));

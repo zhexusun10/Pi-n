@@ -30,13 +30,24 @@ impl Config {
 }
 
 impl Runtime {
-    /// Graph Runs select workspaces per batch.
     pub(crate) fn batch_workspaces(&self) -> bool {
         !self.is_serial()
     }
 
     pub(crate) fn shared_source_workspace(&self) -> bool {
         self.batch_workspaces() && self.state.isolated_workspaces == Some(false)
+    }
+
+    /// A migrated node keeps its unpublished work even if a later edit
+    /// spells the implicit shared default as false. A real placement change
+    /// invalidates the old head; otherwise only delivery releases it.
+    pub(super) fn dag_private_workspace(&self, node: &Node) -> bool {
+        node.isolated_workspace == Some(true)
+            || self.state.nodes[&node.id]
+                .head
+                .as_ref()
+                .is_some_and(|head| self.state.needs_writeback(head))
+            || self.retained_private_continuation(&node.id).is_some()
     }
 
     /// One decision for both ready-group filtering and actual dispatch.
@@ -56,6 +67,21 @@ impl Runtime {
         let dag = self.state.planner_workspaces();
         (self.batch_workspaces()
             && self.state.executions.iter().any(|execution| {
+                // A manual resolution belongs to the pending retry. Protect
+                // its directory from sibling handoffs until that node resumes.
+                if dag && execution.status == "resolved"
+                    && !self.state.superseded_execution_ids.contains(&execution.id)
+                {
+                    return Some(execution.node.as_str()) != owner
+                        && Self::same_workspace_path(Path::new(&execution.worktree), path)
+                        && self
+                            .state
+                            .workspace_owner(execution)
+                            .is_some_and(|e| e.id == execution.id)
+                        && self
+                            .retained_private_continuation(&execution.node)
+                            .is_some_and(|e| e.id == execution.id);
+                }
                 // Superseding an unfinished attempt does not restore the seal
                 // of the previous owner, even when it was the same node.
                 if dag
@@ -288,7 +314,7 @@ impl Runtime {
         parents.iter().any(|parent| {
             (dag || self.state.private_batch.contains(parent))
                 && self.state.nodes[parent].head.as_ref().is_some_and(|head| {
-                    !head.is_empty() && !self.state.published_heads.contains(head)
+                    self.state.needs_writeback(head)
                 })
         })
     }
@@ -670,6 +696,7 @@ impl Runtime {
                 self.emit_outputs(vec![
                     EventKind::BatchHandoffRequested {
                         recovery_execution_ids: vec![],
+                        consumers: None,
                     },
                     EventKind::PublicationStarted {
                         repository: repository.to_string_lossy().into_owned(),
@@ -707,9 +734,8 @@ impl Runtime {
         Ok(Some(repository))
     }
 
-    /// All adaptive batches use one completion/review path, independent of
-    /// whether the final batch needed publication. Human-only follow-ups do not
-    /// trigger review; mixed follow-up/new-work batches still do.
+    /// Review requires the whole graph to settle, with or without write-back.
+    /// Standalone follow-ups alone do not trigger it; new graph work does.
     pub(crate) fn take_shared_workspace_review(&mut self) -> Result<Option<Config>, String> {
         if !self.batch_workspaces()
             || self.state.phase != "completed"

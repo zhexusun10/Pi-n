@@ -93,7 +93,7 @@ impl Runtime {
                 }
             }
             parent_heads
-                .retain(|head| !head.is_empty() && !self.state.published_heads.contains(head));
+                .retain(|head| self.state.needs_writeback(head));
         }
         if request.target == DispatchTarget::SharedSource
             && !parent_heads.is_empty()
@@ -177,7 +177,7 @@ impl Runtime {
             },
             copy_from_workspace: workspace.copy_from,
             history_edit: state.edit_execution_id.is_some(),
-            feedback_source: !state.standalone_followup()
+            feedback_source: state.pending_intent() == TurnIntent::Graph
                 && self
                     .state
                     .graph

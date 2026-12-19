@@ -39,7 +39,7 @@ pub(crate) mod feedback_input;
 mod output_buffer;
 mod source_write_gate;
 mod tool_output;
-pub(crate) use tool_output::project_session_read_image;
+pub(crate) use tool_output::{project_background_end, project_session_read_image};
 
 pub(crate) use source_write_gate::{
     wait_for_source_writers_with_budget, INITIAL_SOURCE_WRITE_WAIT,
@@ -1285,7 +1285,7 @@ fn run_pi_with_timeout(
     }
     // Runtime-owned bytecode policy. Applied after caller-supplied bindings so a
     // project/launch variable cannot re-enable interpreter caches inside the
-    // project tree that `stage_scoped` will then force-collect into Git.
+    // project tree.
     command.env("PYTHONDONTWRITEBYTECODE", "1");
     // The host owns the instance identity. Never inherit another agent's role
     // or directory mapping from the parent process or role-specific overrides.
@@ -2151,8 +2151,7 @@ fn run_turn(
                         if let Some(bridge) = file_evidence.as_mut().filter(|_| tool == "bash") {
                             bridge.finish_background(id);
                         }
-                        event["type"] = "tool_execution_end".into();
-                        event["toolName"] = tool.into();
+                        project_background_end(event, tool);
                     } else if allow_background && background.is_intermediate(event) {
                         continue;
                     }
@@ -2213,7 +2212,8 @@ fn run_turn(
         let mut end = serde_json::json!({
             "type":"tool_execution_end", "toolName":tool, "toolCallId":id,
             "isError":true, "piNReceivedAt":crate::model::now(),
-            "result":{"content":[{"type":"text","text":"Background job interrupted before reporting its result."}]}
+            "result":{"details":{"backgroundStatus":"stopped"},
+                "content":[{"type":"text","text":"Background job interrupted before reporting its result."}]}
         });
         if let Some(bridge) = file_evidence.as_mut().filter(|_| tool == "bash") {
             bridge.finish_background(id);

@@ -227,7 +227,33 @@ pub enum OperationState {
 pub struct OperationStatus {
     pub operation_id: String,
     pub state: OperationState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pending_run_id: Option<String>,
     pub response: Option<OperationResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub outcome: Option<OperationOutcome>,
+}
+
+/// Only these response shapes can be reconstructed from authoritative reads.
+/// A successful write with other return data must never be fabricated.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationProjection {
+    Snapshot,
+    Planner,
+    Bootstrap,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationOutcome {
+    pub status: u16,
+    pub run_id: Option<String>,
+    pub planning_id: Option<String>,
+    pub projection: Option<OperationProjection>,
+    pub error_info: Option<ApiErrorInfo>,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -329,6 +355,8 @@ pub(crate) fn render_typescript(policies: BTreeMap<&str, BTreeMap<&str, RequestP
         ConversationSearchResponse::decl(),
         OperationResponse::decl(),
         OperationState::decl(),
+        OperationProjection::decl(),
+        OperationOutcome::decl(),
         OperationStatus::decl(),
         PlannerOutputFrame::decl(),
         RequestPolicy::decl(),

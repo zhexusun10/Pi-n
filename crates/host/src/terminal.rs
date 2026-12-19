@@ -68,7 +68,7 @@ pub struct TerminalSessionInfo {
 pub struct TerminalOutputEvent {
     pub session_id: String,
     /// Standard base64-encoded raw bytes from the PTY so multi-byte UTF-8 and
-    /// ANSI control sequences are never split or corrupted in transit.
+    /// ANSI control sequences are never corrupted in transit.
     pub data: String,
 }
 

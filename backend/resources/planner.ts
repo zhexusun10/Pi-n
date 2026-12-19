@@ -639,7 +639,7 @@ export default function piNPlanner(pi: ExtensionAPI) {
       throwIfAborted();
       const snapshot = await plannerToolSnapshot(id, "revisionContext", signal);
       const revision = snapshot?.revisionContext;
-      // A private batch can become protected after this turn has launched.
+      // Running source writers and newly delivered results can become protected mid-turn.
       const unremovableNodes = snapshot?.unremovableNodes ?? initialUnremovableNodes;
       throwIfAborted();
       const previousGraph = readCandidate();

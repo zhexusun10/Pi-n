@@ -117,7 +117,7 @@ test("Planner details show the backend-selected cwd for every turn", { timeout: 
   } finally { await context.close(); }
 });
 
-test("private batch progress includes capped and failed peers until the whole visible batch publishes", { timeout: 30_000 }, async () => {
+test("legacy private batch progress includes capped and failed peers until the whole visible batch publishes", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await newPage(route => route.fulfill({ json: { result: {} } }));
   const members = ["a", "b", "c", "d", "e"];
   const nodes = Object.fromEntries([...members, "child"].map(name => [name,
@@ -135,6 +135,7 @@ test("private batch progress includes capped and failed peers until the whole vi
     const overview = page.locator(".plan-summary-card");
     const status = overview.getByRole("status");
     await status.getByText("Current private batch: 2/5 completed; publish after all succeed.", { exact: true }).waitFor();
+    assert.deepEqual(await overview.locator(".plan-batch-label").allTextContents(), ["Batch 1", "Batch 2"]);
     assert.equal(await overview.locator(".plan-batch-row").first().locator(".node-chip").count(), 5);
     assert.equal(await overview.getByTestId("publication-completed-details").count(), 0);
     const publishing = { ...snapshot, phase: "publishing", publication: { repository: "/mock", heads: members, status: "publishing", startedAt: 1 },

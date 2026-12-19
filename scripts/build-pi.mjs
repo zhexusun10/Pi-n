@@ -1,5 +1,3 @@
-// Equivalent reviewed Pi offline build, using Node filesystem operations instead
-// of the vulnerable shx -> shelljs -> fast-glob -> micromatch -> braces chain.
 import { execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -42,9 +40,6 @@ export function verifyBuildScripts(directory) {
 // must be reviewed either into corePackages or into this set.
 const externalScopedPackages = new Set(['@earendil-works/pi-images']);
 
-// Upstream's root build order is not dependency-safe: chord depends on
-// pi-telemetry, so typechecking chord first resolves a stale telemetry copy or
-// fails outright. Order Pi^n's per-package builds by workspace dependencies.
 export function resolveBuildOrder(directory) {
   const packages = new Map(corePackages.map(name => {
     const pkg = JSON.parse(readFileSync(join(directory, 'packages', name, 'package.json'), 'utf8'));

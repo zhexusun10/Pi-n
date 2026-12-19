@@ -4,6 +4,13 @@
 //! actually needs them. Publication is a separate, source-exclusive writer.
 use super::*;
 
+enum DagPass {
+    Wait,
+    Refill,
+    RetrySealed,
+    Ready(DispatchBatch),
+}
+
 #[derive(Default)]
 struct SourceEpoch {
     // Shared results completed after the last snapshot are not in its tree.
@@ -46,35 +53,57 @@ impl Runtime {
     /// ancestors in the receipt so later consumers don't re-publish old inputs.
     /// Feedback invalidates the sender before repair: its sealed result is an
     /// additional input even though there is no forward edge to the target.
-    fn demanded_heads(
+    fn publication_demand(
         &self,
         decision: &scheduler::Decision,
         private: &BTreeSet<String>,
         repository: &Path,
-    ) -> Vec<String> {
+        mode: DispatchMode,
+    ) -> (Vec<String>, Vec<String>) {
+        let mut consumers = Vec::new();
         let mut needed = BTreeSet::new();
         let mut senders = BTreeSet::new();
+        // During a live edit, a removed reader or a change to its placement
+        // or inputs cancels that reader's demand. Keep unaffected requests.
+        let editing = self
+            .state
+            .preview_graph
+            .as_ref()
+            .filter(|_| mode == DispatchMode::CurrentPrivateBatch)
+            .map(|draft| self.revision_affected(draft));
         // An input outside the ranked slot window must not make an unrelated
         // consumer wait for its merge (or its conflict resolution).
         for node in decision.ready.iter().take(decision.slots) {
-            if private.contains(&node.id) {
+            if private.contains(&node.id)
+                || editing.as_ref().is_some_and(|ids| ids.contains(&node.id))
+            {
                 continue;
             }
+            // Multiple readers can request the same head. Track each reader
+            // independently of whether it adds a new commit to the receipt.
+            let mut requested = false;
             // Only a ready shared repair needs the sender written back.
             // A private repair composes those same inputs at admission.
             for (id, head) in &self.state.nodes[&node.id].feedback_inputs {
-                if !head.is_empty() && !self.state.published_heads.contains(head) {
+                if self.state.needs_writeback(head) {
                     senders.insert(id);
+                    requested = true;
                 }
             }
             if let Some(parents) = decision.parents.get(&node.id) {
                 for parent in parents {
-                    if self.state.nodes[parent].head.as_ref().is_some_and(|head| {
-                        !head.is_empty() && !self.state.published_heads.contains(head)
-                    }) {
+                    if self.state.nodes[parent]
+                        .head
+                        .as_ref()
+                        .is_some_and(|head| self.state.needs_writeback(head))
+                    {
                         needed.insert(parent.as_str());
+                        requested = true;
                     }
                 }
+            }
+            if requested {
+                consumers.push(node.id.clone());
             }
         }
         if !senders.is_empty() {
@@ -94,7 +123,7 @@ impl Runtime {
                 .undelivered_private_heads(Some(&scope), Some(repository))
         };
         self.include_pending_result(&mut heads);
-        heads.into_iter().collect()
+        (heads.into_iter().collect(), consumers)
     }
 
     /// Seal exactly this publication's inputs. Other private nodes can finish
@@ -103,6 +132,7 @@ impl Runtime {
         &mut self,
         repository: &Path,
         heads: &[String],
+        consumers: Vec<String>,
         mode: DispatchMode,
     ) -> Result<bool, String> {
         if heads.is_empty() || mode == DispatchMode::DeferPublication || self.state.stop_requested {
@@ -126,6 +156,7 @@ impl Runtime {
         self.emit_outputs(vec![
             EventKind::BatchHandoffRequested {
                 recovery_execution_ids: vec![],
+                consumers: Some(consumers),
             },
             EventKind::PublicationStarted {
                 repository: repository.to_string_lossy().into_owned(),
@@ -180,7 +211,8 @@ impl Runtime {
         };
         self.include_pending_result(&mut heads);
         if !heads.is_empty() {
-            self.start_dag_publication(repository, &heads.into_iter().collect::<Vec<_>>(), mode)?;
+            let heads: Vec<_> = heads.into_iter().collect();
+            self.start_dag_publication(repository, &heads, vec![], mode)?;
         } else if mode == DispatchMode::Normal && self.state.phase != "needs_attention" {
             self.emit(EventKind::Settled)?;
         }
@@ -196,13 +228,15 @@ impl Runtime {
         repository: &Path,
         publishing: bool,
         demands: &[String],
+        slot: &BatchPreflight,
     ) -> BTreeSet<String> {
         let standalone = self
             .state
             .mergers
             .iter()
             .any(|e| e.node == "merger" && e.status == "running");
-        let source_busy = publishing || standalone || self.path_is_running(repository);
+        let capturing = slot.capturing();
+        let source_busy = capturing || publishing || standalone || self.path_is_running(repository);
         let epoch = if private.is_empty() {
             SourceEpoch::default()
         } else {
@@ -227,8 +261,8 @@ impl Runtime {
                     .parents
                     .get(id)
                     .is_some_and(|parents| parents.iter().any(|p| epoch.changed.contains(p)))
-                || live_turn
-                || node.edit_execution_id.is_some()
+                || ((live_turn || node.edit_execution_id.is_some())
+                    && !slot.uses_sealed_input(id, &self.state))
             {
                 refresh.insert(id.clone());
             }
@@ -242,7 +276,8 @@ impl Runtime {
                 .iter()
                 .take(decision.slots)
                 .any(|node| refresh.contains(&node.id));
-        let allow_source = !publishing && !standalone && demands.is_empty() && !drain_for_capture;
+        let allow_source =
+            !capturing && !publishing && !standalone && demands.is_empty() && !drain_for_capture;
         let protected = self
             .state
             .publication
@@ -257,18 +292,21 @@ impl Runtime {
                 .flatten()
                 .filter_map(|parent| self.state.nodes[parent].head.as_ref())
                 .chain(self.state.nodes[id].feedback_inputs.values())
-                .filter(|head| !head.is_empty() && !self.state.published_heads.contains(head))
+                .filter(|head| self.state.needs_writeback(head))
         };
-        // The driver refills immediately after launching a write-back. Keep
-        // slots for ranked readers this receipt will unblock, while allowing
-        // private work to use the remaining capacity.
-        if publishing {
+        // Reserve only ranked work already being prepared. Count it before
+        // filtering: a capture makes its own consumer temporarily ineligible,
+        // and disk backfill must not spend that consumer's slot either.
+        if publishing || slot.busy() {
             let reserved = decision
                 .ready
                 .iter()
                 .take(decision.slots)
                 .filter(|node| {
                     if private.contains(&node.id) {
+                        return slot.preparing(&node.id);
+                    }
+                    if !publishing {
                         return false;
                     }
                     let mut missing = missing_inputs(&node.id).peekable();
@@ -283,7 +321,7 @@ impl Runtime {
                 // promote a shared job that still needs its own publication.
                 return allow_source && missing_inputs(&node.id).next().is_none();
             }
-            if source_busy && refresh.contains(&node.id) {
+            if slot.preparing(&node.id) || (source_busy && refresh.contains(&node.id)) {
                 return false;
             }
             if !publishing && protected.is_empty() {
@@ -325,27 +363,42 @@ impl Runtime {
         jobs: &mut Vec<Job>,
         mut baselines: Option<&mut crate::file_changes::DeferredBaselines>,
         mut preflight: Option<&mut BatchPreflight>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
+        let mut retry_sealed = false;
         loop {
             let decision = self.scheduling_decision(pending_sources)?;
             let mut inline = BatchPreflight::inline();
             let slot = preflight.as_deref_mut().unwrap_or(&mut inline);
-            let Some(batch) = self.prepare_dag_batch(decision, mode, slot)? else {
-                return Ok(());
+            let batch = match self.prepare_dag_batch(decision, mode, slot, retry_sealed)? {
+                DagPass::Wait => return Ok(false),
+                DagPass::Refill => return Ok(true),
+                DagPass::RetrySealed => {
+                    retry_sealed = true;
+                    continue;
+                }
+                DagPass::Ready(batch) => batch,
             };
             let config = self.state.effective_config().ok_or("Missing config")?;
             let repository = batch.resolved_repository.clone();
-            let blocked =
-                self.bind_dispatch_batch(batch, &config, jobs, baselines.as_deref_mut())?;
-            if !jobs.is_empty() || self.state.paused {
-                return Ok(());
+            let blocked = self.bind_dispatch_batch(
+                batch,
+                &config,
+                jobs,
+                baselines.as_deref_mut(),
+                slot.busy(),
+            )?;
+            if !blocked || self.state.paused {
+                if jobs.is_empty() && !slot.busy() {
+                    self.finish_dag_pass(&repository, mode)?;
+                }
+                return Ok(false);
             }
-            if !blocked {
-                return self.finish_dag_pass(&repository, mode);
+            // A durable block frees a slot. The driver must launch the committed
+            // prefix before another asynchronous preflight; inline callers can
+            // rerank now. A busy path alone never requests a refill.
+            if !jobs.is_empty() && preflight.is_some() {
+                return Ok(true);
             }
-            // Admission just blocked at least one ready node. Propagate that
-            // failure and rerank before deciding the graph is quiescent: a
-            // consumer outside the previous slot window may need publication.
         }
     }
 
@@ -354,66 +407,105 @@ impl Runtime {
         mut decision: scheduler::Decision,
         mode: DispatchMode,
         slot: &mut BatchPreflight,
-    ) -> Result<Option<DispatchBatch>, String> {
+        retry_sealed: bool,
+    ) -> Result<DagPass, String> {
         let publishing = matches!(self.state.phase.as_str(), "publishing" | "merging");
-        if self.state.stop_requested || (self.active() && decision.ready.is_empty()) {
-            return Ok(None);
+        if self.state.stop_requested
+            || ((self.active() || slot.busy()) && decision.ready.is_empty())
+        {
+            return Ok(DagPass::Wait);
         }
         let repository = match resolve_repository(
             &self.root,
             self.state.config.as_ref().ok_or("Missing config")?,
         ) {
-            Err(_) if self.active() => return Ok(None),
+            Err(_) if self.active() => return Ok(DagPass::Wait),
             value => value?,
         };
         let private: BTreeSet<_> = decision
             .ready
             .iter()
-            .filter(|node| {
-                let turn = &self.state.nodes[&node.id];
-                // An unannotated node may already own an undelivered result.
-                // Continue from that private head, not from empty shared source.
-                let owns_input = node.isolated_workspace.is_none()
-                    && turn.human_instruction
-                    && turn.head.as_ref().is_some_and(|head| {
-                        !head.is_empty() && !self.state.published_heads.contains(head)
-                    });
-                node.isolated_workspace == Some(true)
-                    || owns_input
-                    || self.retained_private_continuation(&node.id).is_some()
-            })
+            .filter(|node| self.dag_private_workspace(node))
             .map(|node| node.id.clone())
             .collect();
+        // All private nodes need the first native baseline. Keep the ones
+        // already in preflight in the ranking, but don't let new waiters
+        // displace shared work that can use a free slot immediately.
+        if slot.initializing_environment() {
+            decision
+                .ready
+                .retain(|node| !private.contains(&node.id) || slot.preparing(&node.id));
+        }
         // Rank before selecting publication inputs. Resource filtering below
         // preserves this order, including for lower-ranked backfill candidates.
         scheduler::prioritize(&self.state, &mut decision.ready, decision.slots);
-        let demands = self.demanded_heads(&decision, &private, &repository);
-        if !publishing && self.start_dag_publication(&repository, &demands, mode)? {
-            return Ok(None);
+        let (demands, consumers) = self.publication_demand(&decision, &private, &repository, mode);
+        if !slot.capturing()
+            && !publishing
+            && self.start_dag_publication(&repository, &demands, consumers, mode)?
+        {
+            return Ok(DagPass::Wait);
         }
         if mode == DispatchMode::CurrentPrivateBatch {
             // A live Planner can observe safe deliveries, not start new work.
-            self.finish_dag_pass(&repository, mode)?;
-            return Ok(None);
+            if !slot.busy() {
+                self.finish_dag_pass(&repository, mode)?;
+            }
+            return Ok(DagPass::Wait);
         }
         if decision.slots == 0 {
-            return Ok(None);
+            return Ok(DagPass::Wait);
         }
-        let refresh =
-            self.filter_dag_inputs(&mut decision, &private, &repository, publishing, &demands);
+        let refresh = self.filter_dag_inputs(
+            &mut decision,
+            &private,
+            &repository,
+            publishing,
+            &demands,
+            slot,
+        );
         if decision.slots == 0 {
-            return Ok(None);
+            return Ok(DagPass::Wait);
         }
         if decision.ready.is_empty() {
-            self.finish_dag_pass(&repository, mode)?;
-            return Ok(None);
+            if !slot.busy() {
+                self.finish_dag_pass(&repository, mode)?;
+            }
+            return Ok(DagPass::Wait);
         }
-        let alternatives = decision
+        // A failed snapshot may leave even a single slot usable by a lower
+        // ranked branch with sealed inputs. Rebuild the window before applying
+        // the slot limit, including when the separate disk probe returns.
+        let has_sealed_peers = decision
+            .ready
+            .iter()
+            .any(|node| private.contains(&node.id) && !refresh.contains(&node.id));
+        let sealed_fallback =
+            has_sealed_peers && (retry_sealed || slot.sealed_fallback(&self.state));
+        if sealed_fallback {
+            decision.ready.retain(|node| !refresh.contains(&node.id));
+        }
+        let mut alternatives = decision
             .ready
             .split_off(decision.slots.min(decision.ready.len()));
         let mut ready = decision.ready;
+        slot.filter_private(&mut ready, &mut alternatives, &private);
+        if ready.is_empty() {
+            return Ok(DagPass::Wait);
+        }
         let mut has_private = ready.iter().any(|node| private.contains(&node.id));
         let mut capture = ready.iter().any(|node| refresh.contains(&node.id));
+        // A branch with sealed inputs may use the old snapshot during a
+        // sibling's refresh, even if both became ready on the same pass.
+        // Request one refill after the capture starts, never while idling.
+        let split_capture = capture
+            && slot.can_overlap_capture()
+            && ready
+                .iter()
+                .any(|node| private.contains(&node.id) && !refresh.contains(&node.id));
+        if split_capture {
+            ready.retain(|node| !private.contains(&node.id) || refresh.contains(&node.id));
+        }
         let alternatives: Vec<_> = alternatives
             .into_iter()
             .filter(|node| {
@@ -434,7 +526,7 @@ impl Runtime {
         let mut events = Vec::new();
         if has_private {
             if !self.private_recovery_available(&ready)? {
-                return Ok(None);
+                return Ok(DagPass::Wait);
             }
             let prepared = self.private_environment_events(
                 &repository,
@@ -442,7 +534,11 @@ impl Runtime {
                 capture,
                 &ready,
                 &alternatives,
-                Some(&private),
+                Some(preflight::DagInputs {
+                    private: &private,
+                    has_sealed_peers,
+                    sealed_fallback,
+                }),
                 slot,
             );
             match prepared {
@@ -456,6 +552,7 @@ impl Runtime {
                         }
                     }
                 }
+                Ok(preflight::Availability::RetrySealed) => return Ok(DagPass::RetrySealed),
                 Ok(preflight::Availability::SharedOnly) => {
                     // Only already eligible source jobs may bypass checkout.
                     // Private nodes stay waiting with their original binding.
@@ -465,14 +562,29 @@ impl Runtime {
                     has_private = false;
                     capture = false;
                 }
-                Ok(preflight::Availability::Pending) => return Ok(None),
-                Err(_) if self.active() => return Ok(None),
+                Ok(preflight::Availability::Pending) if slot.can_dispatch_shared() => {
+                    // The private probe owns no worker. Dispatch eligible
+                    // peers from this ranked window against the live source.
+                    ready.retain(|node| !private.contains(&node.id));
+                    if ready.is_empty() {
+                        return Ok(DagPass::Wait);
+                    }
+                    has_private = false;
+                    capture = false;
+                }
+                Ok(preflight::Availability::Pending)
+                    if split_capture && slot.capture_requested() =>
+                {
+                    return Ok(DagPass::Refill);
+                }
+                Ok(preflight::Availability::Pending) => return Ok(DagPass::Wait),
+                Err(_) if self.active() || slot.busy() => return Ok(DagPass::Wait),
                 Err(error) => return Err(error),
             }
         }
         // Bind rechecks only after disk admission chooses the actual candidates.
         let feedback = match self.prepare_feedback_continuations(&ready) {
-            Err(_) if self.active() => return Ok(None),
+            Err(_) if self.active() => return Ok(DagPass::Wait),
             result => result?,
         };
         if !publishing {
@@ -493,7 +605,7 @@ impl Runtime {
         }
         self.emit_outputs(events)?;
         slot.confirm_baseline(&self.state);
-        Ok(Some(DispatchBatch {
+        Ok(DagPass::Ready(DispatchBatch {
             ready,
             slots: decision.slots,
             dependencies: decision.parents,

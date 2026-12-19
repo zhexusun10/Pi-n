@@ -182,19 +182,9 @@ impl Runtime {
     pub(crate) fn publication_environment_input(&self) -> Result<Option<PublicationJob>, String> {
         self.require_current_file_contract()?;
         if self.state.batch_handoff.is_some()
-            && (!self.state.pending_feedback.is_empty()
-                || self.state.nodes.values().any(|node| {
-                    node.status != "completed"
-                        || node.head.as_ref().is_some_and(|head| {
-                            !head.is_empty()
-                                && !self.state.published_heads.contains(head)
-                                && self
-                                    .state
-                                    .publication
-                                    .as_ref()
-                                    .is_none_or(|p| !p.heads.contains(head))
-                        })
-                }))
+            && !self.state.results_covered_by(
+                self.state.publication.as_ref().map_or(&[], |p| p.heads.as_slice()),
+            )
         {
             // A disjoint writer may have finished after this handoff pinned
             // its heads. Its result belongs to a later delivery, not this seal.

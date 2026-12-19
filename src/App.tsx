@@ -185,6 +185,7 @@ export default function App() {
             snapshots={snapshots}
             ambientHooksReady={isInitialViewReady && supportsAmbientHooks}
             activeRepo={config.repository}
+            readLocalStatus={operations.readLocalStatus}
             onSelectProject={workspace.selectProject}
             onOpenProject={workspace.openProject}
             isOpeningProject={workspace.isOpeningProject}

@@ -1,7 +1,8 @@
 //! HTTP receipts are ephemeral transport evidence, not durable Run state.
 //! Tokens include this backend's epoch: a restart can never re-execute an old token.
 use crate::api_contract::{
-    ApiError, ApiErrorInfo, ErrorCode, OperationResponse, OperationState, OperationStatus,
+    ApiError, ApiErrorInfo, ErrorCode, OperationOutcome, OperationProjection, OperationResponse,
+    OperationState, OperationStatus,
 };
 use serde_json::{json, Value};
 use sha1_checked::{Digest, Sha1};
@@ -53,19 +54,53 @@ struct Receipt {
 }
 enum ReceiptState {
     NotDispatched,
-    Pending,
+    Pending(Option<String>),
     Finished {
         completed_at: u64,
         response: Option<(u16, Value)>,
+        outcome: Option<Box<OperationOutcome>>,
     },
     Unknown,
+}
+
+// Keep this fallback independent of the shared body budget and bounded by
+// MAX_RECEIPTS. Never retain a prompt, graph or arbitrary response fragment.
+fn compact_outcome(status: u16, body: &Value) -> OperationOutcome {
+    let result = &body["result"];
+    let wrapped = result["snapshot"].is_object();
+    let state = if wrapped { &result["snapshot"] } else { result };
+    let id = |value: &Value| value.as_str().filter(|s| !s.is_empty() && s.len() <= 128).map(str::to_owned);
+    let run_id = id(&state["runId"]).or_else(|| id(&body["summary"]["runId"]));
+    let planning_id = id(&state["planningId"]).or_else(|| id(&state["planning"]["planningId"]))
+        .or_else(|| id(&body["planningId"]))
+        .or_else(|| id(&body["summary"]["planningId"]));
+    let projection = if status != 200 || !state["graph"].is_object() || !state["nodes"].is_object() {
+        None
+    } else if !wrapped && run_id.is_some() {
+        Some(OperationProjection::Snapshot)
+    } else if wrapped && result["config"].is_object() && result["dataPath"].is_string() {
+        // save_config intentionally omits the conversations catalog.
+        Some(OperationProjection::Bootstrap)
+    } else if wrapped && run_id.is_some() && result.as_object().is_some_and(|map| map.len() == 1) {
+        Some(OperationProjection::Planner)
+    } else {
+        None
+    };
+    let error_info = (status >= 400).then(|| ApiErrorInfo {
+        code: serde_json::from_value(body["errorInfo"]["code"].clone()).unwrap_or(ErrorCode::InternalError),
+        status: Some(status),
+        message: body["error"].as_str().unwrap_or("Operation failed").chars().take(256).collect(),
+        retryable: body["errorInfo"]["retryable"] == true,
+        request_id: id(&body["errorInfo"]["requestId"]).unwrap_or_default(),
+    });
+    OperationOutcome { status, run_id, planning_id, projection, error_info }
 }
 
 impl Receipt {
     fn expires_at(&self) -> Option<u64> {
         // A long-running operation gets its lookup window after completion.
         let since = match self.state {
-            ReceiptState::Pending => return None,
+            ReceiptState::Pending(_) => return None,
             ReceiptState::Finished { completed_at, .. } => completed_at,
             ReceiptState::NotDispatched | ReceiptState::Unknown => self.created,
         };
@@ -107,6 +142,16 @@ pub(super) struct ReceiptGuard {
     finished: bool,
 }
 impl ReceiptGuard {
+    // Publish only an admitted identity (never a provisional request field).
+    // A connection lost before run_started can then follow the same live log.
+    pub(super) fn planner_started(&self, run_id: &str) {
+        if let Ok(mut receipts) = RECEIPTS.get_or_init(Default::default).lock() {
+            if let Some(Receipt { state: ReceiptState::Pending(id), .. }) = receipts.entries.get_mut(&self.token) {
+                id.get_or_insert_with(|| run_id.to_owned());
+            }
+        }
+    }
+
     /// Routing failed before dispatch. Keep the fingerprint, but allow one
     /// later, identical request to claim this token again.
     pub(super) fn not_dispatched(mut self) {
@@ -222,14 +267,14 @@ impl Receipts {
             } else {
                 match &receipt.state {
                     ReceiptState::NotDispatched => {
-                        receipt.state = ReceiptState::Pending;
+                        receipt.state = ReceiptState::Pending(None);
                         return Ok(());
                     }
                     ReceiptState::Finished {
                         response: Some((status, body)),
                         ..
                     } => (*status, body.clone()),
-                    ReceiptState::Pending => error(
+                    ReceiptState::Pending(_) => error(
                         ErrorCode::OperationInProgress,
                         "Operation is still running; query operation_status",
                         request_id,
@@ -266,7 +311,7 @@ impl Receipts {
                 fingerprint: fingerprint.to_vec(),
                 created,
                 cached_bytes: 0,
-                state: ReceiptState::Pending,
+                state: ReceiptState::Pending(None),
             },
         );
         Ok(())
@@ -314,6 +359,7 @@ impl Receipts {
         receipt.cached_bytes = if cached.is_some() { bytes } else { 0 };
         receipt.state = ReceiptState::Finished {
             completed_at: now,
+            outcome: cached.is_none().then(|| Box::new(compact_outcome(status, body))),
             response: cached,
         };
     }
@@ -329,27 +375,34 @@ pub(super) fn operation_status(token: &str) -> Value {
 }
 
 fn operation_status_at(receipts: &Receipts, token: &str, now: u64) -> Value {
-    let (state, response) = match receipts
+    let mut pending_run_id = None;
+    let (state, response, outcome) = match receipts
         .entries
         .get(token)
         .filter(|receipt| receipt.is_live_at(now))
         .map(|receipt| &receipt.state)
     {
-        Some(ReceiptState::NotDispatched) => (OperationState::NotDispatched, None),
-        Some(ReceiptState::Pending) => (OperationState::Pending, None),
-        Some(ReceiptState::Finished { response, .. }) => (
+        Some(ReceiptState::NotDispatched) => (OperationState::NotDispatched, None, None),
+        Some(ReceiptState::Pending(run)) => {
+            pending_run_id = run.clone();
+            (OperationState::Pending, None, None)
+        }
+        Some(ReceiptState::Finished { response, outcome, .. }) => (
             OperationState::Completed,
             response.as_ref().map(|(status, body)| OperationResponse {
                 status: *status,
                 body: body.clone(),
             }),
+            outcome.as_deref().cloned(),
         ),
-        _ => (OperationState::Unknown, None),
+        _ => (OperationState::Unknown, None, None),
     };
     serde_json::to_value(OperationStatus {
         operation_id: token.into(),
+        pending_run_id,
         state,
         response,
+        outcome,
     })
     .expect("JSON-only operation receipt")
 }
@@ -497,6 +550,51 @@ mod tests {
                 .map(|entry| entry.cached_bytes)
                 .sum::<usize>()
         );
+    }
+
+    #[test]
+    fn planner_receipt_advertises_only_the_admitted_pending_run() {
+        let id = token();
+        let Begin::New(guard) = begin(&id, "plan_goal_stream", &json!({}), 1421, "first") else { panic!() };
+        assert!(operation_status(&id)["pendingRunId"].is_null());
+        guard.planner_started("admitted");
+        assert_eq!(operation_status(&id)["pendingRunId"], "admitted");
+        guard.finish(200, &json!({"result":true}));
+        assert!(operation_status(&id)["pendingRunId"].is_null());
+    }
+
+    #[test]
+    fn compact_receipts_keep_identity_and_status_without_permitting_replay() {
+        let mut receipts = Receipts::default();
+        let snapshot = json!({"graph":{}, "nodes":{}, "runId":"target", "planningId":"turn"});
+        let plan = json!({"result":{"snapshot":snapshot}});
+        receipts.reserve("plan", &[1], 1, 1, "first").unwrap();
+        receipts.finish("plan", 200, &plan, 1024 * 1024 + 1, 2);
+        let result = operation_status_at(&receipts, "plan", 3);
+        assert_eq!(result["state"], "completed");
+        assert!(result["response"].is_null());
+        assert_eq!(result["outcome"], json!({"runId":"target", "planningId":"turn", "status":200,
+            "projection":"planner", "errorInfo":null}));
+        assert_eq!(receipts.result_bytes, 0);
+        assert_eq!(receipts.reserve("plan", &[1], 1, 3, "again").unwrap_err().1["errorInfo"]["code"],
+            "OPERATION_OUTCOME_UNKNOWN");
+        receipts.result_bytes = MAX_RESULT_BYTES;
+        for (name, body, projection) in [
+            ("control", json!({"result":snapshot}), json!("snapshot")),
+            ("settings", json!({"result":{"snapshot":snapshot,"dataPath":"/data","config":{}}}), json!("bootstrap")),
+            ("other", json!({"result":{"snapshot":snapshot,"messages":[]}}), Value::Null),
+        ] {
+            receipts.reserve(name, &[1], 2, 2, name).unwrap();
+            receipts.finish(name, 200, &body, 100, 2);
+            assert_eq!(operation_status_at(&receipts, name, 3)["outcome"]["projection"], projection);
+        }
+        receipts.reserve("fail", &[2], 3, 3, "error").unwrap();
+        let (_, body) = error_response(ApiError::conflict("错".repeat(5000)), "err");
+        receipts.finish("fail", 409, &body, 15000, 4);
+        let error = operation_status_at(&receipts, "fail", 5);
+        assert_eq!(error["outcome"]["status"], 409);
+        assert_eq!(error["outcome"]["errorInfo"]["code"], "CONFLICT");
+        assert!(error.to_string().len() < 1500);
     }
 
     #[test]

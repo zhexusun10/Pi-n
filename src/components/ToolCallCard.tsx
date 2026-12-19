@@ -111,7 +111,7 @@ function CodeModeSteps({ id, calls, total, ...controls }:
       {calls.length < total && <span>{t("当前记录含 {0}/{1} 次调用", calls.length, total)}</span>}
       {issues.length > 0 && <button type="button" className="codemode-filter" aria-pressed={filter}
         onClick={e => changeView({ issuesOnly: !filter, limit }, e.currentTarget)}>
-        <AlertTriangle size={12} aria-hidden="true" />{t("只看异常 ({0})", issues.length)}
+        <AlertCircle size={12} aria-hidden="true" />{t("只看异常 ({0})", issues.length)}
       </button>}
     </div>
     <div className="codemode-steps">
@@ -222,7 +222,10 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
       return null;
     }, [item.exitCode]);
 
-    const isError = item.isError || status === "error" || (exitCode !== null && exitCode !== 0);
+    // Count failed children immediately, but keep the script's live status
+    // until the last call settles.
+    const isError = item.isError || status === "error" || (exitCode !== null && exitCode !== 0) ||
+      (failedCalls > 0 && status === "success");
 
     // Only the tool's own result truncation matters here. Bounded previews for
     // display (the 100 KiB result/argument cap) are an implementation detail and
@@ -230,7 +233,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
     const isTruncated = useMemo(() => item.truncated ?? toolResultTruncated(undefined, resultText), [item.truncated, resultText]);
 
     // Detect masked subcommand step errors or real test failures (avoiding false positives from mere word FAIL)
-    const hasSubcommandWarning = useMemo(() => {
+    const hasWarning = useMemo(() => {
       if (isError || exitCode !== 0) return false;
       if (item.subcommandWarning) return true;
       if (!resultText) return false;
@@ -240,8 +243,6 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
         /\b(?:not ok\s+\d+|✖\s+[^\n]+|AssertionError:)\b/.test(text)
       );
     }, [isError, exitCode, item.subcommandWarning, resultText]);
-
-    const hasWarning = hasSubcommandWarning || failedCalls > 0;
 
     const toggleExpanded = () => {
       setLocalExpanded(!isExpanded);
@@ -255,6 +256,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
           const total = activity?.total;
           const summary = [
             total ? (total === 1 ? t("1 次子调用") : t("{0} 次子调用", total)) : "JavaScript",
+            failedCalls ? t("{0} 次失败或取消", failedCalls) : undefined,
             typeof item.durationMs === "number" ? formatToolDuration(item.durationMs) : undefined,
           ].filter(Boolean).join(" · ");
           return {
@@ -368,8 +370,8 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
       <CardReveal animate={animateAppear}>
         <div
           ref={cardRef}
-          className={`tool-call-card ${meta.type} ${status}${nested ? " nested-call" : ""}${
-            isError ? " error" : hasWarning ? " warning" : ""
+          className={`tool-call-card ${meta.type} ${isError ? "error" : status}${nested ? " nested-call" : ""}${
+            hasWarning ? " warning" : ""
           }${animateAppear ? " appear-active" : ""}`}
           data-testid="tool-call-card"
         >
@@ -412,13 +414,6 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
                   <span>{t("后台")}</span>
                 </span>
               )}
-              {failedCalls > 0 && !isError && (status === "running" || status === "interrupted") && (
-                <span className="tool-status warning" title={t("{0} 次失败或取消", failedCalls)}>
-                  <AlertTriangle size={13} aria-hidden="true" />
-                  <b className="codemode-count" aria-hidden="true">{failedCalls}</b>
-                  <span className="sr-only">{t("{0} 次失败或取消", failedCalls)}</span>
-                </span>
-              )}
               {status === "running" && (
                 <span className="tool-status running" title={runningCalls ? t("{0} 次运行中", runningCalls) : undefined}>
                   <Loader2 size={12} className="spin" />
@@ -444,15 +439,13 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
               {status === "success" && !isError && hasWarning && (
                 <span className="tool-status warning">
                   <AlertTriangle size={13} />
-                  {failedCalls > 0 && <b className="codemode-count compact-only" aria-hidden="true">{failedCalls}</b>}
-                  <span>{failedCalls ? t("{0} 次失败或取消", failedCalls) : t("包含警告/错误")}</span>
+                  <span>{t("包含警告/错误")}</span>
                 </span>
               )}
               {isError && (
                 <span className="tool-status error">
                   <AlertCircle size={13} />
-                  {failedCalls > 0 && <b className="codemode-count compact-only" aria-hidden="true">{failedCalls}</b>}
-                  <span>{failedCalls ? `${failureLabel()} · ${t("{0} 次失败或取消", failedCalls)}` : failureLabel()}</span>
+                  <span>{failureLabel()}</span>
                 </span>
               )}
               <button

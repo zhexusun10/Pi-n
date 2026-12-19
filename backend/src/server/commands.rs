@@ -382,7 +382,12 @@ static COMMANDS: &[Command] = &[
         value(get_planning(r.arg("planningId")?, r.service)?)
     }),
     json("list_plannings", Primary, READ, |r| {
-        value(list_plannings(r.service, r.arg("repository")?)?)
+        let repository = r.arg("repository")?;
+        if r.arg::<Option<bool>>("activeOnly")? == Some(true) {
+            value(active_plannings(r.service, repository)?)
+        } else {
+            value(list_plannings(r.service, repository)?)
+        }
     }),
     json("search_conversations", Primary, READ, |r| {
         value(search::search_conversations(&r.body, r.service)?)

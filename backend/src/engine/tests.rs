@@ -433,6 +433,8 @@ sys.stdin.read()
         assert_eq!(calls[0]["args"]["background"], false);
         assert_eq!(calls[1]["type"], "pi_n_bash_backgrounded");
         assert_eq!(calls[2]["type"], "tool_execution_end");
+        // A paged history can start after the backgrounded marker.
+        assert_eq!(calls[2]["result"]["details"]["backgroundStatus"], "failed");
     }
     let ends: Vec<_> = output.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|e| e["type"] == "tool_execution_end" && e["toolCallId"] == "later").collect();
@@ -446,6 +448,7 @@ sys.stdin.read()
     let interrupted = output.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .find(|e| e["type"] == "tool_execution_end" && e["toolCallId"] == "later").unwrap();
     assert_eq!(interrupted["isError"], true);
+    assert_eq!(interrupted["result"]["details"]["backgroundStatus"], "stopped");
     assert_eq!(interrupted["piNFileCoverageIncomplete"], true);
     assert_eq!(interrupted["piNFileEvidence"]["late.txt"]["item"]["additions"], 2);
 }

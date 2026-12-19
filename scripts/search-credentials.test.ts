@@ -418,7 +418,7 @@ test('withPiNSearchPreferences does not leak synthetic keenable:true when unrela
     prefs.writeProviderPreferences(forProvider);
     assert.deepEqual(persisted, { version: 1, search: 'keenable', apis: undefined });
 
-    // 2. /web-search-api deepseek or /pi-better-web-search login deepseek: spreads apis and changes another provider.
+    // 2. /web-search-api deepseek: spreads apis and changes another provider.
     const forOtherApi = prefs.readProviderPreferences();
     prefs.writeProviderPreferences({ ...forOtherApi, apis: { ...forOtherApi.apis, deepseek: true } });
     assert.deepEqual(persisted, { version: 1, search: 'keenable', apis: { deepseek: true } });

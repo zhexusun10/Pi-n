@@ -94,6 +94,7 @@ pub(super) fn prepare(lifecycle: &Lifecycle, input: Admitted) -> ApiResult<Turn>
     }
     write_planning_summary(&directory, &running).map_err(ApiError::internal)?;
     publish(lifecycle, &input, &running)?;
+    lifecycle.publish_identity(&input.root, &running.planning_id);
     Ok(Turn {
         input,
         directory,

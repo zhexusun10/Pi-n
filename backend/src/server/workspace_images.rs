@@ -1,5 +1,5 @@
 //! Read-only image previews for conversation workspaces and local filesystem paths.
-//! All files are validated as regular files (<= 20 MiB) and verified by content
+//! All files are validated as regular files and verified by content
 //! header/structure rather than trusting model-supplied extensions.
 use super::{argument, open_regular_file_limited, preview_roots, resolve_open_file_target, ApiError, ApiResult, Service};
 use crate::attachment_inputs::{detect_raster_attachment_mime, MAX_ATTACHMENT_IMAGE_BYTES};

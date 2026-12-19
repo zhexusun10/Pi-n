@@ -1,4 +1,5 @@
 import { emptySnapshot, type ConversationSummary, type RuntimeActivity, type Snapshot } from "../types";
+import type { NavigationRead } from "./runQueries";
 import type { SnapshotPollResponse } from "./apiContract.generated";
 import { BoundedLruCache, utf8Bytes } from "../lib/BoundedLruCache";
 import { runHasWriter, runHasLiveWork, summaryHasWriter } from "../lib/runPhase";
@@ -10,11 +11,11 @@ import { RunIndicators } from "./runIndicators";
 const noActivity: RuntimeActivity[] = [];
 const failedPollDelay = (attempt: number) => Math.min(8_000, 750 * 2 ** Math.min(attempt - 1, 4));
 const newShard = () => ({
-  revision: 0, sequence: -1, summarySequence: -1, phase: "", writer: false, activity: noActivity,
+  revision: 0, sequence: -1, summarySequence: -1, phase: "", writer: false, activity: noActivity, activityRevision: 0,
   suspended: false, version: null as string | null, pending: null as { version?: string; activity?: symbol } | null,
-  ticket: null as symbol | null, retryAt: 0, failedPolls: 0,
-  // Start the first watchdog when the Run becomes known. Only a successful
-  // read moves it; navigation and aborted or superseded tickets do not.
+  ticket: null as symbol | null, retryAt: 0, failedPolls: 0, busyPolls: 0,
+  // Only a successful, versioned read advances the watchdog. A view switch
+  // alone, aborted reads and superseded tickets must not postpone it.
   watchdogBase: performance.now(),
 });
 type Shard = ReturnType<typeof newShard>;
@@ -113,7 +114,7 @@ export class RunSnapshotStore {
       ...snapshot, graph: { ...this.view.graph, originalGoal: this.view.graph.originalGoal || snapshot.graph.originalGoal }, plan: this.view.plan,
     } : snapshot);
   }
-  private publish(snapshot: Snapshot, options: CommitOptions, poll?: { ticket: PollTicket; result: SnapshotPollResponse }) {
+  private publish(snapshot: Snapshot, options: CommitOptions, poll?: { ticket?: PollTicket; result: SnapshotPollResponse }) {
     if (this.isDeleted(snapshot.runId)) return false;
     const shard = this.shard(snapshot.runId);
     const sequence = snapshotEventSequence(snapshot);
@@ -125,9 +126,9 @@ export class RunSnapshotStore {
     shard.phase = snapshot.phase;
     shard.writer = runHasWriter(snapshot);
     shard.suspended = false;
-    shard.retryAt = shard.failedPolls = 0;
+    shard.retryAt = shard.failedPolls = shard.busyPolls = 0;
     const base = { snapshot, version: poll?.result.version ?? null,
-      bytes: projectionBytes(snapshot, poll?.ticket.base, poll?.result.delta) };
+      bytes: projectionBytes(snapshot, poll?.ticket?.base, poll?.result.delta) };
     this.projections.set(snapshot.runId, base);
     this.display(base, options);
     this.indicators.observe(snapshot, this.view.runId === snapshot.runId, poll ? poll.result.activity : shard.activity);
@@ -141,13 +142,48 @@ export class RunSnapshotStore {
     return true;
   };
   /** A slow navigation may select a newer projection already observed by a poll. */
-  selectRead(snapshot: Snapshot, since: number, belongs: (snapshot: Snapshot) => boolean) {
+  selectRead(read: Snapshot | NavigationRead, since: number, belongs: (snapshot: Snapshot) => boolean) {
+    const snapshot = "snapshot" in read ? read.snapshot : read;
     if (!belongs(snapshot) || this.isDeleted(snapshot.runId)) return null;
-    if (this.commit(snapshot, { since, view: "select" })) return snapshot;
+    if ("snapshot" in read) {
+      const shard = this.shard(snapshot.runId);
+      // An unchanged poll can already have acknowledged an activity hint
+      // while this navigation was in flight, without replacing the snapshot.
+      const result = shard.version === read.version && shard.activityRevision > since
+        ? { ...read, activity: shard.activity } : read;
+      if (this.publish(snapshot, { since, view: "select" }, { result })) {
+        // Only an accepted read may install its cursor. A push that raced the
+        // navigation is still pending and will be checked against this version.
+        shard.ticket = null;
+        shard.version = result.version;
+        shard.watchdogBase = performance.now();
+        this.setActivity(snapshot.runId, result.activity);
+        this.wakeListeners.forEach(listener => listener(snapshot.runId));
+        return snapshot;
+      }
+    } else if (this.commit(snapshot, { since, view: "select" })) return snapshot;
     const latest = this.durable(snapshot.runId);
     if (!latest || !belongs(latest.snapshot)) return null;
     this.display(latest, { view: "select" });
+    // A poll that finished during navigation may have started earlier.
+    // Output can advance without a new event, and opaque versions have no order.
+    if ("snapshot" in read && latest.version && latest.version !== read.version &&
+        snapshotEventSequence(snapshot) === snapshotEventSequence(latest.snapshot) && !this.status(snapshot.runId).pending) {
+      this.push(snapshot.runId);
+    }
     return latest.snapshot;
+  }
+  /** A preview never becomes a delta base. Restore the latest durable graph
+   * on detach, even when the server has not changed since the last poll. */
+  releaseDraft(id: string) {
+    if (this.view.runId !== id || this.isDeleted(id)) return;
+    const base = this.durable(id);
+    if (base) return this.display(base, {});
+    // Eviction can leave a cursor but no graph to restore. Retire any
+    // conditional read too, or its unchanged reply could reinstall the cursor.
+    const shard = this.shard(id);
+    if (shard.version) shard.ticket = shard.version = null;
+    this.push(id);
   }
   private invalidate(id: string) {
     const shard = this.shard(id);
@@ -169,7 +205,7 @@ export class RunSnapshotStore {
       shard.suspended = false;
       shard.ticket = null;
       // A conversation index read can update status without acknowledging a snapshot.
-      if (shard.failedPolls) continue;
+      if (shard.failedPolls || shard.busyPolls) continue;
       shard.version = null;
       if (shard.writer || runHasLiveWork(shard.phase)) this.push(summary.runId);
     }
@@ -178,7 +214,7 @@ export class RunSnapshotStore {
   suspend = (id: string) => {
     const shard = this.shard(id);
     Object.assign(shard, { suspended: true, phase: "", writer: false, activity: noActivity, version: null, ticket: null, pending: null,
-      retryAt: 0, failedPolls: 0, revision: ++this.clock });
+      retryAt: 0, failedPolls: 0, busyPolls: 0, revision: ++this.clock });
     this.indicators.updateActivity(id, noActivity);
     if (id === this.view.runId) this.viewListeners.forEach(listener => listener());
   };
@@ -191,10 +227,10 @@ export class RunSnapshotStore {
     this.indicators.remove(id);
     this.wakeListeners.forEach(listener => listener(id));
   };
-  push = (id: string, version?: string, held = false) => {
+  push = (id: string, version?: string) => {
     if (this.isDeleted(id)) return;
     const shard = this.shard(id);
-    if (shard.suspended || (version && shard.version === version && !held)) return;
+    if (shard.suspended || (version && shard.version === version)) return;
     // An activity change has no durable version. Only a read started after
     // that push may acknowledge it, even if a versioned push follows it.
     shard.pending = { version, activity: version === '' ? Symbol('activity') : shard.pending?.activity };
@@ -233,13 +269,13 @@ export class RunSnapshotStore {
     shard.ticket = null;
     if (result.busy) {
       shard.pending ??= {};
-      if (shard.failedPolls) shard.retryAt = now + failedPollDelay(shard.failedPolls);
+      // One fast retry for short lock contention, then leave room for the writer.
+      const busyDelay = 50 * 2 ** Math.min(shard.busyPolls++, 4);
+      shard.retryAt = now + Math.max(busyDelay, shard.failedPolls ? failedPollDelay(shard.failedPolls) : 0);
       this.setActivity(id, result.activity);
       return;
     }
     const snapshot = result.snapshot;
-    // Even an unchanged response must release the cursor: after draft detach,
-    // the next read must redeliver the durable graph without another backend edit.
     const held = !!heldId && (heldId === id || heldId === snapshot?.runId);
     if (snapshot?.runId && !this.isDeleted(snapshot.runId)) {
       if (!this.publish(snapshot, { since: ticket.since, holdDraft: held }, { ticket, result })) {
@@ -253,10 +289,12 @@ export class RunSnapshotStore {
         const owner = this.shard(snapshot.runId);
         owner.version = owner.ticket = null;
       }
+    } else if (!snapshot && id) {
+      shard.activityRevision = ++this.clock;
     }
-    shard.retryAt = shard.failedPolls = 0;
+    shard.retryAt = shard.failedPolls = shard.busyPolls = 0;
     shard.watchdogBase = now;
-    shard.version = held ? null : result.version;
+    shard.version = held && !id ? null : result.version;
     if (shard.pending === ticket.pending || (result.version && shard.pending?.version === result.version &&
       shard.pending.activity === ticket.pending?.activity)) shard.pending = null;
     this.setActivity(snapshot?.runId || id, result.activity);

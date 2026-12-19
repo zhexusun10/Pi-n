@@ -176,7 +176,8 @@ fn discovery_command(root: &Path, agent_dir: &Path) -> Result<Command, String> {
     Ok(command)
 }
 
-pub fn request(body: Value) -> Result<Value, String> {
+/// Return the response and whether startup-loaded runtime resources changed.
+pub fn request(body: Value) -> Result<(Value, bool), String> {
     if body["version"] != 1
         || !matches!(
             body["operation"].as_str(),
@@ -208,7 +209,7 @@ pub fn request(body: Value) -> Result<Value, String> {
             .transpose()
             .map_err(|e| e.to_string())?
             .flatten();
-        return Ok(serde_json::json!({ "mode": mode }));
+        return Ok((serde_json::json!({ "mode": mode }), false));
     }
     // Serialize read-modify-write selections across HTTP workers.
     let _guard = REQUEST_LOCK
@@ -220,15 +221,24 @@ pub fn request(body: Value) -> Result<Value, String> {
         if let Ok(cache) = CATALOG_CACHE.get_or_init(|| Mutex::new(None)).lock() {
             if let Some(entry) = cache.as_ref() {
                 if entry.fetched_at.elapsed() < CATALOG_CACHE_TTL && &entry.fingerprint == fp {
-                    return Ok(entry.value.clone());
+                    return Ok((entry.value.clone(), false));
                 }
             }
         }
-    } else if matches!(operation, Some("set_enabled" | "configure_web_search")) {
+    }
+    let writing = matches!(operation, Some("set_enabled" | "configure_web_search"));
+    if writing {
         if let Ok(mut cache) = CATALOG_CACHE.get_or_init(|| Mutex::new(None)).lock() {
             *cache = None;
         }
     }
+    // Fast reads its scope live. Check the prior enablement under REQUEST_LOCK:
+    // adding/removing Fast still changes the commands loaded at startup, but a
+    // scope-only write must not retire a home session holding a draft override.
+    let scope_only = operation == Some("set_enabled")
+        && body["id"] == "pi-n:fast"
+        && body["fastScope"].is_string()
+        && fast_default(&agent_dir).is_ok_and(|mode| body["enabled"] == mode.is_some());
     let root = crate::native::installation_root();
     let mut command = discovery_command(&root, &agent_dir)?;
     crate::process_control::configure_command(&mut command);
@@ -287,7 +297,7 @@ pub fn request(body: Value) -> Result<Value, String> {
             });
         }
     }
-    Ok(result)
+    Ok((result, writing && !scope_only))
 }
 
 #[cfg(test)]

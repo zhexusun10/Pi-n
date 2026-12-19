@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ReadLocalStatus } from "./useRepositoryStatus";
 import { useStableCallback } from "./useStableCallback";
 import { localizeError } from "../i18n";
 import { runtimeService } from "../services/runtime";
@@ -21,6 +22,7 @@ export interface WorkspaceBranchState {
 // instead of unmounting it until the next poll answers.
 const lastStatus = new Map<string, GitBranchStatus>();
 const POLL_INTERVAL_MS = 2_000;
+const IDLE_INTERVAL_MS = 5_000;
 const FETCH_TTL_MS = 5 * 60_000;
 type RefreshTrigger = "open" | "restore";
 
@@ -29,13 +31,8 @@ function sameStatus(a: GitBranchStatus | null, b: GitBranchStatus | null): boole
     a.upstream === b.upstream && a.ahead === b.ahead && a.behind === b.behind && a.defaultBranch === b.defaultBranch);
 }
 
-async function readLocalStatus(repository: string, signal: AbortSignal): Promise<GitBranchStatus | null> {
-  const result = await runtimeService.repositoryStatus(repository, signal, true);
-  return result.branchStatus ?? null;
-}
-
-/** Polls the branch status of one workspace; pass null to stay idle. */
-export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBranchState {
+/** One serial poll owns binding and local branch status. Pass null to stay idle. */
+export function useWorkspaceBranchStatus(repository: string | null, readLocalStatus: ReadLocalStatus): WorkspaceBranchState {
   const [entry, setEntry] = useState<{ repository: string | null; status: GitBranchStatus | null }>({ repository, status: null });
   // Never expose another workspace's status while this one is still loading.
   const status = repository === null ? null
@@ -59,7 +56,7 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
 
   // Switching branches must not evict another branch's still-fresh fetch.
   const fetchExpiry = useRef(new Map<string, number>());
-  const sync = useCallback(async (operation: BranchSyncOperation, background?: RefreshTrigger) => {
+  const sync = useCallback(async (operation: BranchSyncOperation, background?: { trigger: RefreshTrigger; local: GitBranchStatus }) => {
     if (!repository || action.current) return null;
     setError("");
     const controller = new AbortController();
@@ -67,8 +64,8 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
     revision.current++;
     setBusy(operation);
     try {
-      let target = status;
-      if (operation === "refresh") {
+      let target = background?.local ?? status;
+      if (operation === "refresh" && !background) {
         // Publish the local state before waiting on the remote. Fetch only the
         // upstream of the branch that is currently checked out.
         target = await readLocalStatus(repository, controller.signal);
@@ -77,7 +74,7 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
       }
       if (!target?.branch || !target.upstream) return operation === "refresh" ? { status: target } : null;
       const key = JSON.stringify([repository, target.branch, target.upstream]);
-      if (background === "open" && (fetchExpiry.current.get(key) ?? 0) > performance.now()) {
+      if (background?.trigger === "open" && (fetchExpiry.current.get(key) ?? 0) > performance.now()) {
         return { status: target };
       }
       const next = await runtimeService.syncWorkspaceBranch(
@@ -104,34 +101,41 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
         setBusy(null);
       }
     }
-  }, [repository, status, setStatus]);
+  }, [repository, status, setStatus, readLocalStatus]);
 
   // Only the first visible poll per workspace activation or restore may fetch.
-  const refreshOnOpen = useStableCallback((trigger: RefreshTrigger) => sync("refresh", trigger));
+  const refreshOnOpen = useStableCallback((trigger: RefreshTrigger, local: GitBranchStatus) =>
+    sync("refresh", { trigger, local }));
   useEffect(() => {
     setBusy(null);
     setError("");
     if (!repository) return;
     const controller = new AbortController();
     let refreshPending: RefreshTrigger | null = "open";
+    let lastLocal: GitBranchStatus | null | undefined;
     const onVisibilityChange = () => {
       if (!document.hidden && !action.current) refreshPending = "restore";
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     const polling = startVisibilityPolling(async () => {
       const since = revision.current;
-      if (action.current) return POLL_INTERVAL_MS;
-      if (refreshPending) {
-        const trigger = refreshPending;
-        refreshPending = null;
-        await refreshOnOpen(trigger);
-        return POLL_INTERVAL_MS;
-      }
+      // A remote fetch/pull can wait for the repository lock or the network.
+      // Keep checking the binding, without replacing the action's branch state.
+      const syncing = !!action.current;
       try {
-        const next = await readLocalStatus(repository, controller.signal);
-        if (!controller.signal.aborted && since === revision.current) setStatus(next);
-      } catch { /* Keep the last status and retry on the next visible poll. */ }
-      return POLL_INTERVAL_MS;
+        const next = await readLocalStatus(repository, controller.signal, !syncing);
+        if (syncing) return IDLE_INTERVAL_MS;
+        if (controller.signal.aborted || since !== revision.current) return POLL_INTERVAL_MS;
+        const unchanged = lastLocal !== undefined && sameStatus(lastLocal, next);
+        lastLocal = next;
+        setStatus(next);
+        if (refreshPending) {
+          const trigger = refreshPending;
+          refreshPending = null;
+          if (next?.branch && next.upstream) void refreshOnOpen(trigger, next);
+        }
+        return unchanged ? IDLE_INTERVAL_MS : POLL_INTERVAL_MS;
+      } catch { return IDLE_INTERVAL_MS; }
     });
     wake.current = polling.wake;
     window.addEventListener("focus", polling.wake);
@@ -144,7 +148,7 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
       polling();
       wake.current = undefined;
     };
-  }, [repository, setStatus, refreshOnOpen]);
+  }, [repository, setStatus, refreshOnOpen, readLocalStatus]);
 
   return { status, busy, error, refreshLocal, sync };
 }

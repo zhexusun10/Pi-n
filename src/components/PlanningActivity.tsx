@@ -349,8 +349,6 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
     return registerLiveExpandPreparer(() => upgradeLivePlanningSummaryToFull(true));
   }, [staged, activeLiveSummary, upgradeLivePlanningSummaryToFull]);
 
-  // Prefetch expanded projections for loaded planning revisions during the
-  // 260ms collapse→expand animation so switching lands warm with zero jump.
   useEffect(() => {
     if (cardsTransition !== "expanding") return;
     if (activeLiveId) {

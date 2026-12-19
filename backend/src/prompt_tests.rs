@@ -241,6 +241,7 @@ fn get_merger_prompt_reads_written_disk_prompt_and_falls_back() {
             .insert("feat_qa".into(), NodeState::default());
         runtime.state.batch_handoff = Some(BatchHandoff {
             recovery_execution_ids: vec![],
+            consumers: None,
         });
         runtime.state.publication = Some(Publication {
             repository: temp.path().to_string_lossy().into(),

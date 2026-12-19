@@ -255,6 +255,7 @@ impl Plan {
 }
 
 pub(super) fn parse(bytes: &[u8], current: Option<&str>) -> Result<Definition, Problem> {
+    let bytes = json_document(bytes);
     let value: Value = serde_json::from_slice(bytes).map_err(|e| {
         Problem::new(
             "invalid_json",
@@ -486,16 +487,17 @@ pub(super) fn handle(
         }
     };
     let current = plan.current.clone();
-    if !output.trim().is_empty() && !output.trim_start().starts_with('{') {
+    // A BOM without a reply is malformed, not permission to use the default prompt.
+    let reply = if output.trim().is_empty() {
+        b"{}".as_slice()
+    } else {
+        json_document(output.as_bytes())
+    };
+    if !reply.trim_ascii_start().starts_with(b"{") {
         return Err("Expected one handler JSON object or no stdout".into());
     }
-    let reply: Reply = serde_json::from_str(if output.trim().is_empty() {
-        "{}"
-    } else {
-        &output
-    })
     // Serde can quote a rejected value or field name from the handler's private output.
-    .map_err(|_| INVALID_REPLY.to_owned())?;
+    let reply: Reply = serde_json::from_slice(reply).map_err(|_| INVALID_REPLY.to_owned())?;
     if reply.wake == Some(false) {
         return Ok((Decision::Skip, reply.finished));
     }
@@ -530,6 +532,18 @@ pub(super) fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambient_compact_utf8_bom_does_not_change_compact_or_legacy_snapshots() {
+        for manifest in [
+            r#"{"on":"one","prompt":"确认"}"#,
+            r#"{"name":"old","wakeEvent":"one","dynamicPrompt":"确认"}"#,
+        ] {
+            let original = parse(manifest.as_bytes(), None).unwrap();
+            let windows = parse(format!("\u{feff}{manifest}\r\n").as_bytes(), None).unwrap();
+            assert_eq!(json!(original), json!(windows));
+        }
+    }
 
     #[test]
     fn ambient_compact_separates_subscriptions_and_freezes_current() {
@@ -728,6 +742,11 @@ mod tests {
             "default one"
         );
         assert!(decide("", Some("{{data}}")).is_err());
+        assert!(decide("\u{feff}", Some("never send")).is_err());
+        assert!(matches!(
+            decide("\u{feff}{\"wake\":false}\r\n", Some("never send")).unwrap(),
+            (_, Decision::Skip, false)
+        ));
         assert!(matches!(
             decide(r#"{"wake":false}"#, Some("{{payload.missing}}"))
                 .unwrap()

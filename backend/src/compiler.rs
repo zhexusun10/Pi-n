@@ -198,7 +198,7 @@ fn is_portable_node_id(name: &str) -> bool {
 }
 
 /// Runtime-state constraint surfaced at the Planner tool boundary: nodes
-/// being published or already delivered may be reworked (a task change
+/// writing source, being published or already delivered may be reworked (a task change
 /// invalidates and re-runs them) but not removed. Graph structure
 /// alone cannot express this, so the caller supplies the run's unremovable
 /// node IDs and a missing one is reported as an actionable diagnostic
@@ -210,7 +210,7 @@ pub fn unremovable_node_diagnostics(graph: &Graph, unremovable: &[String]) -> Ve
         .map(|name| Diagnostic {
             code: "E210".into(),
             message: format!(
-                "Cannot remove node '{name}': its workspace state is being published or is already published in this run.",
+                "Cannot remove node '{name}' because it is writing to source or its results are being published or already published.",
             ),
             dependency_path: None,
         })

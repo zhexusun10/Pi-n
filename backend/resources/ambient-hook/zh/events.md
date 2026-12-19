@@ -6,7 +6,7 @@
 
 项目一轮工作结束的 payload 只有 runId 和 status（completed/failed/stopped）。按来源 runId 过滤，不要把目标对话当来源。内部事件的本地程序可读实际来源 PI_N_SOURCE_LOG 的前 PI_N_SOURCE_LOG_BYTES 字节，缺少日志时均未设置。找最终回复时，取 JSONL 中最后一条 type=message、message.role=assistant、message.stopReason=stop 的记录，拼接 message.content 里 type=text 的 text。按需筛选，不要先把整份日志读进上下文。
 
-默认同一 Hook 不会再次接收其唤醒链上的轮结束。需要持续迭代、互相唤醒时设顶层 `"reentrant":true`，`--check-hook` 会显示该值。每轮有独立事件 ID，重试同一 ID 仍去重。
+同一 Hook 可以用外部事件启动任务，再订阅 `pi:conversation.turn.ended` 验收结果。外部唤醒不算轮结束回调，首次匹配的轮结束会照常投递。若验收后又唤醒了对话，默认不再把同一链上的轮结束送回此 Hook。要连续自检、重试或互相唤醒，在顶层设 `"reentrant":true`，通过 `--check-hook` 核对，由 handler 判断何时继续或停止。每轮有独立事件 ID，同一 ID 重放仍去重。
 
 没有对应的内置事件时，先看哪里能观察到所需的变化。`listen` 可自行读取来源、判断条件并发出自定义事件，类型不以 `pi:` 开头。涉及对话内容时，可按 `history.md` 定位只读记录，先限定本项目和来源对话。需要跨重启接续时，用 `PI_N_LOCAL_DATA` 保存进度，并为同一次变化沿用相同的事件 ID。
 
@@ -14,7 +14,9 @@ Pi-n 在 Hook 目录托管常驻监听程序，项目路径为 PI_N_PROJECT。�
 
 监听程序即使正常退出也会重启。配置了至少一个 `listen` 监听程序时，可在 `hook.json` 顶层设置 `restartDelayMs`，指定退出后等待多少毫秒再重启。取值为 100 到 86400000 的整数，默认 2000。
 
-普通事件每行 `{"id":"稳定且唯一的字符串","type":"事件名","payload":{}}`，UTF-8，最多 64 KiB。id 至多 256 字节，id 和 type 不得以 pi: 开头。不同来源共用去重空间。重发保持 ID 和内容不变，服务忙时管道会等待。需要逐条回执用 HTTP。
+新监听器统一用 `listen.stdout`。普通事件每行 `{"id":"稳定且唯一的字符串","type":"事件名","payload":{}}`，UTF-8，最多 64 KiB。三个顶层字段各出现一次。id 和 type 是非空字符串，不得以 pi: 开头，id 至多 256 字节。不同来源共用去重空间。重发保持 ID 和内容不变，服务忙时管道会等待。需要逐条回执用 HTTP。
+
+接入日志、命令或第三方 JSON 时，在监听脚本里转换。比如用来源记录的编号和版本生成稳定 id，自己指定 type，将所需字段放进 payload 对象。不要把原始行直接转发到 stdout：顶层 `{"finished":true}` 会永久结束 Hook，payload 内的同名字段只是数据。
 
 独立发送程序在运行时从相邻 connection.json 取 url、token（编写时不要打开）。旧式 listen 直接填脚本路径或命令对象，stdout 被忽略，程序用 PI_N_HOOK_URL、PI_N_HOOK_TOKEN 投递。仅本机 POST application/json，Authorization: Bearer <token>，正文同上。重复投递同一事件查回执，429 可重试。
 

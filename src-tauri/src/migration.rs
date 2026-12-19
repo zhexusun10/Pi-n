@@ -3,14 +3,14 @@
 //! Safety invariants:
 //! - Runs ONLY when `app_data_dir()/data` does not exist yet (even an empty
 //!   existing directory skips migration completely).
-//! - Acquires the destination migration guard lock AND the existing legacy
+//! - Acquires the destination migration guard lock AND the legacy
 //!   `runtime.lock` before reading any bytes.
 //! - Rejects symlinks, junctions/reparse points, special files, unsafe entry
 //!   names, and overlapping source/destination trees.
 //! - Copies all source files (preserving exact bytes and unrelated files,
 //!   excluding only `runtime.lock`) into a sibling staging directory, fsyncs,
 //!   and publishes atomically via `fs::rename`.
-//! - Never modifies or deletes the legacy source store, and on any failure
+//! - Never deletes the legacy source store, and on any failure
 //!   cleans up only the temporary staging directory so both stores stay intact.
 use crate::runtime_lock;
 #[cfg(unix)]
@@ -343,7 +343,7 @@ fn migrate_from_source(
     source: &Path,
     destination: &Path,
 ) -> Result<MigrationOutcome, String> {
-    // 1. Acquire the existing runtime.lock on the legacy store (and any nested
+    // 1. Acquire the runtime.lock on the legacy store (and any nested
     //    format-* slot) so a live Pi^n process cannot mutate SQLite/WAL files.
     let _source_lock = runtime_lock::acquire_runtime(source)?;
     let _nested_locks = acquire_nested_format_locks(source)?;
@@ -426,7 +426,6 @@ fn copy_tree_strict(
             ));
         }
 
-        // Skip transient runtime.lock files at the root or format-* subdirectories.
         if name == "runtime.lock" && meta.file_type().is_file() && depth <= 1 {
             continue;
         }

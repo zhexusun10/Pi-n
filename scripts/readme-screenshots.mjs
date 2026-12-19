@@ -972,7 +972,7 @@ try {
         {
           status,
           revision: status === 'waiting' ? 0 : 1,
-          head: status === 'completed' ? '9b4e11f' : null,
+          head: status === 'completed' ? `9b4e1${id.slice(0, 2)}` : null,
           instruction: '',
           error: null,
         },
@@ -987,9 +987,10 @@ try {
         revision: 1,
         attempt: 1,
         sessionId: `demo-graph-${id}`,
-        worktree: repository,
+        worktree: nodes.find(node => node.id === id).isolatedWorkspace
+          ? paths.join(dataPath, 'workspaces', 'demo-graph', id) : repository,
         before: '8d1e40b',
-        after: status === 'completed' ? '9b4e11f' : null,
+        after: graphNodesState[id].head,
         workspaceLineage: [],
         input: { instruction: zh ? cn : en },
         result: status === 'completed' ? { summary: 'Done' } : null,
@@ -1041,7 +1042,7 @@ try {
 
     const thinkingText = zh
       ? '先并行完成数据库表结构迁移与 Stripe 客户端封装；随后同时展开计费 API、React 前端仪表盘与用量计量 Worker 三条独立分支；由 `06_e2e_security_audit` 统一做全栈回归与配额边界审计（发现偏差向 `05_usage_metering` 触发有界 `<FEEDBACK>`），通过后由 `07_docs_and_release` 生成文档与发布清单。'
-      : 'Start by running schema migration and the Stripe client in parallel, then fan out the billing API, React dashboard, and usage metering worker concurrently. Gate delivery with `06_e2e_security_audit` (wired with bounded `<FEEDBACK>` to `05_usage_metering` on quota drift) before generating OpenAPI docs and the release runbook.';
+      : 'Start by running schema migration and the Stripe client in parallel, then fan out the billing API, React dashboard, and usage metering worker concurrently. Check the integrated files with `06_e2e_security_audit` (wired with bounded `<FEEDBACK>` to `05_usage_metering` on quota drift) before generating OpenAPI docs and the release runbook.';
 
     const bashOut = [
       'package.json',
@@ -1271,11 +1272,9 @@ try {
         const json = JSON.stringify(val);
         localStorage.setItem(`pi-n-format-1:${dataPath}:${key}`, json);
         localStorage.setItem(`pi-n-format-1::${key}`, json);
-        localStorage.setItem(key, json);
       };
 
       localStorage.setItem('pi_n_data_path', dataPath);
-      localStorage.setItem('pi_n_plan_mode', 'serial');
       localStorage.setItem('pi_n_accent_color_v1', 'blue');
       localStorage.setItem('pi_n_landing_background_v1', 'grid');
       localStorage.setItem('pi_n_collapse_cards_v1', '0');
@@ -1497,9 +1496,6 @@ try {
         case 'composer_command':
         case 'extension_command':
           result = { instance: 'demo-cmd', commands: slashCommands };
-          break;
-        case 'environment_capabilities':
-          result = { platform, arch: macos ? 'aarch64' : 'x86_64', nativeWorkspace: true };
           break;
         default:
           errors.push(`Unexpected API: ${command}`);

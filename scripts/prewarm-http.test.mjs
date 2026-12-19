@@ -57,8 +57,9 @@ test('NodeAgent refills during execution and model changes retain the unbound re
         ...(value.model === 'metered' && finish_reason ? { usage: { prompt_tokens: 50000,
           completion_tokens: 1, total_tokens: 50001, prompt_tokens_details: { cached_tokens: metered.length === 1 ? 0 : 49000 } } } : {}) });
       const createGraph = value.model === 'planner' && !value.messages.some(message => message.role === 'tool');
-      const nodes = [{ id: 'A', task: 'Return completed' }];
-      if (scaled && !value.homeProbe) nodes.push({ id: 'B', task: 'Respond with completed' });
+      // The streamed home command also exercises a new plan with no workspace annotations.
+      const nodes = [{ id: 'A', task: 'Return completed', isolatedWorkspace: value.homeProbe ? undefined : false }];
+      if (scaled && !value.homeProbe) nodes.push({ id: 'B', task: 'Respond with completed', isolatedWorkspace: false });
       const delta = createGraph ? { role: 'assistant', tool_calls: [{ index: 0, id: 'create-node', type: 'function',
         function: { name: 'edit_graph', arguments: JSON.stringify({ nodes }) } }] }
         : { role: 'assistant', content: 'Completed' };
@@ -220,13 +221,14 @@ test('NodeAgent refills during execution and model changes retain the unbound re
     if (process.platform === 'win32') {
       const planningAt = Date.now();
       const graphState = await api('plan_goal', { goal: 'Create one node A without approving execution',
-        config: { ...nextConfig, isolateParallelNodes: false }, mode: 'graph' });
+        config: nextConfig, mode: 'graph' });
       const log = await readFile(join(data, 'planning', graphState.planningId, 'planner.jsonl'), 'utf8');
       const started = log.split(/\r?\n/).filter(line => line.startsWith('{')).map(line => JSON.parse(line))
         .find(event => event.type === 'pi_n_process_started');
       assert.equal(started.prewarmed, true);
       assert.equal(started.prewarmStage, 'process');
       assert.equal(graphState.graph.nodes[0].id, 'A');
+      for (const node of graphState.graph.nodes) assert.equal(node.isolatedWorkspace, false);
       assert.equal(graphState.approved, false);
       assert.equal(typeof plannerReceivedAt, 'number');
       const [plan, toolResult] = graphRequests;
@@ -240,6 +242,8 @@ test('NodeAgent refills during execution and model changes retain the unbound re
         const { executions } = await api('snapshot', { runId: graphState.runId });
         const execution = executions.find(item => item.node === 'A' && item.status === 'completed');
         if (!execution) return false;
+        assert.equal(resolve(execution.worktree).toLowerCase(), resolve(source).toLowerCase());
+        assert.equal(execution.after, '');
         const output = await api('get_execution_output', { runId: graphState.runId, executionId: execution.id, full: true });
         const node = output.content.split(/\r?\n/).filter(line => line.startsWith('{')).map(JSON.parse)
           .find(event => event.type === 'pi_n_process_started');
@@ -316,7 +320,9 @@ test('NodeAgent refills during execution and model changes retain the unbound re
           await api('control', { action: 'intervene', node: 'task', instruction: 'Follow up', runId, requestId: randomUUID() });
           await complete(2);
         } else {
-          assert.equal(frames.at(-1)?.snapshot?.graph?.nodes[0].id, 'A');
+          const node = frames.at(-1)?.snapshot?.graph?.nodes[0];
+          assert.equal(node?.id, 'A');
+          assert.equal(node.isolatedWorkspace, false, 'an unannotated new plan defaults to shared source');
         }
         const calls = homeRequests.slice(start);
         assert.equal(calls.length, 2);
@@ -430,11 +436,10 @@ test('NodeAgent refills during execution and model changes retain the unbound re
       try {
         await api('save_config', { config: nextConfig });
         const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, locale: 'en-US', reducedMotion: 'reduce' });
-        await page.addInitScript(({ source, nextConfig }) => {
+        await page.addInitScript(({ source }) => {
           localStorage.setItem('pi_n_language_v1', 'en');
-          localStorage.setItem('pi_n_config', JSON.stringify(nextConfig));
           localStorage.setItem('pi_n_projects', JSON.stringify([{ id: source, path: source, name: 'Latency probe', lastOpened: 1 }]));
-        }, { source, nextConfig });
+        }, { source });
         const samples = [];
         page.on('console', async entry => {
           if (entry.text().startsWith('[Pi^n] [TTFT]')) samples.push(await entry.args()[1].jsonValue());
@@ -457,6 +462,37 @@ test('NodeAgent refills during execution and model changes retain the unbound re
           t.diagnostic(`${mode} (${sample.stage}) submit → dispatch ${sample.dispatchMs}ms → engine ${sample.engineMs}ms → provider hook ${sample.requestMs}ms → backend text ${sample.textMs}ms → DOM ${sample.domMs}ms → estimated paint ${sample.paintEstimateMs}ms`);
         }
       } finally { await browser.close(); }
+    });
+    await t.test('changing Fast scope preserves a home draft with Fast manually turned off', async () => {
+      const setScope = fastScope => api('pi_extensions', {
+        version: 1, operation: 'set_enabled', id: 'pi-n:fast', enabled: true, fastScope,
+      });
+      await setScope('global');
+      const { instance, draftId } = await api('extension_command', {
+        operation: 'catalog', repository: source, mode: 'serial', home: true, model: nextConfig.model, thinkingLevel: 'off',
+      });
+      const status = () => api('pi_extensions', { version: 1, operation: 'fast_status', draftId });
+      assert.equal((await status()).mode, 'fast');
+      const command = { instance, repository: source, commandId: randomUUID() };
+      await api('extension_command', { ...command, operation: 'execute', text: '/fast off' });
+      await until(async () => {
+        const { status } = await api('extension_command', { ...command, operation: 'poll' });
+        assert.notEqual(status, 'failed');
+        return status === 'complete';
+      }, 'Fast command did not settle');
+      assert.equal((await status()).mode, 'off');
+      await setScope('session');
+      const response = await post('plan_goal_stream', {
+        mode: 'serial', goal: 'Send the home draft', extensionDraftId: draftId, config: nextConfig,
+      });
+      const stream = await response.text();
+      assert.equal(response.status, 200, stream);
+      const { runId } = JSON.parse(stream.split(/\r?\n/).find(line => line.startsWith('data: ')).slice(6));
+      assert.ok(runId);
+      await until(async () => (await api('snapshot', { runId })).executions[0]?.status === 'completed', 'Draft did not finish');
+      // Session scope alone creates no file. Only the promoted draft can persist the explicit choice.
+      const saved = JSON.parse(await readFile(join(agent, 'fast-sessions', `${runId}.json`), 'utf8'));
+      assert.equal(saved.mode, 'off');
     });
     assert.equal(await readFile(join(source, 'base.txt'), 'utf8'), 'keep');
   } finally {

@@ -67,8 +67,7 @@ export function buildDesktopIconSvg(webSvgSource) {
 
   // 1024x1024 canvas:
   // - White rounded-square tile: 824x824 outer bounds (x=100..924, y=100..924),
-  //   rendered as an 820x820 rect with a subtle 4px #E2E8F0 stroke (Pi^n's
-  //   --border-default) so the white tile stays crisp on light Finder/Dock surfaces.
+  //   rendered as an 820x820 rect with a subtle 4px #E2E8F0 stroke so the white tile stays crisp on light Finder/Dock surfaces.
   // - 512x512 web mark scaled by 1.21875 (624x624 box centered at 512,512),
   //   leaving clean, balanced white padding on every side.
   const indentedShapes = shapes

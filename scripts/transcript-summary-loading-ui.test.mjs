@@ -182,8 +182,6 @@ test("collapsed conversations fetch compact transcripts without tool results and
           complete: true, status: "completed", summaryOnly: true,
         } } });
       } else {
-        // Arrive halfway through the 260ms expand animation to verify the
-        // expanded summary stays open even when offset-based IDs change.
         await new Promise(resolve => setTimeout(resolve, 90));
         await route.fulfill({ json: { result: {
           runId: body.runId, executionId: body.executionId,

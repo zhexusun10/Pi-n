@@ -101,11 +101,10 @@ async function setupPage({ planType = "graph", running = false, twoRuns = false,
   const context = await browser.newContext({ viewport: { width: 1280, height: 768 }, reducedMotion: "no-preference" });
   const projects = [{ id: repository, path: repository, name: "Project", lastOpened: 1 }];
   if (twoProjects) projects.push({ id: "/mock/other", path: "/mock/other", name: "Other", lastOpened: 0 });
-  await context.addInitScript(({ projects, config, language }) => {
+  await context.addInitScript(({ projects, language }) => {
     localStorage.setItem("pi_n_language_v1", language);
     localStorage.setItem("pi_n_projects", JSON.stringify(projects));
-    localStorage.setItem("pi_n_config", JSON.stringify(config));
-  }, { projects, config, language });
+  }, { projects, language });
   await context.route("**/api/*", async route => {
     const command = new URL(route.request().url()).pathname.slice(5);
     const body = route.request().postDataJSON();
@@ -123,7 +122,6 @@ async function setupPage({ planType = "graph", running = false, twoRuns = false,
       case "list_skills": result = { skills: [] }; break;
       case "provider_auth": result = { providers: [], models: [], warning: null }; break;
       case "pi_extensions": result = { globalDirectory: "/mock/extensions", extensions: [] }; break;
-      case "environment_capabilities": result = { platform: "windows", arch: "x86_64", nativeWorkspace: true }; break;
       default: result = null;
     }
     try { await route.fulfill({ json: { result } }); } catch { /* Navigation can cancel a request. */ }

@@ -1214,6 +1214,7 @@ fn intermediate_publication_retires_idle_slots_for_4_to_1_and_keeps_hot_slots_fo
         .emit_outputs(vec![
             EventKind::BatchHandoffRequested {
                 recovery_execution_ids: vec![],
+                consumers: None,
             },
             EventKind::PublicationStarted {
                 repository: source.to_string_lossy().into_owned(),
@@ -1312,6 +1313,7 @@ fn intermediate_publication_retires_idle_slots_for_4_to_1_and_keeps_hot_slots_fo
         .emit_outputs(vec![
             EventKind::BatchHandoffRequested {
                 recovery_execution_ids: vec![],
+                consumers: None,
             },
             EventKind::PublicationStarted {
                 repository: source2.to_string_lossy().into_owned(),
@@ -1721,6 +1723,7 @@ fn intermediate_publication_retires_installed_publication_dirs_and_keeps_incompl
         .emit_outputs(vec![
             EventKind::BatchHandoffRequested {
                 recovery_execution_ids: vec![],
+                consumers: None,
             },
             EventKind::PublicationStarted {
                 repository: source.to_string_lossy().into_owned(),
@@ -1819,6 +1822,7 @@ fn manual_graph_revision_shrinks_excess_idle_slots() {
         .emit_outputs(vec![
             EventKind::BatchHandoffRequested {
                 recovery_execution_ids: vec![],
+                consumers: None,
             },
             EventKind::PublicationStarted {
                 repository: source.to_string_lossy().into_owned(),

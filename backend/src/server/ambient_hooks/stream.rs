@@ -111,8 +111,8 @@ impl Sink {
 }
 
 enum Frame {
-    Event(Value),
-    Finish(Option<Value>),
+    Event(HookEvent),
+    Finish(Option<HookEvent>),
     Invalid,
     End,
 }
@@ -121,8 +121,7 @@ enum Frame {
 #[serde(deny_unknown_fields)]
 struct Finish {
     finished: bool,
-    #[serde(default)]
-    event: Option<Map<String, Value>>,
+    event: Option<HookEvent>,
 }
 
 // A crashed producer's incomplete last line isn't an event. Discard the entire
@@ -146,25 +145,24 @@ fn next_event(input: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<F
     if line.len() > EXTERNAL_LIMIT {
         return Ok(Frame::Invalid);
     }
+    let line = json_document(line);
+    if let Ok(event) = HookEvent::decode(line) {
+        return Ok(Frame::Event(event));
+    }
+    // Only this transport supports controls. Check their object shape as well
+    // as typed fields: serde treats null as omission and accepts positional
+    // arrays. Neither may turn a bad final event into a permanent stop.
+    let Ok(Finish {
+        finished: true,
+        event,
+    }) = serde_json::from_slice(line)
+    else {
+        return Ok(Frame::Invalid);
+    };
     Ok(match serde_json::from_slice(line) {
-        // A control line is distinct from the event envelope. A field named
-        // finished in an event payload remains ordinary untrusted data.
-        Ok(Value::Object(fields)) if fields.contains_key("finished") => {
-            // Reject duplicate fields as well as extra keys. A malformed final
-            // event must never turn into an immediate silent stop.
-            match serde_json::from_slice::<Finish>(line) {
-                Ok(Finish {
-                    finished: true,
-                    event: Some(event),
-                }) => Frame::Finish(Some(Value::Object(event))),
-                Ok(Finish {
-                    finished: true,
-                    event: None,
-                }) if !fields.contains_key("event") => Frame::Finish(None),
-                _ => Frame::Invalid,
-            }
+        Ok(Value::Object(fields)) if fields.get("event").is_none_or(Value::is_object) => {
+            Frame::Finish(event)
         }
-        Ok(value @ Value::Object(_)) => Frame::Event(value),
         _ => Frame::Invalid,
     })
 }
@@ -179,14 +177,27 @@ mod tests {
             |s: &str| next_event(&mut format!("{s}\n").as_bytes(), &mut Vec::new()).unwrap();
         assert!(matches!(frame(r#"{"finished":true}"#), Frame::Finish(None)));
         assert!(matches!(
+            frame(r#"{"finished":true,"event":{"type":"job","payload":{},"id":"x"}}"#),
+            Frame::Finish(Some(event)) if event.id == "x"
+        ));
+        assert!(matches!(
             frame(r#"{"id":"x","type":"job","payload":{"finished":true}}"#),
             Frame::Event(_)
+        ));
+        let raw = r#"{"id":"x","type":"job","payload":{"text":"\ufefftest"}}"#;
+        assert!(matches!(
+            frame(&format!("\u{feff}{raw}\r")),
+            Frame::Event(event) if event.payload["text"] == "\u{feff}test"
         ));
         for bad in [
             r#"{"finished":false}"#,
             r#"{"finished":"true"}"#,
             r#"{"finished":true,"event":null}"#,
             r#"{"finished":true,"event":[]}"#,
+            r#"{"finished":true,"event":["x",{},"job"]}"#,
+            r#"{"finished":true,"event":{"id":"x","id":"y","type":"job","payload":{}}}"#,
+            r#"{"id":"x","type":"pi:fake","type":"job","payload":{}}"#,
+            r#"[true]"#,
             r#"{"finished":false,"finished":true}"#,
             r#"{"finished":true,"id":"oops"}"#,
         ] {
@@ -208,7 +219,7 @@ mod tests {
         let mut line = Vec::new();
         for valid in [true, false, false, true, false] {
             match next_event(&mut input, &mut line).unwrap() {
-                Frame::Event(item) if valid => assert_eq!(item["id"], "一"),
+                Frame::Event(item) if valid => assert_eq!(item.id, "一"),
                 Frame::Invalid if !valid => (),
                 _ => panic!("unexpected stdout frame"),
             }

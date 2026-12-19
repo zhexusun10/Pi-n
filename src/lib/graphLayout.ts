@@ -16,7 +16,7 @@ type Column = { x: number; flow?: Flow; flowRow?: number; leftmost?: boolean; ri
 export type GraphPosition = Column & { y: number; layer: number };
 
 /** Group by dependency connectivity, not by root: several roots can join later.
- * Keep the original batch numbers, including gaps, and use first appearance in
+ * Keep the original layer numbers, including gaps, and use first appearance in
  * the plan for stable left-to-right order. Feedback never changes scheduling. */
 function orderGraphFlows(layers: string[][], edges: readonly GraphEdge[]) {
   const layerOf = new Map<string, number>();

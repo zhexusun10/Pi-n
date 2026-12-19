@@ -3,6 +3,8 @@ import type { Snapshot } from '../types';
 import type { SnapshotPollRequest, SnapshotPollResponse } from './apiContract.generated';
 import { applySnapshotDelta } from './snapshotDelta';
 
+export type NavigationRead = SnapshotPollResponse & { snapshot: Snapshot };
+
 type Read = <T>(command: 'conversation_revisions' | 'snapshot' | 'snapshot_if_changed',
   body: Record<string, unknown>, signal?: AbortSignal) => Promise<T>;
 
@@ -18,6 +20,16 @@ export function createRunQueries(request: Read) {
       return revisions;
     },
     snapshot: (signal?: AbortSignal) => request<Snapshot>('snapshot', {}, signal),
+    async navigationSnapshot(runId: string, signal?: AbortSignal): Promise<Snapshot | NavigationRead> {
+      const result = await request<Snapshot | NavigationRead>('snapshot', { runId, withVersion: true }, signal);
+      // Older servers and a contended live Run can return just the durable snapshot.
+      if (!result || typeof result !== 'object') throw new Error('Invalid navigation response');
+      if ('snapshot' in result && (!result.version || typeof result.version !== 'string' ||
+          !Array.isArray(result.activity) || result.delta || result.busy)) throw new Error('Invalid navigation cursor');
+      const state = 'snapshot' in result ? result.snapshot : result;
+      if (!state || state.runId !== runId) throw new Error(t('执行记录与请求不匹配'));
+      return result;
+    },
     async snapshotForRun(runId: string, signal?: AbortSignal) {
       const snapshot = await request<Snapshot>('snapshot', { runId }, signal);
       if (!snapshot || snapshot.runId !== runId) throw new Error(t('执行记录与请求不匹配'));

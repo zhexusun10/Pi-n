@@ -360,7 +360,6 @@ async function setupContext({
       provider_auth: catalog,
       pi_extensions: { globalDirectory: "/mock/extensions", extensions: [] },
       extension_command: { instance: "standalone", commands: [] },
-      environment_capabilities: { platform: "macos", arch: "aarch64", nativeWorkspace: true },
     };
     await route.fulfill({
       status: 200,

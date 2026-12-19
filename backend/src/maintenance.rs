@@ -679,16 +679,12 @@ mod tests {
 
         let now = crate::model::now();
         let ten_days_later = now + 10 * 86_400_000;
-        // Simulate `recent_failed` having activity 1 day before `ten_days_later`.
         {
             let mut state = store.load(&recent_failed).unwrap();
             store
                 .append(&mut state, EventKind::Paused { paused: true })
                 .unwrap();
-            // Shift `stale_failed` and `running_id` events back by advancing `now_ms`.
         }
-        // With `now_ms = now + 10 days`, both failed runs are > 7 days old unless we distinguish:
-        // update recent_failed timestamp explicitly via a second check with 12 days vs 5 days.
         let plan_none = workspace_plan_with_stale(&root, &store, &parent, None, ten_days_later).unwrap();
         assert!(plan_none.stale_paths.is_empty());
 

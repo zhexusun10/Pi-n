@@ -204,15 +204,13 @@ impl PlannerTools<'_> {
     fn environment(&self) -> ApiResult<Vec<(&'static str, String)>> {
         let service = &self.lifecycle.service;
         let request = &self.input.request;
-        // Runtime rejects removing a node whose result this run
-        // already published. Tell the Planner at the tool boundary
-        // so it reworks the task instead of losing the turn.
+        // Use the same live protections as read_graph and edit_graph.
         let unremovable_nodes = request
             .revision_run_id
             .as_ref()
             .and_then(|run_id| {
                 let runtime = service.runtime.lock().ok()?;
-                (runtime.state.run_id == *run_id).then(|| runtime.published_node_ids())
+                (runtime.state.run_id == *run_id).then(|| runtime.planner_unremovable_nodes())
             })
             .unwrap_or_default();
         let mut planner_env = vec![
@@ -246,9 +244,9 @@ impl PlannerTools<'_> {
         Ok(planner_env)
     }
 
-    // Only a foreground revision may drain the already admitted
-    // private batch. Share the RPC's draft lock so that admitting
-    // delivery cannot race an edit which removes a batch member.
+    // A foreground revision can deliver eligible results while the Planner
+    // runs. Share the RPC's draft lock so write-back cannot race an edit
+    // that removes or invalidates an input.
     fn allow_current_batch(&self) -> ApiResult<()> {
         if self.input.kind != TurnKind::Revision {
             return Ok(());

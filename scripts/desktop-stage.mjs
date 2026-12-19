@@ -422,7 +422,6 @@ export function stageLeanPiRuntime({
 
   // Materialize lightweight workspace binding stubs (package.json only) so
   // pi/packages/* is never duplicated into pi/node_modules/@earendil-works/*.
-  // Runtime ESM/jiti resolution maps @earendil-works/* directly to pi/packages/*/src.
   for (const pkgDir of corePackages) {
     const pkgJsonPath = join(destinationPiDir, 'packages', pkgDir, 'package.json');
     const pkgMeta = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));

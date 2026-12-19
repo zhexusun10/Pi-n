@@ -334,9 +334,6 @@ async function setupDesktopPage({ platform = "macos", tauriMode = true, reducedM
       case "pi_extensions":
         result = { globalDirectory: "/mock/extensions", extensions: [] };
         break;
-      case "environment_capabilities":
-        result = { platform, arch: "x86_64", nativeWorkspace: true };
-        break;
       default:
         result = null;
     }

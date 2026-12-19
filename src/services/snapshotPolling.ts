@@ -65,8 +65,6 @@ export function startSnapshotPolling(store: RunSnapshotStore) {
       const result = await runtimeService.snapshotIfChanged(ticket.version, controller.signal, id || undefined, ticket.base?.snapshot);
       if (controller.signal.aborted || !store.current(ticket)) return;
       store.finishPoll(ticket, result, targets.heldRunId);
-      // Busy is not a successful read and must not advance the Run's watchdog.
-      if (result.busy) cooldown.set(id, performance.now() + 50);
     } catch (error) {
       if (controller.signal.aborted || !store.current(ticket)) return;
       if (error instanceof RunNotFoundError) store.suspend(id);
@@ -154,28 +152,41 @@ export function startSnapshotPolling(store: RunSnapshotStore) {
       if (switched && inFlight.size > backgroundSlots && !inFlight.has(next.viewedRunId)) cancel(previous.viewedRunId);
       for (const [id, version] of earlyPushes) if (ids.has(id)) {
         earlyPushes.delete(id);
-        store.push(id, version, next.heldRunId === id);
+        store.push(id, version);
       }
+    }
+    if (previous?.heldRunId && previous.heldRunId !== next.heldRunId) store.releaseDraft(previous.heldRunId);
+    if (!previous && isRuntimeEventsConnected()) {
+      reconnectPending = true;
+      void reconcile();
     }
     const refreshView = switched || next.viewedPhase !== previous.viewedPhase ||
       next.viewedHasActiveExecutions !== previous.viewedHasActiveExecutions;
-    if (refreshView && available(next.viewedRunId) && !inFlight.has(next.viewedRunId)) ready.add(next.viewedRunId);
+    const front = next.viewedRunId;
+    if (refreshView && available(front) && !inFlight.has(front)) {
+      // Navigation already installed a validated projection and its cursor.
+      // Pending hints and overdue watchdogs still run through pump().
+      const selectedBase = switched && store.status(front).version && store.latest(front) === store.getView();
+      if (!selectedBase) ready.add(front);
+    }
     schedule();
   }
 
   const unsubscribeWake = store.onWake(id => {
     if (!ids.has(id)) return;
     const current = inFlight.get(id);
-    if (id === targets.viewedRunId && (!current || !store.current(current.ticket))) ready.add(id);
+    if (id === targets.viewedRunId && (!current || !store.current(current.ticket)) &&
+        !store.status(id).version) ready.add(id);
     schedule();
   });
   const push = (id: string, version?: string) => {
     if (store.isDeleted(id)) return;
-    if (ids.has(id)) store.push(id, version, targets.heldRunId === id);
+    if (ids.has(id)) store.push(id, version);
     else {
       // An event can precede the corresponding index entry.
+      const next = earlyPushes.get(id) === '' ? '' : version;
       earlyPushes.delete(id);
-      earlyPushes.set(id, earlyPushes.get(id) === '' ? '' : version);
+      earlyPushes.set(id, next);
       if (earlyPushes.size > 64) earlyPushes.delete(earlyPushes.keys().next().value!);
     }
   };
@@ -231,10 +242,10 @@ export function startSnapshotPolling(store: RunSnapshotStore) {
       if (!available(id)) continue;
       if (id === targets.viewedRunId || active(id) || (status.reconnected && store.knownSequence(id) < 0)) store.push(id);
     }
-    if (status.reconnected) {
-      reconnectPending = true;
-      void reconcile();
-    }
+    // The first subscription has a gap too: changes between the bootstrap
+    // transaction and EventSource.onopen cannot be replayed by SSE.
+    reconnectPending = true;
+    void reconcile();
     schedule();
   });
 

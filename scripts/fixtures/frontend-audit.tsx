@@ -348,8 +348,6 @@ function LatestScrollFixture() {
 
 function PlannerRouteFixture() {
   const noop = () => {};
-  // An auto-routed conversation starts undecided and becomes graph once the
-  // Partitioner answers, which must not read as a conversation switch.
   const [route, setRoute] = React.useState<"undecided" | "graph">("undecided");
   audit.setRoute = value => setRoute(value);
   const [messages] = React.useState([{ id: "msg-goal", role: "user" as const, text: "ROUTE_FLIP_GOAL" }]);

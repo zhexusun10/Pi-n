@@ -23,6 +23,7 @@ import { RunHoverPreview } from "./RunHoverPreview";
 import { ContextMenu, ContextMenuSubmenu, contextMenuAnchor, type ContextMenuAnchor } from "../ui/context-menu";
 import { PiBrandMark } from "../ui/PiBrandMark";
 import { sidebarScrollbarProps } from "../ui/edgeScrollbar";
+import type { ReadLocalStatus } from "../../hooks/useRepositoryStatus";
 import { branchAheadBehind, useWorkspaceBranchStatus } from "../../hooks/useWorkspaceBranchStatus";
 import { WorkspaceBranchMenuSection } from "./WorkspaceBranchMenuSection";
 import type { BranchRun } from "../ConversationBranches";
@@ -451,6 +452,7 @@ const RunItem: React.FC<{
 interface SidebarProps {
   projects: ProjectItem[];
   activeRepo: string;
+  readLocalStatus: ReadLocalStatus;
   onSelectProject: (proj: ProjectItem) => void;
   onOpenProject: () => void;
   onRemoveProject: (project: ProjectItem) => void;
@@ -558,6 +560,7 @@ function SidebarSectionHeader({
 export const Sidebar: React.FC<SidebarProps> = React.memo(({
   projects,
   activeRepo,
+  readLocalStatus,
   onSelectProject,
   onOpenProject,
   onRemoveProject,
@@ -637,7 +640,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     [projects, showArchivedProjects],
   );
   // Wait for bootstrap to restore the active workspace before fetching its upstream.
-  const activeBranch = useWorkspaceBranchStatus(isReady && activeRepo ? activeRepo : null);
+  const activeBranch = useWorkspaceBranchStatus(isReady && activeRepo ? activeRepo : null, readLocalStatus);
   const refreshBranch = activeBranch.refreshLocal;
   const visibleProjectKeys = React.useMemo(() => new Set(visibleProjects.map(({ key }) => key)), [visibleProjects]);
   const today = useTodayStart();

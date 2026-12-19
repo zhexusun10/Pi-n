@@ -252,7 +252,7 @@ test("actual App: first Serial message keeps the footer still through approval a
   const draft = { ...empty, runId: "first-serial", config, planType: "serial", phase: "awaiting_approval",
     graph: { originalGoal: task, nodes: [{ id: "task", task }], edges: [] },
     nodes: { task: { status: "waiting", revision: 0, instruction: "", error: null } },
-    plan: { executionBatches: [["task"]], roots: ["task"], terminals: ["task"], warnings: [] } };
+    plan: { executionBatches: [["task"]], terminals: ["task"], warnings: [] } };
   // Approval changes the phase, but the Runtime leaves the node waiting until
   // its background driver starts preparing the first execution.
   const approved = { ...draft, approved: true, phase: "running" };
@@ -296,7 +296,6 @@ test("actual App: first Serial message keeps the footer still through approval a
   });
   try {
     await context.addInitScript(config => {
-      localStorage.setItem("pi_n_plan_mode", "serial");
       localStorage.setItem("pi_n_projects", JSON.stringify([{ id: config.repository, path: config.repository, name: "First Serial", lastOpened: 1 }]));
     }, config);
     await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -365,7 +364,7 @@ test("actual App preserves scrollback and reuses bounded history on Node/Convers
   const nodeData = prefix + tail, nodeBytes = Buffer.byteLength(nodeData);
   const runs = Object.fromEntries(["run-a", "run-b"].map(id => [id, { ...empty, runId: id, config, planType: "graph", phase: "paused", paused: true, approved: true,
     planningId: `plan-${id}`, graph: { originalGoal: `Goal ${id}`, nodes: [{ id: "worker", task: "Worker task" }], edges: [] },
-    plan: { executionBatches: [["worker"]], roots: ["worker"], terminals: ["worker"], warnings: [] },
+    plan: { executionBatches: [["worker"]], terminals: ["worker"], warnings: [] },
     nodes: { worker: { status: "completed", revision: 1, instruction: "", error: null } },
     executions: [{ id: `exec-${id}`, node: "worker", status: "completed", output: "", outputBytes: nodeBytes,
       revision: 1, attempt: 1, startedAt: 1, completedAt: 2, sessionId: `session-${id}`, worktree: "/mock", before: "", after: "" }],
@@ -679,7 +678,7 @@ test("switching conversations on a large viewport stays anchored to the newest r
       ...empty, runId: "graph-paged", config, planType: "graph", phase: "completed", approved: true,
       planningId: "plan-latest",
       graph: { originalGoal: "TOP_USER_GOAL_graph-paged", nodes: [{ id: "worker", task: "Worker task" }], edges: [] },
-      plan: { executionBatches: [["worker"]], roots: ["worker"], terminals: ["worker"], warnings: [] },
+      plan: { executionBatches: [["worker"]], terminals: ["worker"], warnings: [] },
       nodes: { worker: { status: "completed", revision: 1, instruction: "", error: null } },
       events: [
         { type: "created", sequence: 1, planning_id: "plan-older", timestamp: 1 },

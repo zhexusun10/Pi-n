@@ -584,14 +584,13 @@ test("late node sends and edits cannot overwrite another workspace or its compos
   let controls = 0, edits = 0, sendReplied = false, editReplied = false;
   const context = await ui.browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
   const errors = [];
-  await context.addInitScript(({ config }) => {
+  await context.addInitScript(() => {
     localStorage.setItem("pi_n_language_v1", "en");
     localStorage.setItem("pi_n_projects", JSON.stringify([
       { path: "/a", id: "/a", name: "Alpha", branch: "main", clean: true, lastOpened: 2 },
       { path: "/b", id: "/b", name: "Beta", branch: "main", clean: true, lastOpened: 1 },
     ]));
-    localStorage.setItem("pi_n_config", JSON.stringify(config));
-  }, { config });
+  });
   await context.route("**/api/*", async route => {
     const command = new URL(route.request().url()).pathname.slice(5), body = route.request().postDataJSON();
     let result;

@@ -160,6 +160,10 @@ fn browser_poll_uses_deltas_for_matching_versions_and_full_projection_after_a_mi
         json!({"detail":"metadata","delta":true}),
     )
     .unwrap();
+    let navigation = dispatch(&service, "snapshot", json!({
+        "runId":first["snapshot"]["runId"], "detail":"metadata", "withVersion":true,
+    })).unwrap();
+    assert_eq!(navigation, first);
     service.runtime.lock().unwrap().state.phase = "running".into();
     service.runtime.lock().unwrap().touch();
     let next = dispatch(

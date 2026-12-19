@@ -57,7 +57,6 @@ export function registerFrontendAudit(file, { classicScrollbars = false } = {}) 
       }
       const defaults = { provider_auth: catalog, get_file_changes: fixtureFileChanges(body),
         extension_command: { instance: "standalone", commands: [] }, pi_extensions: { globalDirectory: "mock", extensions: [] },
-        environment_capabilities: { platform: "windows", arch: "x86_64", nativeWorkspace: true },
         list_files: { files: [] }, list_skills: { skills: [] },
         write_workspace_attachment: { name: "fixture.txt", path: "/data/attachment-inputs/00000000-0000-4000-8000-000000000001/fixture.txt" },
         delete_workspace_attachment: { success: true } };

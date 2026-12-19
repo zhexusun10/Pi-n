@@ -84,7 +84,6 @@ export class ForegroundJobs {
   }
 
   steer(pending?: ReadonlySet<string>) {
-    // Pi emits execution_start before awaiting permission and evidence hooks.
     // Remember just this snapshot, never future calls or another turn's IDs.
     if (pending) for (const id of pending) this.preparing.add(id);
     for (const job of this.foreground) job.background();

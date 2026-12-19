@@ -14,6 +14,7 @@ pub(super) use output::{output_channel, persist_outputs};
 enum DriverCompletion {
     Node(Box<Execution>, Result<(String, String), String>),
     Publication(Result<(), String>),
+    Preflight(Result<Box<crate::runtime::BatchPreflight>, String>),
 }
 
 /// A Planner edit can release slots even if all live workers are long-running.
@@ -71,6 +72,7 @@ pub(super) fn drive_locked(service: &Arc<Service>, runtime: std::sync::MutexGuar
                 let mut baselines = crate::file_changes::DeferredBaselines::new();
                 let mut stop = Vec::new();
                 let waiting = std::time::Instant::now();
+                let mut refill = false;
                 let (jobs, root, parents, acquired) = {
                     let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
                     let acquired = std::time::Instant::now();
@@ -85,8 +87,11 @@ pub(super) fn drive_locked(service: &Arc<Service>, runtime: std::sync::MutexGuar
                     let mut jobs = Vec::new();
                     if halt.is_none() {
                         if !service.planning.load(Ordering::SeqCst) {
-                            halt = runtime.collect_dispatch(DispatchMode::Normal, &[], &mut jobs,
-                                Some(&mut baselines), Some(&mut preflight)).err();
+                            match runtime.collect_dispatch(DispatchMode::Normal, &[], &mut jobs,
+                                Some(&mut baselines), Some(&mut preflight)) {
+                                Ok(rerank) => refill = rerank,
+                                Err(error) => halt = Some(error),
+                            }
                         } else if let Some(gate) = runtime.planner_batch_gate.upgrade() {
                             // Reads can overlap admission. Edits hold the write lock
                             // through preview publication and need Runtime themselves.
@@ -107,9 +112,25 @@ pub(super) fn drive_locked(service: &Arc<Service>, runtime: std::sync::MutexGuar
                         acquired.duration_since(waiting).as_micros(), acquired.elapsed().as_micros(), jobs.len());
                 }
                 for owner in stop { let _ = crate::process_control::stop_owner(&owner); }
-                // Native probes and environment capture run without Runtime or
-                // the Planner gate. Re-enter all admission checks before commit.
-                if preflight.run_pending() {
+                // Keep servicing worker completions and newly ready source
+                // jobs during private preparation. Count the probe for drain
+                // and shutdown only. The scheduler counts real node slots.
+                if let Some(work) = preflight.take_background() {
+                    let service = service.clone();
+                    let completed_tx = completed_tx.clone();
+                    let spawned = thread::Builder::new().name("pi-n-preflight".into()).spawn(move || {
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            Box::new(work.run_background())
+                        })).map_err(|_| "Private workspace preflight panicked".to_string());
+                        let _ = completed_tx.send(DriverCompletion::Preflight(result));
+                        wake_driver(&service);
+                    });
+                    match spawned {
+                        Ok(_) => in_flight += 1,
+                        Err(error) => halt = Some(format!("Cannot start private preflight: {error}")),
+                    }
+                } else if preflight.run_pending() {
+                    // Historical batches retain their original two-pass admission.
                     debug_assert!(jobs.is_empty() && halt.is_none());
                     continue;
                 }
@@ -186,7 +207,7 @@ pub(super) fn drive_locked(service: &Arc<Service>, runtime: std::sync::MutexGuar
                     {
                         continue;
                     }
-                    // Every batch has drained and delivered before settlement.
+                    // Settlement waits for all workers and outstanding write-backs.
                     // Review is run-level, never an intermediate handoff step.
                     let env_prune_plan = {
                         let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
@@ -236,10 +257,9 @@ pub(super) fn drive_locked(service: &Arc<Service>, runtime: std::sync::MutexGuar
                     }
                     break;
                 }
-                // A retry-only pass can make a held batch active again. Check
-                // for spare private slots once after dispatch, without waiting
-                // for a completion or a second external control event.
-                let refill_private = jobs.iter().any(|job| job.batch_workspaces && !job.source_direct);
+                // Starting a private job can also release other eligible work.
+                // Recheck once after launch. A busy pass waits for the owner.
+                refill |= jobs.iter().any(|job| job.batch_workspaces && !job.source_direct);
                 let batch_materializer = (jobs.iter().filter(|job| job.materialize_source).count()
                     > 1)
                 .then(|| Arc::new(BatchSourceMaterializer::new()));
@@ -364,6 +384,9 @@ pub(super) fn drive_locked(service: &Arc<Service>, runtime: std::sync::MutexGuar
                             drop(generation);
                             in_flight -= 1;
                             let step_result: Result<(), String> = match completion {
+                                DriverCompletion::Preflight(result) => result.map(|finished| {
+                                    preflight.receive(*finished);
+                                }),
                                 DriverCompletion::Node(execution, result) => {
                                     let reclaim = service.commit_worker(|runtime| {
                                         runtime.finish_deferring_slot_reclaim(&execution, result)
@@ -410,8 +433,8 @@ pub(super) fn drive_locked(service: &Arc<Service>, runtime: std::sync::MutexGuar
                             }
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => {
-                            if *generation != observed || (refill_private && halt.is_none()) {
-                                // No spin: an empty refill has no jobs and waits normally.
+                            if *generation != observed || (refill && halt.is_none()) {
+                                // An empty refill without new work waits normally.
                                 continue;
                             }
                             drop(service.drive_signal.1.wait(generation).map_err(|e| e.to_string())?);

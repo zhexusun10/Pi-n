@@ -89,8 +89,9 @@ pub(super) fn project(state: &Snapshot) -> (bool, BTreeSet<String>) {
         else {
             continue;
         };
-        if node.error.as_ref() == Some(blocked_error)
-            && (failed_error.as_str() == blocked_error || (managed && preparation_only(execution)))
+        if node.error.as_deref() == Some(blocked_error.as_str())
+            && (failed_error.as_str() == blocked_error.as_str()
+                || (managed && preparation_only(execution)))
         {
             paired_failures.insert(blocked_node.as_str());
         }
@@ -122,7 +123,7 @@ pub(super) fn project(state: &Snapshot) -> (bool, BTreeSet<String>) {
         .nodes
         .iter()
         .filter_map(|(name, node)| {
-            if !matches!(node.status.as_str(), "failed" | "blocked") {
+            if !matches!(node.status.as_str(), "failed" | "blocked") || node.dependency_blocked() {
                 return None;
             }
             let execution = latest_active.get(name.as_str())?;
@@ -138,7 +139,7 @@ pub(super) fn project(state: &Snapshot) -> (bool, BTreeSet<String>) {
                 && latest_mergers
                     .get(format!("merge:{name}").as_str())
                     .is_some_and(|merger| merger.status == "failed")
-                && !failed_dependencies.contains(name.as_str());
+                && (state.is_standalone(execution) || !failed_dependencies.contains(name.as_str()));
             (paired_failures.contains(name.as_str())
                 || own_merger_failure
                 || (managed && preparation))

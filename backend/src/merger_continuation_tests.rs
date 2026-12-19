@@ -439,8 +439,7 @@ fn node_merger_continuation_preserves_resolved_merge_through_target_and_publicat
     // - On continued merge repair (task contains "repair conflict"): resolves
     //   `shared.txt` cleanly with `left+right` and stages it.
     // - On node `join` execution: verifies `shared.txt` ALREADY contains
-    //   `left+right` (proving the Merger's resolution was NOT wiped out!) and
-    //   appends `join-done\n` into `joined.txt`.
+    //   `left+right` (proving the Merger's resolution was NOT wiped out!).
     let script = temp.path().join("agent.mjs");
     fs::write(
         &script,
@@ -449,7 +448,6 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 
 const input = fs.readFileSync(0, "utf8");
-const node = process.env.PI_N_NODE_NAME || "";
 
 function reply(text) {
   process.stdout.write(JSON.stringify({
@@ -466,7 +464,7 @@ if (input.trim() === "Resolve merge conflicts") {
   fs.writeFileSync("shared.txt", "left+right\n");
   execFileSync("git", ["add", "-f", "--", "shared.txt"], { stdio: "inherit" });
   reply("resolved conflict with left+right");
-} else if (node === "join" || input.includes("JOIN_TASK")) {
+} else if (input.includes("JOIN_TASK")) {
   const shared = fs.readFileSync("shared.txt", "utf8").replace(/\r\n/g, "\n");
   if (shared !== "left+right\n") {
     process.stderr.write(`expected resolved shared.txt, got: ${JSON.stringify(shared)}\n`);
@@ -829,8 +827,7 @@ fn full_pipeline_compile_graph_merge_feedback_publication_and_review() {
     fs::create_dir_all(&data).unwrap();
     fs::create_dir_all(&web_root).unwrap();
 
-    // 1. Initialize a real Git project repository with an initial commit and an
-    //    unrelated untracked user file to prove files-only publication preserves both.
+    // 1. Initialize a real Git project repository with an initial commit.
     let git = |dir: &std::path::Path, args: &[&str]| crate::workspace::git(dir, args).unwrap();
     git(&source, &["init", "-q"]);
     git(&source, &["config", "user.email", "sim@pi-n.local"]);
@@ -867,7 +864,6 @@ import { execFileSync } from "node:child_process";
 const input = fs.readFileSync(0, "utf8");
 const statePath = process.env.PI_N_SIM_STATE;
 const mode = process.env.PI_N_MODE || "";
-const node = process.env.PI_N_NODE_NAME || "";
 
 function loadState() {
   return JSON.parse(fs.readFileSync(statePath, "utf8"));
@@ -912,17 +908,17 @@ if (mode === "planner") {
       throw new Error(`Expected E101 cycle rejection, got: ${JSON.stringify(cycleRes)}`);
     }
 
-    // 2) Create a 6-node DAG with 4 parallel roots (triggers adaptive private batching),
+    // 2) Create a 6-node DAG with 4 parallel private roots,
     //    an integrator, a reviewer with a feedback edge, AND a redundant shortcut edge
     //    worker_a -> reviewer that the compiler must auto-prune!
     const buildRes = await plannerRpc("edit_graph", {
       nodes: [
-        { id: "worker_a", task: "Produce module A and update shared_config.txt" },
-        { id: "worker_b", task: "Produce module B and update shared_config.txt" },
-        { id: "worker_c", task: "Produce module C" },
-        { id: "worker_d", task: "Produce module D" },
-        { id: "integrator", task: "Assemble bundle.txt from merged modules" },
-        { id: "reviewer", task: "Verify bundle.txt and return <ACCEPT> or <FEEDBACK>" },
+        { id: "worker_a", isolatedWorkspace: true, task: "Produce module A and update shared_config.txt" },
+        { id: "worker_b", isolatedWorkspace: true, task: "Produce module B and update shared_config.txt" },
+        { id: "worker_c", isolatedWorkspace: true, task: "Produce module C" },
+        { id: "worker_d", isolatedWorkspace: true, task: "Produce module D" },
+        { id: "integrator", isolatedWorkspace: false, task: "Assemble bundle.txt from merged modules" },
+        { id: "reviewer", isolatedWorkspace: false, task: "Verify bundle.txt and return <ACCEPT> or <FEEDBACK>" },
       ],
       edges: [
         { from: "worker_a", to: "integrator" },
@@ -1016,7 +1012,7 @@ if (mode === "planner") {
     reply(`Bundle '${bundle}' is missing modules; please include-v2 with all 4 modules.\n<FEEDBACK>`);
   }
 } else {
-  throw new Error(`Unexpected invocation: mode=${mode} node=${node} input=${input.slice(0, 120)}`);
+  throw new Error(`Unexpected invocation: mode=${mode} input=${input.slice(0, 120)}`);
 }
 "#,
     )
@@ -1031,12 +1027,11 @@ if (mode === "planner") {
     let config: Config = serde_json::from_value(serde_json::json!({
         "repository": source,
         "model": "fixture/sim",
-        "maxParallel": 4,
+        "maxParallel": 2,
         "maxFeedback": 2,
         "autoApprove": false,
         "feedbackEnabled": true,
         "postTaskReview": true,
-        "isolateParallelNodes": true,
         "piCommand": "node",
         "piArgs": [script],
     }))
@@ -1089,8 +1084,8 @@ if (mode === "planner") {
     );
 
     // Stage 2 -> 5: Approve & drive full pipeline:
-    //   - 4 parallel private workers (isolated_workspaces == true)
-    //   - Batch handoff publication with conflict on shared_config.txt
+    //   - 4 private workers share two slots
+    //   - The shared integrator requests publication with a conflict on shared_config.txt
     //   - Publication Merger (turn 1 fails validation -> turn 2 repairs -> files-only write-back)
     //   - Shared-source integrator -> reviewer (<FEEDBACK>) -> integrator rework -> reviewer (<ACCEPT>)
     //   - Post-task Planner review (verifies E210 published-node protection & final artifacts)
@@ -1224,20 +1219,27 @@ if (mode === "planner") {
                 .any(|m| m.node == "merger" && m.status == "completed"),
             "Publication Merger must be recorded as completed"
         );
-        assert!(
-            runtime.state.events.iter().any(|e| matches!(
-                e.kind,
-                EventKind::ExecutionBatchStarted { isolated: true, .. }
-            )),
-            "4-worker layer must have executed in isolated private workspaces"
-        );
-        assert!(
-            runtime.state.events.iter().any(|e| matches!(
-                e.kind,
-                EventKind::ExecutionBatchStarted { isolated: false, .. }
-            )),
-            "Downstream single-node layers must have settled in shared-source mode"
-        );
+        // Placement is per execution. A topology layer can span several
+        // admission passes, and the shared reader needs all four receipts.
+        let state = &runtime.state;
+        let delivery = state.events.iter().find(|event| {
+            matches!(event.kind, EventKind::PublicationCompleted { .. })
+        }).expect("private inputs must reach source");
+        for execution in &state.executions {
+            if execution.node.starts_with("worker_") {
+                assert!(!state.execution_in_source(execution));
+                let head = execution.after.as_ref().unwrap();
+                assert!(!head.is_empty() && state.published_heads.contains(head));
+            } else {
+                assert!(state.execution_in_source(execution));
+                assert_eq!(execution.after.as_deref(), Some(""));
+                assert!(state.events.iter().any(|event| {
+                    event.sequence > delivery.sequence
+                        && matches!(&event.kind, EventKind::Started { execution: started, .. }
+                            if started.id == execution.id)
+                }));
+            }
+        }
     }
     drop(service);
 
@@ -1322,11 +1324,11 @@ async function plannerRpc(endpoint, payload) {
 if (mode === "planner") {
   const res = await plannerRpc("edit_graph", {
     nodes: [
-      { id: "w1", task: "worker 1 conflict" },
-      { id: "w2", task: "worker 2 conflict" },
-      { id: "w3", task: "worker 3 clean" },
-      { id: "w4", task: "worker 4 clean" },
-      { id: "finalizer", task: "assemble final summary" },
+      { id: "w1", isolatedWorkspace: true, task: "worker 1 conflict" },
+      { id: "w2", isolatedWorkspace: true, task: "worker 2 conflict" },
+      { id: "w3", isolatedWorkspace: true, task: "worker 3 clean" },
+      { id: "w4", isolatedWorkspace: true, task: "worker 4 clean" },
+      { id: "finalizer", isolatedWorkspace: false, task: "assemble final summary" },
     ],
     edges: [
       { from: "w1", to: "finalizer" },
@@ -1379,7 +1381,6 @@ if (mode === "planner") {
         "autoApprove": true,
         "feedbackEnabled": false,
         "postTaskReview": false,
-        "isolateParallelNodes": true,
         "piCommand": "node",
         "piArgs": [script],
     }))
@@ -1894,11 +1895,11 @@ if (mode === "planner") {
   if (!isReview) {
     const res = await plannerRpc("edit_graph", {
       nodes: [
-        { id: "a1", task: "batch1 a1 conflict" },
-        { id: "a2", task: "batch1 a2 conflict" },
-        { id: "a3", task: "batch1 a3" },
-        { id: "a4", task: "batch1 a4" },
-        { id: "joiner", task: "batch1 joiner" },
+        { id: "a1", isolatedWorkspace: true, task: "batch1 a1 conflict" },
+        { id: "a2", isolatedWorkspace: true, task: "batch1 a2 conflict" },
+        { id: "a3", isolatedWorkspace: true, task: "batch1 a3" },
+        { id: "a4", isolatedWorkspace: true, task: "batch1 a4" },
+        { id: "joiner", isolatedWorkspace: false, task: "batch1 joiner" },
       ],
       edges: [
         { from: "a1", to: "joiner" },
@@ -1917,10 +1918,10 @@ if (mode === "planner") {
     fs.writeFileSync("review_note.txt", "from-review-1\n");
     const res = await plannerRpc("edit_graph", {
       nodes: [
-        { id: "b1", task: "batch2 b1 conflict" },
-        { id: "b2", task: "batch2 b2 conflict" },
-        { id: "b3", task: "batch2 b3" },
-        { id: "b4", task: "batch2 b4" },
+        { id: "b1", isolatedWorkspace: true, task: "batch2 b1 conflict" },
+        { id: "b2", isolatedWorkspace: true, task: "batch2 b2 conflict" },
+        { id: "b3", isolatedWorkspace: true, task: "batch2 b3" },
+        { id: "b4", isolatedWorkspace: true, task: "batch2 b4" },
       ],
       edges: [
         { from: "joiner", to: "b1" },
@@ -2007,7 +2008,6 @@ if (mode === "planner") {
         "autoApprove": true,
         "feedbackEnabled": false,
         "postTaskReview": true,
-        "isolateParallelNodes": true,
         "piCommand": "node",
         "piArgs": [script],
     }))

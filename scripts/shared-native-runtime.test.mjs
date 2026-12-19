@@ -89,10 +89,9 @@ test('Windows projects/backends share a persistent engine and default workspaces
         return payload.result;
       };
       await until(backend, async () => { try { await backend.api('snapshot'); return true; } catch { return false; } }, 'Backend not ready');
-      // Four concurrent nodes exercise private workspace placement under the
-      // adaptive batch policy. The post-task review must not consume this model.
-      backend.config = { repository: source, model: 'cache-test/node', thinkingLevel: 'off', maxParallel: 4, maxFeedback: 0,
-        autoApprove: false, isolateParallelNodes: true, postTaskReview: false };
+      // Keep the four private checkouts below the old batch threshold on every dispatch.
+      backend.config = { repository: source, model: 'cache-test/node', thinkingLevel: 'off', maxParallel: 2, maxFeedback: 0,
+        autoApprove: false, postTaskReview: false };
       await backend.api('save_config', { config: backend.config });
       return backend;
     };
@@ -118,8 +117,10 @@ test('Windows projects/backends share a persistent engine and default workspaces
       const path = backend.diagnostics.match(/Shared Graph runtime ready: ([^\r\n]+)/)[1];
       assert.equal(await realpath(path), await realpath(engine));
     }
-    const draft = await first.api('save_graph', { graph: { originalGoal: 'Return Completed',
-      nodes: ['A', 'B', 'C', 'D'].map(name => ({ id: name, task: 'Return Completed without tools' })), edges: [] }, config: first.config });
+    const nodes = ['A', 'B', 'C', 'D'].map(id => ({ id, task: 'Return Completed without tools', isolatedWorkspace: true }));
+    const draft = await first.api('save_graph', { graph: { originalGoal: 'Return Completed', nodes, edges: [] }, config: first.config });
+    assert.deepEqual(draft.graph.nodes, nodes);
+    assert.equal(draft.config.maxParallel, 2);
     await first.api('control', { action: 'approve', runId: draft.runId });
     let completed;
     await until(first, async () => {
@@ -131,6 +132,7 @@ test('Windows projects/backends share a persistent engine and default workspaces
     for (const execution of completed.executions) {
       assert.equal(execution.status, 'completed');
       assert.ok(resolve(execution.worktree).toLowerCase().startsWith(resolve(canonicalCache, '.pi-n-worktrees', draft.runId).toLowerCase()));
+      assert.ok(execution.after && completed.publishedHeads.includes(execution.after), `${execution.node} must be delivered`);
     }
     assert.equal(new Set(completed.executions.map(execution => execution.worktree.toLowerCase())).size, 4);
     assert.equal(await readFile(join(first.source, 'base.txt'), 'utf8'), 'keep');

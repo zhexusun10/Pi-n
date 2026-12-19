@@ -1,7 +1,42 @@
-//! Two-pass private batch admission. The driver owns one slot, not a Run lock
-//! or a Planner gate, while checking the host and building native inputs.
+//! Private workspace admission. The driver tracks outstanding inputs while
+//! workers check disk, capture source and initialize native environments.
 use super::*;
 use crate::environment::{EnvironmentConfig, Environments};
+
+/// Recompute placement, pinned heads, ownership and free slots at admission.
+/// A pause/resume or graph edit must fence the old probe even if the new
+/// inputs look identical. Unrelated worker progress must not restart it.
+fn preflight_generation(state: &Snapshot, dag: bool) -> Option<i64> {
+    state
+        .events
+        .iter()
+        .rev()
+        .find(|event| {
+            if !dag {
+                return !matches!(
+                    event.kind,
+                    EventKind::PlannerTurnProgress { .. } | EventKind::ConversationRenamed { .. }
+                );
+            }
+            matches!(
+                event.kind,
+                EventKind::Created { .. }
+                    | EventKind::Approved { .. }
+                    | EventKind::Paused { .. }
+                    | EventKind::StopRequested
+                    | EventKind::WorkspaceDiskPaused { .. }
+                    | EventKind::GraphRevised { .. }
+                    | EventKind::ManualGraphRevised { .. }
+                    | EventKind::DraftEdited { .. }
+                    | EventKind::NodeTaskUpdated { .. }
+                    | EventKind::ConversationEdited { .. }
+                    | EventKind::Invalidated { .. }
+                    | EventKind::SourceSnapshotted { .. }
+                    | EventKind::PublicationCompleted { .. }
+            )
+        })
+        .map(|event| event.sequence)
+}
 
 #[derive(PartialEq, Eq)]
 struct Request {
@@ -15,7 +50,9 @@ struct Request {
     directory_id: u128,
     git_marker: bool,
     mode: DispatchMode,
+    dag: bool,
     new_batch: bool,
+    sealed_fallback: bool,
     worktrees: PathBuf,
     head: String,
     capture: bool,
@@ -30,6 +67,9 @@ struct Request {
 
 enum Prepared {
     Ready(Vec<EventKind>, disk::Budget, Option<String>),
+    // The private source is immutable now. Shared workers can run during
+    // native initialization without entering the private checkout's inputs.
+    Sealed(Vec<EventKind>, String),
     Deferred(disk::Shortage),
 }
 
@@ -44,7 +84,30 @@ struct ProvisionalVersion {
 }
 
 impl Request {
-    fn execute(&self, provisional: &mut Option<ProvisionalVersion>) -> Events {
+    fn initializes_environment(&self) -> bool {
+        !self.has_baseline && ((self.automatic && self.git_marker) || self.policy.is_some())
+    }
+
+    fn owns_source(&self) -> bool {
+        self.pin_exclusions.is_some()
+            || (!self.has_baseline && self.policy.as_ref().is_some_and(|p| p.import_source))
+    }
+
+    fn pin(&self, policy: Option<&EnvironmentConfig>) -> Result<Option<String>, String> {
+        let Some(mut paths) = self.pin_exclusions.clone() else {
+            return Ok(None);
+        };
+        if let Some(policy) = policy {
+            paths.extend(policy.exclusions());
+            paths.sort();
+            paths.dedup();
+        }
+        let lock = source_lock(&self.repository)?;
+        let _guard = lock.lock().map_err(|e| e.to_string())?;
+        collect_source_snapshot(&self.repository, &paths, true).map(Some)
+    }
+
+    fn execute(&self, provisional: &mut Option<ProvisionalVersion>, background: bool) -> Events {
         let estimate = match disk::Estimate::measure(
             &self.repository,
             self.worktrees.clone(),
@@ -78,6 +141,13 @@ impl Request {
             self.policy.as_ref()
         };
         if let Some(policy) = policy.filter(|_| !self.has_baseline) {
+            if background && !policy.import_source {
+                if let Some(head) = self.pin(Some(policy))? {
+                    // Reprice checkouts against the sealed tree after capture.
+                    // An explicit environment import still needs source exclusion.
+                    return Ok(Prepared::Sealed(events, head));
+                }
+            }
             let store = Environments::new(&self.root, &self.run, policy)?;
             let result = store.initialize(&self.repository)?;
             *provisional = Some(ProvisionalVersion {
@@ -94,19 +164,7 @@ impl Request {
                 Err(shortage) => return Ok(Prepared::Deferred(shortage)),
             };
         }
-        let pinned_source = if let Some(exclusions) = &self.pin_exclusions {
-            let mut paths = exclusions.clone();
-            if let Some(policy) = policy {
-                paths.extend(policy.exclusions());
-                paths.sort();
-                paths.dedup();
-            }
-            let lock = source_lock(&self.repository)?;
-            let _guard = lock.lock().map_err(|e| e.to_string())?;
-            Some(collect_source_snapshot(&self.repository, &paths, true)?)
-        } else {
-            None
-        };
+        let pinned_source = self.pin(policy)?;
         Ok(Prepared::Ready(events, budget, pinned_source))
     }
 }
@@ -116,13 +174,14 @@ enum Stage {
     #[default]
     Idle,
     Inline,
-    Requested(Box<Request>),
-    Prepared(Box<Request>, Events),
+    Requested(Arc<Request>),
+    Prepared(Arc<Request>, Events),
 }
 
 #[derive(Default)]
 pub(crate) struct BatchPreflight {
     stage: Stage,
+    active: Vec<Arc<Request>>,
     pub(super) budget: Option<disk::Budget>,
     pub(super) pinned_source: Option<String>,
     provisional: Option<ProvisionalVersion>,
@@ -132,6 +191,7 @@ impl BatchPreflight {
     pub(super) fn inline() -> Self {
         Self {
             stage: Stage::Inline,
+            active: Vec::new(),
             budget: None,
             pinned_source: None,
             provisional: None,
@@ -165,15 +225,136 @@ impl BatchPreflight {
         }
     }
 
-    /// Called outside both locks. A result not claimed on the very next pass
-    /// (e.g. because the Run paused) is discarded, including stale errors.
+    pub(super) fn capturing(&self) -> bool {
+        self.active.iter().any(|request| request.owns_source())
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        !self.active.is_empty()
+    }
+
+    pub(super) fn preparing(&self, id: &str) -> bool {
+        self.active
+            .iter()
+            .any(|request| request.inputs.selected(id))
+    }
+
+    pub(super) fn can_overlap_capture(&self) -> bool {
+        !matches!(self.stage, Stage::Inline)
+    }
+
+    pub(super) fn capture_requested(&self) -> bool {
+        matches!(&self.stage, Stage::Requested(request) if request.owns_source())
+    }
+
+    /// Rebuild the same candidate window after a fallback probe completes.
+    /// The full request (including every input) is still checked at admission.
+    pub(super) fn sealed_fallback(&self, state: &Snapshot) -> bool {
+        matches!(&self.stage, Stage::Prepared(request, _)
+            if request.sealed_fallback
+                && request.sequence == preflight_generation(state, true)
+                && request.planning_id == state.planning_id)
+    }
+
+    pub(super) fn initializing_environment(&self) -> bool {
+        self.active
+            .iter()
+            .any(|request| request.initializes_environment())
+    }
+
+    pub(super) fn filter_private(
+        &self,
+        ready: &mut Vec<Node>,
+        alternatives: &mut Vec<Node>,
+        private: &BTreeSet<String>,
+    ) {
+        if let Stage::Prepared(request, _) = &self.stage {
+            // A new sibling may have become ready during this probe. Consume
+            // the measured subset first, then refill with the new arrivals.
+            if ready
+                .iter()
+                .any(|node| private.contains(&node.id) && request.inputs.selected(&node.id))
+            {
+                // A sibling may have freed a slot. Keep promoted alternatives
+                // in the original quote until the reserved jobs have started.
+                // Dropping them would invalidate even a completed baseline.
+                let promoted = ready.extract_if(.., |node| {
+                    private.contains(&node.id) && request.inputs.alternative(&node.id)
+                });
+                alternatives.splice(..0, promoted);
+                ready.retain(|node| {
+                    !private.contains(&node.id) || request.inputs.selected(&node.id)
+                });
+                alternatives.retain(|node| {
+                    !private.contains(&node.id) || request.inputs.alternative(&node.id)
+                });
+            }
+        }
+    }
+
+    /// A turn that forced a fresh snapshot must consume that same snapshot
+    /// on its second pass, even if a shared sibling has since started.
+    pub(super) fn uses_sealed_input(&self, id: &str, state: &Snapshot) -> bool {
+        let matches = |request: &Request| {
+            !request.new_batch
+                && !request.head.is_empty()
+                && request.inputs.selected(id)
+                && request.sequence == preflight_generation(state, true)
+                && request.planning_id == state.planning_id
+        };
+        self.active.iter().any(|request| matches(request))
+            || matches!(&self.stage, Stage::Prepared(request, _) if matches(request))
+    }
+
+    pub(super) fn can_dispatch_shared(&self) -> bool {
+        match &self.stage {
+            Stage::Requested(request) => request.dag && !request.owns_source(),
+            _ => false,
+        }
+    }
+
+    /// Only immutable requests cross threads. The reservation and any
+    /// provisional manifest move back to the driver with the completion.
+    pub(crate) fn take_background(&mut self) -> Option<Self> {
+        let Stage::Requested(request) = &self.stage else {
+            return None;
+        };
+        if !request.dag {
+            return None;
+        }
+        self.active.push(Arc::clone(request));
+        self.discard_unclaimed();
+        let mut work = Self::default();
+        work.stage = std::mem::take(&mut self.stage);
+        Some(work)
+    }
+
+    pub(crate) fn run_background(mut self) -> Self {
+        self.execute_pending(true);
+        self
+    }
+
+    pub(crate) fn receive(&mut self, mut completed: Self) {
+        let Stage::Prepared(request, _) = &completed.stage else {
+            unreachable!()
+        };
+        self.active.retain(|active| !Arc::ptr_eq(active, request));
+        self.stage = std::mem::take(&mut completed.stage);
+        self.provisional = completed.provisional.take();
+    }
+
+    /// A result not claimed on the next pass (e.g. after pause) is discarded.
     pub(crate) fn run_pending(&mut self) -> bool {
+        self.execute_pending(false)
+    }
+
+    fn execute_pending(&mut self, background: bool) -> bool {
         self.discard_unclaimed();
         let Stage::Requested(request) = std::mem::take(&mut self.stage) else {
             return false;
         };
         let started = std::time::Instant::now();
-        let result = request.execute(&mut self.provisional);
+        let result = request.execute(&mut self.provisional, background);
         if trace_enabled() {
             eprintln!(
                 "[Pi^n] [Dispatch] run={} preflight_us={} ok={}",
@@ -200,7 +381,15 @@ impl Drop for BatchPreflight {
 pub(super) enum Availability {
     Pending,
     Ready(Vec<EventKind>),
+    RetrySealed,
     SharedOnly,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DagInputs<'a> {
+    pub private: &'a BTreeSet<String>,
+    pub has_sealed_peers: bool,
+    pub sealed_fallback: bool,
 }
 
 impl Runtime {
@@ -213,9 +402,10 @@ impl Runtime {
         new_batch: bool,
         ready: &[Node],
         alternatives: &[Node],
-        planned_private: Option<&BTreeSet<String>>,
+        dag: Option<DagInputs<'_>>,
         slot: &mut BatchPreflight,
     ) -> Result<Availability, String> {
+        let planned_private = dag.map(|inputs| inputs.private);
         let config = self.state.config.as_ref().ok_or("Missing config")?;
         let automatic = config.environment.is_none()
             && self.state.environment_policy.is_some()
@@ -237,22 +427,7 @@ impl Runtime {
             run: self.state.run_id.clone(),
             epoch: self.epoch,
             planning_id: self.state.planning_id.clone(),
-            // Pause/Resume can return to the same apparent state. Keep the
-            // durable fence, but do not restart a slow probe for every usage
-            // update from the same Planner turn or a conversation rename.
-            sequence: self
-                .state
-                .events
-                .iter()
-                .rev()
-                .find(|event| {
-                    !matches!(
-                        event.kind,
-                        EventKind::PlannerTurnProgress { .. }
-                            | EventKind::ConversationRenamed { .. }
-                    )
-                })
-                .map(|event| event.sequence),
+            sequence: preflight_generation(&self.state, planned_private.is_some()),
             repository: repository.to_owned(),
             directory_id: crate::workspace_metadata::file_identity(repository, &metadata)?.0,
             git_marker: repository
@@ -260,7 +435,9 @@ impl Runtime {
                 .try_exists()
                 .map_err(|e| e.to_string())?,
             mode,
+            dag: planned_private.is_some(),
             new_batch,
+            sealed_fallback: dag.is_some_and(|inputs| inputs.sealed_fallback),
             worktrees: self.run_workspace_root(),
             head: head.to_owned(),
             capture: head.is_empty() && (!self.active() || planned_private.is_some()),
@@ -275,33 +452,62 @@ impl Runtime {
             has_baseline,
         };
         let result = match std::mem::take(&mut slot.stage) {
-            Stage::Inline => request.execute(&mut slot.provisional)?,
-            Stage::Prepared(previous, result) if request == *previous => result?,
+            Stage::Inline => request.execute(&mut slot.provisional, false),
+            Stage::Prepared(previous, result) if request == *previous => result,
             _ => {
-                slot.stage = Stage::Requested(Box::new(request));
+                slot.stage = Stage::Requested(Arc::new(request));
                 return Ok(Availability::Pending);
             }
         };
-        match result {
+        // A failed refresh can race the driver's refill. Give independent
+        // sealed inputs their own disk check before pausing the whole Run.
+        if let Some(inputs) = dag {
+            if !matches!(result, Ok(Prepared::Ready(..) | Prepared::Sealed(..))) {
+                let sealed = new_batch && inputs.has_sealed_peers;
+                if sealed
+                    || ready
+                        .iter()
+                        .chain(alternatives)
+                        .any(|n| !inputs.private.contains(&n.id))
+                {
+                    if let Err(error) = result {
+                        eprintln!("[Pi^n] [Dispatch] Deferring private work: {error}");
+                    }
+                    slot.discard_unclaimed();
+                    return Ok(if sealed {
+                        Availability::RetrySealed
+                    } else {
+                        Availability::SharedOnly
+                    });
+                }
+            }
+        }
+        match result? {
+            Prepared::Sealed(mut events, head) => {
+                self.remember_source(&self.state.run_id, repository)?;
+                events.push(EventKind::SourceSnapshotted { head });
+                self.emit_outputs(events)?;
+                // Re-enter with a pinned source. This request cannot capture
+                // again and no source writer could start before the commit.
+                self.private_environment_events(
+                    repository,
+                    mode,
+                    false,
+                    ready,
+                    alternatives,
+                    dag,
+                    slot,
+                )
+            }
             Prepared::Ready(events, budget, pinned_source) => {
                 slot.budget = Some(budget);
                 slot.pinned_source = pinned_source;
                 Ok(Availability::Ready(events))
             }
-            Prepared::Deferred(_)
-                if planned_private.is_some_and(|ids| {
-                    ready
-                        .iter()
-                        .chain(alternatives)
-                        .any(|node| !ids.contains(&node.id))
-                }) =>
-            {
-                Ok(Availability::SharedOnly)
-            }
             Prepared::Deferred(shortage) => {
                 // Let active siblings drain and release their reservations.
                 // Never switch a private node to source to fit the budget.
-                if !self.active() {
+                if !self.active() && !slot.busy() {
                     self.emit(shortage.event())?;
                 }
                 Ok(Availability::Pending)

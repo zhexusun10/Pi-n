@@ -447,8 +447,6 @@ function ExecutionHistory({
     return registerLiveExpandPreparer(() => upgradeLiveSummaryToFull(true));
   }, [settled, currentProjection, upgradeLiveSummaryToFull]);
 
-  // Prefetch the expanded projection during the 260ms collapse→expand animation
-  // so switching to expanded cards lands warm without losing scrollback span.
   useEffect(() => {
     if (cardsTransition !== "expanding") return;
     const currentWin = windowRef.current;

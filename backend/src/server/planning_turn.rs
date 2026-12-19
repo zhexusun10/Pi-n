@@ -20,7 +20,8 @@ use request::{Callbacks, TurnRequest};
 #[cfg(all(test, feature = "fixture"))]
 pub(super) use lifecycle::planner_conversation_stopped;
 pub(super) use lifecycle::{
-    approve_manually, cancel_planning, check_planning_cancelled, PendingDraft, StopScope,
+    active_planning_id, active_planning_ids, approve_manually, cancel_planning,
+    check_planning_cancelled, PendingDraft, StopScope,
 };
 pub(super) use recovery::capture_planner_turn_workspaces;
 pub(super) use request::{

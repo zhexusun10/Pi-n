@@ -111,13 +111,40 @@ impl Default for Source {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HookEvent {
+    // Keep the sorted key order of the original Value::to_string() receipts.
     id: String,
+    payload: Map<String, Value>,
     #[serde(rename = "type")]
     kind: String,
-    payload: Map<String, Value>,
+}
+
+// Some Windows tools prefix UTF-8 JSON with a BOM. Count the original bytes
+// against each limit and strip only the signature, never text inside the JSON.
+fn json_document(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+}
+
+impl HookEvent {
+    fn decode(bytes: &[u8]) -> Result<Self, HttpFailure> {
+        // Serde also accepts positional arrays for named structs. Read the
+        // object directly: a Value intermediate would discard duplicate keys.
+        if !bytes.trim_ascii_start().starts_with(b"{") {
+            return Err((400, "Expected a Hook event object".into()));
+        }
+        serde_json::from_slice(bytes).map_err(|_| {
+            (
+                400,
+                "Expected string id and type, and an object payload".into(),
+            )
+        })
+    }
+
+    fn encoded(&self) -> String {
+        serde_json::to_string(self).expect("Hook events contain only JSON values")
+    }
 }
 
 impl Definition {
@@ -590,6 +617,33 @@ pub(super) fn runs(body: &Value, service: &Arc<Service>) -> Result<Value, String
 mod tests {
     use super::*;
     #[test]
+    fn ambient_external_wire_keeps_old_receipt_bytes_and_rejects_ambiguous_envelopes() {
+        let raw = r#"  {"type":"job","payload":{"z":1,"a":["工作",true]},"id":"retry"}"#;
+        let old: Value = serde_json::from_str(raw).unwrap();
+        let mut bytes = format!("\u{feff}{raw}").into_bytes();
+        bytes.resize(EXTERNAL_LIMIT, b' ');
+        let event = read_http_event(bytes.as_slice()).unwrap();
+        assert_eq!(event.encoded(), old.to_string());
+        bytes.push(b' ');
+        assert!(matches!(read_http_event(bytes.as_slice()), Err((400, _))));
+        for invalid in [
+            r#"["x",{},"job"]"#,
+            r#"{"id":"x","id":"y","type":"job","payload":{}}"#,
+            r#"{"id":"x","type":"job","type":"other","payload":{}}"#,
+            r#"{"id":"x","type":"job","payload":{},"payload":{"PRIVATE":1}}"#,
+            r#"{"id":"x","type":"job","payload":{},"finished":true}"#,
+            r#"{"id":"x","type":"job","payload":[]}"#,
+            r#"{"id":"x","type":"job","payload":null}"#,
+            r#"{"finished":true}"#,
+        ] {
+            let Err((400, error)) = read_http_event(invalid.as_bytes()) else {
+                panic!("accepted an invalid HTTP event");
+            };
+            assert!(!error.contains("PRIVATE"));
+        }
+    }
+
+    #[test]
     fn ambient_external_snapshot_rejects_late_claims_and_keeps_receipts() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -615,7 +669,7 @@ mod tests {
             // Preserve the exact DB representation. Re-encoding the decoded
             // object, even with identical semantics, loses this whitespace.
             let original = serde_json::to_string_pretty(&active).unwrap();
-            let send = |event| {
+            let send = |event: &str| {
                 receive_external(
                     database(root).unwrap(),
                     &service,
@@ -623,7 +677,11 @@ mod tests {
                     active.clone(),
                     &original,
                     root,
-                    json!({"id":event,"type":"build","payload":{}}),
+                    HookEvent {
+                        id: event.into(),
+                        kind: "build".into(),
+                        payload: Map::new(),
+                    },
                     false,
                 )
             };
@@ -687,7 +745,7 @@ mod tests {
             extension: root.join("unused"),
         });
         let db = initialize_database(root).unwrap();
-        let send = |connection, kind| {
+        let send = |connection, kind: &str| {
             let definition = serde_json::from_value(json!({
                 "name":"Test", "wakeEvent":"build", "matchFields":{}, "triggerScript":"missing.js"
             }))
@@ -703,7 +761,11 @@ mod tests {
                 None,
                 false,
                 root,
-                json!({"id":kind,"type":kind,"payload":{}}),
+                HookEvent {
+                    id: kind.into(),
+                    kind: kind.into(),
+                    payload: Map::new(),
+                },
                 internal::Origin::default(),
             )
             .unwrap()
@@ -752,7 +814,7 @@ mod tests {
             repository: root.to_string_lossy().into_owned(),
             definition: compact::parse(manifest.to_string().as_bytes(), None).unwrap(),
         };
-        let send = |body| {
+        let send = |body: Value| {
             receive(
                 database(root).unwrap(),
                 &service,
@@ -761,7 +823,7 @@ mod tests {
                 None,
                 false,
                 root,
-                body,
+                HookEvent::decode(&serde_json::to_vec(&body).unwrap())?,
                 internal::Origin::default(),
             )
         };
@@ -769,6 +831,8 @@ mod tests {
             send(json!({"type":"build","id":"1","payload":"PRIVATE_MARKER"})).unwrap_err();
         assert_eq!(invalid.0, 400);
         assert!(!invalid.1.contains("PRIVATE_MARKER"));
+        let blank = send(json!({"type":"  ","id":"1","payload":{}})).unwrap_err();
+        assert_eq!(blank.0, 400);
         let event = json!({"type":"build","id":"1","payload":{}});
         assert_eq!(send(event.clone()).unwrap().0, 202);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1245,23 +1309,20 @@ fn receive(
     snapshot: Option<&str>,
     finish_after_event: bool,
     directory: &Path,
-    body: Value,
+    event: HookEvent,
     origin: internal::Origin,
 ) -> Result<(u16, Value), HttpFailure> {
     let ActiveHook {
         repository,
         definition,
     } = active;
-    let encoded = body.to_string();
-    let event: HookEvent = serde_json::from_value(body).map_err(|_| {
-        (
-            400,
-            "Expected string id and type, and an object payload".into(),
-        )
-    })?;
     if event.id.trim().is_empty() || event.id.len() > 256 {
         return Err((400, "Invalid event id".into()));
     }
+    if event.kind.trim().is_empty() {
+        return Err((400, "Invalid event type".into()));
+    }
+    let encoded = event.encoded();
     // Receipt polling, ignored events and template validation need no writer lock.
     if let Some(receipt) = previous_receipt(&db, &id, &event.id, &encoded)? {
         return Ok((200, receipt));
@@ -1477,6 +1538,18 @@ fn receive(
 
 const EXTERNAL_LIMIT: usize = 64 * 1024;
 
+fn read_http_event(reader: impl Read) -> Result<HookEvent, HttpFailure> {
+    let mut raw = Vec::new();
+    reader
+        .take((EXTERNAL_LIMIT + 1) as u64)
+        .read_to_end(&mut raw)
+        .map_err(|_| (400, "Cannot read Hook event".into()))?;
+    if raw.len() > EXTERNAL_LIMIT {
+        return Err((400, "Request too large".into()));
+    }
+    HookEvent::decode(json_document(&raw))
+}
+
 // Both HTTP and managed stdout carry external data. Neither may claim a Pi
 // event, a reserved receipt ID, or a source session, even on a mixed Hook.
 fn receive_external(
@@ -1486,24 +1559,19 @@ fn receive_external(
     active: ActiveHook,
     snapshot: &str,
     directory: &Path,
-    body: Value,
+    event: HookEvent,
     finish_after_event: bool,
 ) -> Result<(u16, Value), HttpFailure> {
     if !active.definition.accepts_external() {
         return Err((403, "Internal event source".into()));
     }
-    // Serde also accepts positional arrays for named structs. Require the
-    // object shape before checking the reserved namespace by field name.
-    if !body.is_object() {
-        return Err((400, "Expected a Hook event object".into()));
-    }
     if active.definition.compact.is_some()
-        && ["type", "id"]
-            .iter()
-            .any(|key| body[*key].as_str().is_some_and(|s| s.starts_with("pi:")))
+        && (event.kind.starts_with("pi:") || event.id.starts_with("pi:"))
     {
         return Err((403, "Reserved internal Hook event".into()));
     }
+    // Re-entry counts turn subscriptions, not external signals. A mixed
+    // Hook must be able to inspect the result of the turn it just requested.
     receive(
         db,
         service,
@@ -1512,7 +1580,7 @@ fn receive_external(
         Some(snapshot),
         finish_after_event,
         directory,
-        body,
+        event,
         internal::Origin::default(),
     )
 }
@@ -1581,10 +1649,11 @@ pub(super) fn handle(mut request: tiny_http::Request, path: &str, service: &Arc<
                 // The last authenticated sender can still poll its exact receipt
                 // after the Hook has permanently closed to new events.
                 if completion::finished(&db, id).map_err(internal)? {
-                    let (_, body) = read_json_request_body(request.as_reader(), EXTERNAL_LIMIT);
-                    let body = body.map_err(|e| (400, e))?;
-                    if let Some(event) = body["id"].as_str().filter(|id| !id.starts_with("pi:")) {
-                        if let Some(receipt) = previous_receipt(&db, id, event, &body.to_string())? {
+                    let event = read_http_event(request.as_reader())?;
+                    if !event.id.starts_with("pi:") {
+                        if let Some(receipt) =
+                            previous_receipt(&db, id, &event.id, &event.encoded())?
+                        {
                             return Ok((200, receipt));
                         }
                     }
@@ -1596,10 +1665,9 @@ pub(super) fn handle(mut request: tiny_http::Request, path: &str, service: &Arc<
             if !active.definition.accepts_external() {
                 return Err((403, "Internal event source".into()));
             }
-            let (_, body) = read_json_request_body(request.as_reader(), EXTERNAL_LIMIT);
-            let body = body.map_err(|e| (400, e))?;
+            let event = read_http_event(request.as_reader())?;
             let directory = hook_directory(&root, &project, id).map_err(internal)?;
-            receive_external(db, service, id, active, &encoded, &directory, body, false)
+            receive_external(db, service, id, active, &encoded, &directory, event, false)
         })();
     let (status, body) = result.unwrap_or_else(|(code, error)| (code, json!({"error":error})));
     respond_closed(

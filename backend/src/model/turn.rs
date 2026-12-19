@@ -1,0 +1,124 @@
+//! A turn's intent governs its incoming edges and review protocol. A retry
+//! keeps the intent of its own attempt, even across workspace changes.
+use super::{EventKind, FailureKind, NodeState, Snapshot};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TurnIntent {
+    Graph,
+    Standalone,
+}
+
+impl TurnIntent {
+    fn from_standalone(standalone: bool) -> Self {
+        if standalone {
+            Self::Standalone
+        } else {
+            Self::Graph
+        }
+    }
+}
+
+impl NodeState {
+    /// `source_direct` is the persisted spelling from before private follow-ups.
+    /// Admission takes the entire queue. Replay may claim only a subset.
+    pub(crate) fn pending_intent(&self) -> TurnIntent {
+        TurnIntent::from_standalone(
+            self.source_direct_recovery || self.pending_messages.iter().any(|m| m.source_direct),
+        )
+    }
+
+    pub(super) fn claim_turn(&mut self, sequences: Option<&[i64]>, dag: bool) -> TurnIntent {
+        let sequences = sequences.unwrap_or_default();
+        let mut standalone = std::mem::take(&mut self.source_direct_recovery);
+        let messages = self.pending_messages.extract_if(.., |message| {
+            let take = sequences.contains(&message.sequence);
+            standalone |= take && message.source_direct;
+            take
+        });
+        if dag || !self.feedback_inputs.is_empty() {
+            self.feedback_claims.extend(messages);
+        } else {
+            messages.for_each(drop);
+        }
+        TurnIntent::from_standalone(standalone)
+    }
+
+    pub(crate) fn dependency_blocked(&self) -> bool {
+        self.status == "blocked" && self.failure() == Some(FailureKind::UpstreamBlocked)
+    }
+}
+
+impl Snapshot {
+    /// Only unfinished graph work can keep a turn on a completed node in the graph.
+    pub(crate) fn only_standalone_work(&self) -> bool {
+        self.pending_feedback.is_empty()
+            && self
+                .nodes
+                .iter()
+                .all(|(name, node)| match node.status.as_str() {
+                    "waiting" | "dirty" => node.pending_intent() == TurnIntent::Standalone,
+                    "blocked" if node.dependency_blocked() => false,
+                    // Admission can block before Started claims the question.
+                    // In that case the previous attempt belongs to an older turn.
+                    "blocked" if node.pending_intent() == TurnIntent::Standalone => true,
+                    "completed"
+                        if node
+                            .head
+                            .as_ref()
+                            .is_none_or(|head| !self.needs_writeback(head)) =>
+                    {
+                        true
+                    }
+                    _ => self
+                        .latest_attempt(name)
+                        .is_some_and(|e| self.is_standalone(e)),
+                })
+    }
+
+    /// Pause and resume overwrite the Run phase. Look for settlement of this
+    /// graph generation before classifying a new question on a different node.
+    fn after_graph_delivery(&self) -> bool {
+        if self.phase == "completed" {
+            return true;
+        }
+        if !self.only_standalone_work() {
+            return false;
+        }
+        // Historical batch Runs may predate Settled. Keep their explicit
+        // follow-up phase, but use the same event fence after pause/resume.
+        if !self.planner_workspaces()
+            && matches!(self.phase.as_str(), "followup" | "needs_attention")
+        {
+            return true;
+        }
+        self.events
+            .iter()
+            .rev()
+            .find_map(|event| match &event.kind {
+                EventKind::Settled => Some(true),
+                EventKind::Started { execution, .. } if !self.is_standalone(execution) => {
+                    Some(false)
+                }
+                EventKind::GraphRevised { graph: Some(_), .. }
+                | EventKind::ManualGraphRevised { .. }
+                | EventKind::DraftEdited { .. } => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn message_intent(&self, node: &str) -> TurnIntent {
+        let turn = &self.nodes[node];
+        if turn.pending_intent() == TurnIntent::Standalone {
+            return TurnIntent::Standalone;
+        }
+        let standalone = match turn.status.as_str() {
+            "completed" => self.after_graph_delivery(),
+            "failed" | "running" | "blocked" if !turn.dependency_blocked() => self
+                .latest_attempt(node)
+                .is_some_and(|e| self.is_standalone(e)),
+            _ => false,
+        };
+        TurnIntent::from_standalone(standalone)
+    }
+}

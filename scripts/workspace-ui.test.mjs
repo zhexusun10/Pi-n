@@ -82,11 +82,10 @@ test("new workspace refreshes Git locally and throttles upstream fetches on swit
   const status = branch => branch === null ? null : { branch, commit: "1234abcd",
     upstream: branch.startsWith("tracked") ? `origin/${branch}` : null, ahead: null, behind: null };
   try {
-    await context.addInitScript(({ alpha, config }) => {
+    await context.addInitScript(({ alpha }) => {
       localStorage.setItem("pi_n_language_v1", "en");
-      localStorage.setItem("pi_n_config", JSON.stringify(config));
       localStorage.setItem("pi_n_projects", JSON.stringify([{ ...alpha, id: alpha.path, lastOpened: 1 }]));
-    }, { alpha, config });
+    }, { alpha });
     await context.route("**/api/*", async route => {
       const command = new URL(route.request().url()).pathname.slice(5);
       const body = route.request().postDataJSON();
@@ -263,7 +262,6 @@ test("workspace isolation, accessible home and delayed planning ownership", { ti
         case "list_skills": result = { skills: [] }; break;
         case "provider_auth": result = { providers: [{ id: "test", name: "Test", methods: [], configured: true }], models: [], warning: null }; break;
         case "pi_extensions": result = { globalDirectory: "mock", extensions: [] }; break;
-        case "environment_capabilities": result = { platform: "windows", arch: "x86_64", nativeWorkspace: true }; break;
         case "plan_goal_stream":
           assert.equal(body.config.repository, repositoryA);
           planningRequested = true;
@@ -578,7 +576,6 @@ test("workspace removal commits backend deletion before pruning indexes and surv
         case "list_skills": result = { skills: [] }; break;
         case "provider_auth": result = { providers: [{ id: "test", name: "Test", methods: [], configured: true }], models: [], warning: null }; break;
         case "pi_extensions": result = { globalDirectory: "mock", extensions: [] }; break;
-        case "environment_capabilities": result = { platform: "windows", arch: "x86_64", nativeWorkspace: true }; break;
         case "delete_workspace":
           removals.push(body.repository);
           if (rejectDeletion) return route.fulfill({ status: 400, json: { error: "Cannot remove workspace while tasks are active" } });
@@ -729,7 +726,6 @@ test("Compile reaches the plan without restoring retired workspace settings or s
         case "list_skills": result = { skills: [] }; break;
         case "provider_auth": result = { providers: [{ id: "test", name: "Test", methods: [], configured: true }], models: [{ id: "model", provider: "test", name: "Model", api: "mock", contextWindow: 1000, available: true, thinkingLevels: ["off", "low"], thinkingLevelFallbacks: { minimal: "low", medium: "low", high: "low", xhigh: "low", max: "low" } }], warning: null }; break;
         case "pi_extensions": result = { globalDirectory: "mock", extensions: [] }; break;
-        case "environment_capabilities": result = { platform: "windows", arch: "x86_64", nativeWorkspace: true }; break;
         default: errors.push(`Unexpected API: ${command}`); result = null;
       }
       await route.fulfill({ json: { result } });
@@ -778,17 +774,13 @@ test("removing active workspace returns to home landing page instead of switchin
   let context;
   try {
     context = await browser.newContext({ locale: "en-US", reducedMotion: "reduce" });
-    await context.addInitScript(({ repositoryA, repositoryB, config }) => {
+    await context.addInitScript(({ repositoryA, repositoryB }) => {
       localStorage.setItem("pi_n_language_v1", "en");
       localStorage.setItem("pi_n_projects", JSON.stringify([
         { id: repositoryA, path: repositoryA, name: "Alpha", branch: "main", clean: true, lastOpened: 2 },
         { id: repositoryB, path: repositoryB, name: "Beta", branch: "main", clean: true, lastOpened: 1 },
       ]));
-      localStorage.setItem("pi_n_workspace_runs", JSON.stringify({ [repositoryA]: ["run-a"], [repositoryB]: ["run-b"] }));
-      localStorage.setItem("pi_n_run_labels", JSON.stringify({ "run-a": "Alpha conversation", "run-b": "Beta conversation" }));
-      localStorage.setItem("pi_n_run_modes", JSON.stringify({ "run-a": "graph", "run-b": "graph" }));
-      localStorage.setItem("pi_n_config", JSON.stringify(config));
-    }, { repositoryA, repositoryB, config });
+    }, { repositoryA, repositoryB });
     await context.route("**/api/*", async route => {
       const command = new URL(route.request().url()).pathname.slice(5);
       const body = route.request().postDataJSON();
@@ -807,7 +799,6 @@ test("removing active workspace returns to home landing page instead of switchin
         case "list_skills": result = { skills: [] }; break;
         case "provider_auth": result = { providers: [{ id: "test", name: "Test", methods: [], configured: true }], models: [], warning: null }; break;
         case "pi_extensions": result = { globalDirectory: "mock", extensions: [] }; break;
-        case "environment_capabilities": result = { platform: "windows", arch: "x86_64", nativeWorkspace: true }; break;
         case "delete_workspace":
           assert.equal(body.repository, repositoryA);
           delete snapshots["run-a"];
@@ -875,23 +866,13 @@ test("home composer accepts dragged image attachments and preserves them across 
   let context;
   try {
     context = await browser.newContext({ viewport: { width: 1280, height: 768 }, locale: "en-US", reducedMotion: "reduce" });
-    await context.addInitScript(({ repositoryA, repositoryB, config }) => {
+    await context.addInitScript(({ repositoryA, repositoryB }) => {
       localStorage.setItem("pi_n_language_v1", "en");
       localStorage.setItem("pi_n_projects", JSON.stringify([
         { id: repositoryA, path: repositoryA, name: "Alpha", branch: "main", clean: true, lastOpened: 2 },
         { id: repositoryB, path: repositoryB, name: "Beta", branch: "main", clean: true, lastOpened: 1 },
       ]));
-      localStorage.setItem("pi_n_workspace_runs", JSON.stringify({
-        [repositoryA]: ["run-a"],
-        [repositoryB]: ["run-b"],
-      }));
-      localStorage.setItem("pi_n_run_labels", JSON.stringify({
-        "run-a": "Alpha history conversation",
-        "run-b": "Beta history conversation",
-      }));
-      localStorage.setItem("pi_n_run_modes", JSON.stringify({ "run-a": "graph", "run-b": "graph" }));
-      localStorage.setItem("pi_n_config", JSON.stringify(config));
-    }, { repositoryA, repositoryB, config });
+    }, { repositoryA, repositoryB });
     await context.route("**/api/*", async route => {
       const command = new URL(route.request().url()).pathname.slice(5);
       const body = route.request().postDataJSON();
@@ -910,7 +891,6 @@ test("home composer accepts dragged image attachments and preserves them across 
         case "list_skills": result = { skills: [] }; break;
         case "provider_auth": result = { providers: [{ id: "test", name: "Test", methods: [], configured: true }], models: [], warning: null }; break;
         case "pi_extensions": result = { globalDirectory: "mock", extensions: [] }; break;
-        case "environment_capabilities": result = { platform: "macos", arch: "arm64", nativeWorkspace: true }; break;
         default:
           errors.push(`Unexpected API: ${command}`);
           return route.fulfill({ status: 400, json: { error: `Unexpected API: ${command}` } });

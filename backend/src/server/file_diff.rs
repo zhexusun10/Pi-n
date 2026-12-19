@@ -1026,6 +1026,7 @@ mod tests {
         let run = uuid::Uuid::new_v4().to_string();
         let mut state = Snapshot {
             run_id: run.clone(),
+            plan_type: Some("serial".into()),
             config: Some(serde_json::from_value(json!({"repository":root, "model":"test"})).unwrap()),
             nodes: [("task".into(), Default::default())].into_iter().collect(),
             ..Default::default()

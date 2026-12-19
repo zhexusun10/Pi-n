@@ -88,9 +88,9 @@ export function computeExecutionLayers(graph: Graph, plan?: Plan | null): string
   }
   let ready = nodeNames.filter((n) => inDegree.get(n) === 0);
   const visited = new Set<string>();
-  const batches: string[][] = [];
+  const layers: string[][] = [];
   while (ready.length > 0) {
-    batches.push(ready);
+    layers.push(ready);
     const next: string[] = [];
     for (const name of ready) {
       visited.add(name);
@@ -103,8 +103,53 @@ export function computeExecutionLayers(graph: Graph, plan?: Plan | null): string
     ready = next;
   }
   const remaining = nodeNames.filter((n) => !visited.has(n));
-  if (remaining.length > 0) batches.push(remaining);
-  return batches.length > 0 ? batches : [nodeNames];
+  if (remaining.length > 0) layers.push(remaining);
+  return layers.length > 0 ? layers : [nodeNames];
+}
+
+function lastProducerLayer(layers: string[][], producers: Set<string>) {
+  return layers.reduce((last, row, layer) => row.some(id => producers.has(id)) ? layer : last, -1);
+}
+
+// One receipt can serve readers on different branches. A shallow reader may
+// share a topology layer with a deeper producer. Move only its display row and
+// affected descendants; never change the plan or impose a scheduling barrier.
+function alignPublicationReaders(layers: string[][], edges: readonly GraphEdge[], producers: Set<string>, consumers?: string[]) {
+  if (!consumers?.length) return layers;
+  const after = lastProducerLayer(layers, producers) + 1;
+  const readers = new Set(consumers);
+  if (!layers.some((row, i) => i < after && row.some(id => readers.has(id)))) return layers;
+  const earliest = new Map<string, number>();
+  const children = new Map<string, string[]>();
+  for (const { from, to, feedback } of edges) {
+    if (feedback) continue;
+    add(children, from, to);
+    if (producers.has(from) && readers.has(to)) earliest.set(to, after);
+  }
+  // A revision can place an old reader upstream of a producer. Keep those
+  // ancestors in place without dropping the handoff on independent branches.
+  const upstream = new Set(producers);
+  for (let layer = after - 1; layer >= 0; layer--) {
+    for (const name of layers[layer]) {
+      if (children.get(name)?.some(child => upstream.has(child))) upstream.add(name);
+      if (upstream.has(name)) earliest.delete(name);
+    }
+  }
+  const rows: string[][] = [];
+  for (const [layer, names] of layers.entries()) {
+    for (const name of names) {
+      const row = Math.max(layer, earliest.get(name) ?? 0);
+      if (row > layer) {
+        // Incomplete draft plans can still group unscheduled nodes together.
+        if (producers.has(name)) return layers;
+        for (const child of children.get(name) ?? []) {
+          earliest.set(child, Math.max(row + 1, earliest.get(child) ?? 0));
+        }
+      }
+      (rows[row] ??= []).push(name);
+    }
+  }
+  return rows.filter(Boolean);
 }
 
 /** A saved Run owns its display capability; existing feedback edges remain visible. */
@@ -159,19 +204,24 @@ export function useGraphElements(
         break;
       }
     }
-    if (start < 0) return { recorded: false, batch: !!state.batchHandoff, heads: state.publication?.heads ?? [] };
+    if (start < 0) return {
+      recorded: false, handoff: !!state.batchHandoff, heads: state.publication?.heads ?? [],
+      consumers: state.batchHandoff?.consumers,
+    };
     let heads: string[] | undefined;
     for (let index = start - 1; index >= 0; index--) {
       const event = state.events[index];
       if (event.type === "publication_started") heads ??= event.heads;
-      if (event.type === "batch_handoff_requested") return { recorded: !!heads?.length, batch: true, heads: heads ?? [] };
+      if (event.type === "batch_handoff_requested") return {
+        recorded: !!heads?.length, handoff: true, heads: heads ?? [], consumers: event.consumers,
+      };
       if (["publication_completed", "execution_batch_started", "created"].includes(event.type)) break;
     }
-    return { recorded: !!heads?.length, batch: false, heads: heads ?? [] };
+    return { recorded: !!heads?.length, handoff: false, heads: heads ?? [], consumers: undefined };
   }, [state.events, state.batchHandoff, state.publication, publicationMerger?.id]);
   const publicationTargets = useMemo(() => {
     const names = new Set(state.graph.nodes.map((node) => node.id));
-    if (publicationContext.recorded || publicationContext.batch) {
+    if (publicationContext.recorded || publicationContext.handoff) {
       const heads = new Set(publicationContext.heads);
       const producers = new Set(state.executions.filter(execution => execution.after && heads.has(execution.after))
         .map(execution => execution.node));
@@ -187,9 +237,13 @@ export function useGraphElements(
     );
     return new Set(Array.from(names).filter((name) => !hasDependencyChild.has(name)));
   }, [state.graph, state.plan, state.nodes, state.executions, publicationContext]);
+  const topology = useMemo(() => computeExecutionLayers(state.graph, state.plan), [state.graph, state.plan]);
+  const displayLayers = useMemo(() => publicationMerger
+    ? alignPublicationReaders(topology, state.graph.edges, publicationTargets, publicationContext.consumers)
+    : topology, [topology, state.graph.edges, publicationMerger, publicationTargets, publicationContext.consumers]);
   const { layers, columns } = useMemo(
-    () => layoutGraphColumns(computeExecutionLayers(state.graph, state.plan), state.graph.edges),
-    [state.graph, state.plan],
+    () => layoutGraphColumns(displayLayers, state.graph.edges),
+    [displayLayers, state.graph.edges],
   );
   // Merger helpers follow the vertical execution flow without widening task
   // rows. Dedicated rows keep publication between its producers and downstream tasks.
@@ -210,32 +264,34 @@ export function useGraphElements(
       const right = xs.length ? Math.max(...xs) + NODE_WIDTH : PADDING_X + NODE_WIDTH;
       publicationPosition = { x: (left + right - NODE_WIDTH) / 2, ...nextRow() };
     };
-    const publicationLayer = layers.reduce((last, batch, layer) =>
-      batch.some(name => publicationTargets.has(name)) ? layer : last, layers.length - 1);
-    layers.forEach((batch, layer) => {
-      const mergerRow = batch.some(name => mergeTargets.has(name)) ? nextRow() : undefined;
+    const publicationLayer = lastProducerLayer(layers, publicationTargets);
+    layers.forEach((names, layer) => {
+      const mergerRow = names.some(name => mergeTargets.has(name)) ? nextRow() : undefined;
       const row = nextRow();
-      for (const name of batch) {
+      for (const name of names) {
         const column = columns.get(name)!;
         if (mergerRow && mergeTargets.has(name)) mergerPlacements.set(name, { ...column, ...mergerRow });
         positions.set(name, { ...column, ...row });
       }
-      if (publicationMerger && publicationContext.batch && layer === publicationLayer) placePublication();
+      if (publicationMerger && publicationContext.handoff && layer === publicationLayer) placePublication();
     });
     if (publicationMerger && !publicationPosition) placePublication();
     return { positions, mergerPlacements, publicationPosition };
-  }, [layers, columns, mergeTargets, publicationMerger, publicationContext.batch, publicationTargets]);
+  }, [layers, columns, mergeTargets, publicationMerger, publicationContext.handoff, publicationTargets]);
   const publicationPosition = graphLayout.publicationPosition;
-  // A batch publication replaces delivered producers' downstream connections.
-  // Coalesce shared destinations so the visible flow is producer -> Merger -> task.
+  // Only the readers that requested this write-back depend on its Merger.
+  // Older handoffs lack reader IDs; private children still use sealed inputs.
   const projectedDependencies = useMemo(() => {
+    const consumers = publicationContext.handoff && publicationPosition
+      ? new Set(publicationContext.consumers ?? state.graph.nodes.filter(node => !node.isolatedWorkspace).map(node => node.id))
+      : null;
     const projected = new Map<string, {
       id: string; edge: GraphEdge; source: string; target: string;
       throughPublication: boolean; originalIds: string[];
     }>();
     for (const edge of state.graph.edges) {
       const originalId = graphEdgeId(edge);
-      const throughPublication = !edge.feedback && publicationContext.batch && !!publicationPosition &&
+      const throughPublication = !edge.feedback && !!publicationPosition && !!consumers?.has(edge.to) &&
         publicationTargets.has(edge.from) &&
         (graphLayout.positions.get(edge.to)?.layer ?? -1) > publicationPosition.layer;
       const source = throughPublication ? cardIds.publication : edge.from;
@@ -246,7 +302,7 @@ export function useGraphElements(
       else projected.set(id, { id, edge, source, target, throughPublication, originalIds: [originalId] });
     }
     return [...projected.values()];
-  }, [state.graph.edges, publicationContext.batch, publicationPosition, publicationTargets, graphLayout, cardIds, mergeTargets]);
+  }, [state.graph, publicationContext, publicationPosition, publicationTargets, graphLayout, cardIds, mergeTargets]);
   const publicationHasDownstream = projectedDependencies.some(edge => edge.throughPublication);
   const edgeRouting = useMemo(() => {
     const links = projectedDependencies.map(({ id, edge, throughPublication }) => ({

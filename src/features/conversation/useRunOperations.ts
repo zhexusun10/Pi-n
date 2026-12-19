@@ -12,7 +12,7 @@ import type { ConversationIndex } from "./conversationIndex";
 /** All foreground requests share a generation. Leaving the view retires UI
  * callbacks, but an accepted operation may still publish to the old Run. */
 export function useRunOperations(snapshots: RunSnapshotStore, index: ConversationIndex, config: Config) {
-  const repositoryStatus = useRepositoryStatus(config.repository);
+  const { repositoryStatus, readLocalStatus } = useRepositoryStatus(config.repository);
   const repositoryBlocked = !!config.repository && repositoryStatus?.valid === false;
   const requireRepository = async (repository: string) => {
     const status = await runtimeService.repositoryStatus(repository);
@@ -25,7 +25,7 @@ export function useRunOperations(snapshots: RunSnapshotStore, index: Conversatio
   const [busy, setBusy] = useState(false);
   const busyOperations = useRef(0);
   const [loadingRunId, setLoadingRunId] = useState<string | null>(null);
-  const [runNavigation] = useState(() => createRunNavigation(snapshots, runtimeService.snapshotForRun, setLoadingRunId));
+  const [runNavigation] = useState(() => createRunNavigation(snapshots, runtimeService.navigationSnapshot, setLoadingRunId));
   const foregroundGeneration = runNavigation.generation;
   useEffect(() => () => runNavigation.leave(), [runNavigation]);
   const planningAbortControllerRef = useRef<AbortController | null>(null);
@@ -107,7 +107,7 @@ export function useRunOperations(snapshots: RunSnapshotStore, index: Conversatio
   };
 
   return {
-    snapshots, index, config, repositoryStatus, repositoryBlocked, requireRepository,
+    snapshots, index, config, repositoryStatus, readLocalStatus, repositoryBlocked, requireRepository,
     modal, setModal, confirmModal, setConfirmModal, error, setError, retryResume, busy,
     loadingRunId, runNavigation, foregroundGeneration, planningAbortControllerRef, run, leave,
     setComposerSnapshot, applyForegroundSnapshot, acceptConversationSnapshot, resumeAcceptedConversation,

@@ -93,8 +93,7 @@ pub(crate) fn handle_windows_close_requested(window: &tauri::Window, api: &tauri
     // Tauri's `Window::hide()` only hides the outer Win32 HWND (`ShowWindow(SW_HIDE)`),
     // which does NOT set WebView2's `ICoreWebView2Controller::IsVisible` to `FALSE`.
     // Explicitly setting `IsVisible(false)` + low memory target triggers
-    // `document.hidden = true` + `visibilitychange` (closing SSE, suspending
-    // polling/rAF/timers/CSS animations) and stops WebView2 GPU compositing,
+    // `document.hidden = true` + `visibilitychange` (closing SSE) and stops WebView2 GPU compositing,
     // matching macOS hidden-window optimization.
     if let Some(webview_window) = app_handle.get_webview_window("main") {
         set_windows_webview_hidden_state(&webview_window, true);

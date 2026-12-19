@@ -29,7 +29,6 @@ body:
       options:
         - Direct
         - Compile
-        - Auto
         - Not applicable
     validations:
       required: true

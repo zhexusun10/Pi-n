@@ -3,6 +3,8 @@
 use super::{is_credential_error, is_interrupted_error, is_transport_error};
 use serde::{Deserialize, Serialize};
 
+const UPSTREAM_BLOCKED: &str = "Required upstream branch failed or is blocked";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureKind {
@@ -15,6 +17,7 @@ pub enum FailureKind {
     Transport,
     SessionStart,
     WorkspaceConflict,
+    UpstreamBlocked,
     Persistence,
     Protocol,
     Unknown,
@@ -22,7 +25,10 @@ pub enum FailureKind {
 
 impl FailureKind {
     pub(crate) fn classify(message: &str) -> Self {
-        if message.starts_with("Cannot persist Pi output:") || message.starts_with("Output writer ")
+        if message == UPSTREAM_BLOCKED {
+            Self::UpstreamBlocked
+        } else if message.starts_with("Cannot persist Pi output:")
+            || message.starts_with("Output writer ")
         {
             Self::Persistence
         } else if message.starts_with("Application stopped during this execution") {
@@ -71,6 +77,10 @@ pub struct ExecutionFailure {
 }
 
 impl ExecutionFailure {
+    pub(crate) fn upstream_blocked() -> Self {
+        Self::new(FailureKind::UpstreamBlocked, UPSTREAM_BLOCKED)
+    }
+
     pub(crate) fn new(kind: FailureKind, message: impl Into<String>) -> Self {
         Self {
             failure_kind: Some(kind),
@@ -114,5 +124,20 @@ mod tests {
         let payload = serde_json::to_value(&event).unwrap();
         assert_eq!(payload["error"], "unauthorized");
         assert_eq!(decode(payload), FailureKind::UserPaused);
+
+        let block = EventKind::Blocked {
+            node: "child".into(),
+            error: ExecutionFailure::upstream_blocked(),
+        };
+        let mut value = serde_json::to_value(block).unwrap();
+        assert_eq!(value["failure_kind"], "upstream_blocked");
+        value["error"] = "上游任务失败".into();
+        let blocked_kind = |v| match serde_json::from_value(v).unwrap() {
+            EventKind::Blocked { error, .. } => error.kind(),
+            _ => unreachable!(),
+        };
+        assert_eq!(blocked_kind(value), FailureKind::UpstreamBlocked);
+        let legacy = serde_json::json!({"type":"blocked","node":"child","error":UPSTREAM_BLOCKED});
+        assert_eq!(blocked_kind(legacy), FailureKind::UpstreamBlocked);
     }
 }

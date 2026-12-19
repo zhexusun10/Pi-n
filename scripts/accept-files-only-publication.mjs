@@ -113,7 +113,7 @@ const start = async () => {
   await until(async () => { try { return await api('bootstrap'); } catch { return false; } });
 };
 const config = repository => ({ repository, model: 'files-only-acceptance/native', thinkingLevel: 'off',
-  maxParallel: 4, maxFeedback: 1, autoApprove: false, isolateParallelNodes: true,
+  maxParallel: 4, maxFeedback: 1, autoApprove: false,
   postTaskReview: false, environment: null });
 const waitPhase = (runId, phase) => until(async () => {
   const state = await api('snapshot', { runId });
@@ -124,11 +124,21 @@ const waitPhase = (runId, phase) => until(async () => {
 const verify = (repository, original, state, before) => {
   const head = git(repository, 'rev-parse', 'HEAD');
   assert.equal(head, original, 'publication must not advance source HEAD');
-  // Adaptive runs can publish a private batch and finish downstream work in
-  // source. Require durable delivery evidence when the current panel is cleared.
-  assert.ok(state.publication?.status === 'completed'
-    || (state.isolatedWorkspaces === false && state.events.some(event => event.type === 'publication_completed')),
-  'private results must have a completed publication');
+  // The current publication card may clear as soon as its reader starts.
+  // Verify each execution against the accumulated receipts instead.
+  assert.ok(!state.events.some(event => event.type === 'private_batch_selected'));
+  const privateNodes = new Set(state.graph.nodes.filter(node => node.isolatedWorkspace).map(node => node.id));
+  assert.ok(privateNodes.size > 0);
+  for (const execution of state.executions) {
+    if (privateNodes.has(execution.node)) {
+      assert.notEqual(execution.worktree, state.config.repository);
+      assert.ok(execution.after && state.publishedHeads.includes(execution.after),
+        `${execution.node} has no completed write-back receipt`);
+    } else {
+      assert.equal(execution.worktree, state.config.repository);
+      assert.equal(execution.after, '');
+    }
+  }
   assert.equal(git(repository, 'for-each-ref', '--format=%(refname)', 'refs/pi-n'), '');
   assert.equal(git(repository, 'rev-parse', 'HEAD'), original);
   assert.equal(git(repository, 'diff', '--cached', '--name-only'), before.indexStaged);
@@ -182,9 +192,9 @@ try {
     } else {
       const nodes = [{ id: 'left', task: `${label} WRITE_LEFT` }, { id: 'right', task: `${label} WRITE_RIGHT` }];
       if (label === 'NODE_FANIN') nodes.push({ id: 'join', task: `${label} VERIFY_MERGED` });
-      // Pin these cases to the retained private contract: a two-node adaptive
-      // batch may run in source and therefore never require a publication Merger.
-      initial = await privateGraph(api, env.PI_N_DATA_DIR, { config: config(repository), graph: { originalGoal: label, nodes,
+      // Independent terminals conflict during write-back; a private join
+      // encounters the same conflict while composing its own inputs.
+      initial = await privateGraph(api, { config: config(repository), graph: { originalGoal: label, nodes,
         edges: label === 'NODE_FANIN' ? [{ from: 'left', to: 'join', feedback: false }, { from: 'right', to: 'join', feedback: false }] : [] } });
     }
     console.log(`[acceptance] ${label}: approving ${initial.runId}`);
@@ -209,11 +219,21 @@ try {
     verify(repository, original, state, before);
     await writeFile(join(directory, `${label}-snapshot.json`), JSON.stringify(state, null, 2));
     if (label === 'PLANNED_PARALLEL') {
+      const handoffs = state.events.filter(event => event.type === 'batch_handoff_requested');
+      assert.deepEqual(handoffs.map(event => event.consumers), [['join'], []]);
+      const joinStarted = state.events.find(event => event.type === 'started' && event.execution.node === 'join');
+      const deliveries = state.events.filter(event => event.type === 'publication_completed');
+      assert.equal(deliveries.length, 2);
+      assert.ok(joinStarted && deliveries[0].sequence < joinStarted.sequence && joinStarted.sequence < deliveries[1].sequence);
       assert.equal(await readFile(join(repository, 'joined.txt'), 'utf8'), 'joined');
       assert.equal(await readFile(join(repository, 'tail.txt'), 'utf8'), 'tail');
       assert.equal(git(repository, 'show', ':user.txt'), 'staged');
       assert.equal((await readFile(join(repository, 'user.txt'), 'utf8')).trim(), 'unstaged latest');
-    } else assert.equal((await readFile(join(repository, 'shared.txt'), 'utf8')).replaceAll('\r\n', '\n'), 'left\nright\n');
+    } else {
+      assert.ok(state.mergers.some(m => m.node === (label === 'NODE_FANIN' ? 'merge:join' : 'merger')
+        && m.status === 'completed'));
+      assert.equal((await readFile(join(repository, 'shared.txt'), 'utf8')).replaceAll('\r\n', '\n'), 'left\nright\n');
+    }
     const deliveredHead = git(repository, 'rev-parse', 'HEAD');
     await api('control', { action: 'resume', runId: initial.runId });
     await waitPhase(initial.runId, 'completed');

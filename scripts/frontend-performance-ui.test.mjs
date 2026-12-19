@@ -268,13 +268,14 @@ test("hidden log polling slows down, visible resumes at the byte cursor and comp
   } finally { await context.close(); }
 });
 
-test("SSE reconnect checks 200 settled Runs once and polls only missed changes", { timeout: 20_000 }, async () => {
+test("SSE open and reconnect each check 200 settled Runs once and poll only missed changes", { timeout: 20_000 }, async () => {
   const polls = [], batches = [];
   const { context, page, errors } = await fixture("case=reconnect", async (route, command, body) => {
     if (command === "conversation_revisions") {
       batches.push(body.runIds);
       if (batches.length === 2) return route.fulfill({ status: 503, json: { error: "Temporary outage" } });
-      const result = body.runIds.map(id => id === "idle-42" && batches.length >= 3 ? 201 : Number(id.slice(5)) + 1);
+      const result = body.runIds.map(id => id === "idle-42" || (id === "idle-43" && batches.length >= 3)
+        ? 201 : Number(id.slice(5)) + 1);
       return route.fulfill({ json: { result } });
     }
     polls.push([command, body.runId]);
@@ -306,14 +307,14 @@ test("SSE reconnect checks 200 settled Runs once and polls only missed changes",
       await (await complete).finished();
       await page.waitForTimeout(150);
     };
-    await reconnect();
-    assert.deepEqual(polls, []);
-    await reconnect();
-    assert.deepEqual(polls, [], "a failed batch must not fan out into 200 individual reads");
     await page.waitForFunction(() => window.performanceAudit.lastRun === "idle-42");
+    assert.equal(batches.length, 1, "reconcile even before any disconnect");
+    await reconnect();
+    assert.deepEqual(polls, [["snapshot_if_changed", "idle-42"]], "a failed batch must not fan out into 200 individual reads");
+    await page.waitForFunction(() => window.performanceAudit.lastRun === "idle-43");
     await reconnect();
     assert.deepEqual(batches.map(ids => new Set(ids).size), [200, 200, 200, 200]);
-    assert.deepEqual(polls, [["snapshot_if_changed", "idle-42"]]);
+    assert.deepEqual(polls, [["snapshot_if_changed", "idle-42"], ["snapshot_if_changed", "idle-43"]]);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -538,7 +539,7 @@ test("bootstrap renders 24 authoritative summaries with no history or blank-titl
     approved: false, paused: false, phase: "draft", base: "", feedbackCounts: {} };
   const snapshots = Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`perf-${i}`, { ...empty, runId: `perf-${i}`, config, phase: "completed",
     graph: { ...empty.graph, originalGoal: i % 3 ? `Goal ${i}` : "" } }]));
-  const histories = [], snapshotPolls = [], errors = [];
+  const histories = [], snapshotPolls = [], statusReads = [], discovery = [], errors = [];
   let active = 0, maximum = 0;
   await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));
   await context.route("**/api/*", async route => {
@@ -551,9 +552,9 @@ test("bootstrap renders 24 authoritative summaries with no history or blank-titl
       case "history":
         histories.push(body.runId); active++; maximum = Math.max(maximum, active);
         await new Promise(resolve => setTimeout(resolve, 50)); active--; result = snapshots[body.runId]; break;
-      case "repository_status": result = { repository: body.repository, valid: true, error: null }; break;
+      case "repository_status": statusReads.push(body.includeBranch); result = { repository: body.repository, valid: true, error: null }; break;
       case "snapshot_if_changed": snapshotPolls.push(body.runId); result = { version: "fixed", snapshot: snapshots[body.runId] ?? null }; break;
-      case "list_plannings": result = []; break;
+      case "list_plannings": discovery.push(body.activeOnly); result = []; break;
       case "provider_auth": result = { providers: [], models: [], warning: null }; break;
       default: errors.push(`Unexpected API: ${command}`); result = null;
     }
@@ -566,6 +567,8 @@ test("bootstrap renders 24 authoritative summaries with no history or blank-titl
     // Cover two disconnected polling cycles, not only the first painted frame.
     await page.waitForTimeout(5500);
     assert.equal(histories.length, 0); assert.equal(maximum, 0);
+    assert.deepEqual(discovery, [true], "startup must request only active turns");
+    assert.deepEqual(statusReads, [true, true], "one combined check on open, one at 2s, then idle backoff");
     assert.deepEqual(snapshotPolls, [], "settled summaries must not shift history restoration into snapshot polling");
     assert.equal(await page.locator(".run-title-text.is-resolving").count(), 0);
     assert.equal(histories.includes("perf-0"), false);

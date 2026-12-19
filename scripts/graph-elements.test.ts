@@ -227,7 +227,7 @@ test("independent flows keep their own columns through interleaved fan-outs, joi
   assert.equal(x("b4"), x("b"));
   assert.equal(x("b5"), x("b"), "the longer flow does not jump to the canvas center");
   assert.deepEqual(orderGraphLayers(batches, edges), [["a", "b"], ["a1", "a2", "b1", "b2", "b3"], ["a3", "b4"], ["b5"]]);
-  assert.deepEqual(state.plan, before, "visual ordering does not change execution batches");
+  assert.deepEqual(state.plan, before, "visual ordering does not change the planned layers");
 });
 
 test("wide fan-outs and detached cards do not leave a full-width void between narrow trunks", () => {
@@ -302,7 +302,7 @@ test("feedback edges do not impose dependencies", () => {
   assert.deepEqual(computeExecutionLayers(withFeedback), [["a"], ["b"], ["c"]]);
 });
 
-test("explicit plan batches include unscheduled nodes", () => {
+test("explicit topology layers include unscheduled nodes", () => {
   const plan = { executionBatches: [["a"], ["b"]] } as Plan;
   assert.deepEqual(computeExecutionLayers(graph, plan), [["a"], ["b"], ["c"]]);
 });
@@ -421,7 +421,101 @@ test("a publication merger is a card below the terminal layer", () => {
   assert.ok(!projectGraph(plain, "").edges.some(edge => edge.target === "merger:publication"));
 });
 
-test("a batch handoff merger replaces delivered producers' downstream connections", () => {
+test("a DAG write-back routes only its shared readers through the Merger, including on replay", () => {
+  const state = publicationMergerState();
+  state.phase = "merging";
+  state.graph.nodes = ["a", "b", "c", "d", "later"].map(id => ({
+    id, task: id, isolatedWorkspace: !["c", "later"].includes(id),
+  }));
+  state.graph.edges.push(
+    { from: "a", to: "c", feedback: false }, { from: "d", to: "c", feedback: false },
+    { from: "a", to: "later", feedback: false },
+  );
+  state.plan = null;
+  state.nodes.b = { ...state.nodes.b, status: "running", head: null };
+  state.nodes.c = state.nodes.later = { ...state.nodes.b, status: "waiting" };
+  state.nodes.d = { ...state.nodes.a, head: "hd" };
+  state.mergers![0] = { ...state.mergers![0], status: "running", after: null, completedAt: null, startedAt: 4 };
+  state.publication = { repository: "/source", heads: ["ha", "hd"], status: "merging",
+    head: null, error: null, startedAt: 4, completedAt: null };
+  state.batchHandoff = { recoveryExecutionIds: [], consumers: ["c"] };
+  state.executions = ["a", "b", "d"].map(node => ({
+    ...state.mergers![0], id: "worker-" + node, node, worktree: "/private/" + node,
+    status: node === "b" ? "running" : "completed", after: state.nodes[node].head,
+    startedAt: node === "b" ? 2 : 1, completedAt: node === "b" ? null : node === "d" ? 3 : 2,
+  }));
+  const incoming = () => projectGraph(state, "").edges
+    .filter(edge => ["b", "c", "later"].includes(edge.target)).map(edge => `${edge.source}->${edge.target}`).sort();
+  const expected = ["a->b", "a->later", "merger:publication->c"];
+  assert.deepEqual(incoming(), expected);
+  state.events = [
+    { sequence: 1, timestamp: 2, type: "started", execution: { id: "worker-b", node: "b" } },
+    { sequence: 2, timestamp: 4, type: "batch_handoff_requested", consumers: ["c"] },
+    { sequence: 3, timestamp: 4, type: "publication_started", heads: ["ha", "hd"] },
+    { sequence: 4, timestamp: 4, type: "merger_started", execution: { id: "publish-merger", node: "merger" } },
+    { sequence: 5, timestamp: 5, type: "publication_completed" },
+  ];
+  state.mergers![0].status = "completed";
+  state.publication = null;
+  state.batchHandoff = null;
+  assert.deepEqual(incoming(), expected);
+  state.events[1].consumers = [];
+  assert.deepEqual(incoming(), ["a->b", "a->c", "a->later", "d->c"], "settlement leaves all dependencies intact");
+  delete state.events[1].consumers;
+  assert.ok(incoming().includes("a->b"), "old DAG events still preserve private dependencies");
+});
+
+test("a single DAG write-back can serve readers at different topology depths", () => {
+  const state = publicationMergerState();
+  const layers = [["a", "root"], ["b", "d"], ["after-b", "later"]];
+  state.plan = { executionBatches: layers, rootNodes: layers[0], terminals: layers[2], warnings: [] };
+  state.graph.nodes = layers.flat().map(id => ({ id, task: id, isolatedWorkspace: ["a", "root", "d"].includes(id) }));
+  state.graph.edges.push(
+    { from: "root", to: "d", feedback: false }, { from: "d", to: "later", feedback: false },
+    { from: "b", to: "after-b", feedback: false },
+  );
+  for (const id of ["root", "d"]) state.nodes[id] = { ...state.nodes.a, head: "h-" + id };
+  for (const id of ["b", "later", "after-b"]) state.nodes[id] = { ...state.nodes.b, status: "waiting", head: null };
+  state.batchHandoff = { recoveryExecutionIds: [], consumers: ["b", "later"] };
+  state.publication = { repository: "/source", heads: ["ha", "h-root", "h-d"], status: "merging",
+    head: null, error: null, startedAt: 3, completedAt: null };
+  const plan = structuredClone(state.plan);
+  const { nodes, edges } = projectGraph(state, "");
+  const y = (id: string) => nodes.find(node => node.id === id)!.position.y;
+  assert.deepEqual(edges.filter(edge => edge.source === "merger:publication").map(edge => edge.target).sort(), ["b", "later"]);
+  assert.ok(y("d") < y("merger:publication") && y("merger:publication") < y("b"));
+  assert.ok(y("b") < y("after-b"));
+  assert.deepEqual(state.plan, plan, "only the displayed rows move");
+});
+
+test("a revised dependency invalidates only the handoff reader that would create a cycle", () => {
+  const state = publicationMergerState();
+  state.plan = null;
+  state.graph.nodes = ["a", "b", "x", "y", "d", "later"].map(id => ({
+    id, task: id, isolatedWorkspace: ["a", "x", "d"].includes(id),
+  }));
+  state.graph.edges.push(
+    { from: "x", to: "y", feedback: false },
+    { from: "d", to: "later", feedback: false },
+    { from: "b", to: "d", feedback: false }, // Added after publication.
+  );
+  state.executions = ["a", "x", "d"].map(node => ({
+    ...state.mergers![0], node, id: "worker-" + node, after: "h-" + node,
+  }));
+  state.events = [
+    { sequence: 1, timestamp: 1, type: "batch_handoff_requested", consumers: ["b", "y", "later"] },
+    { sequence: 2, timestamp: 2, type: "publication_started", heads: ["h-a", "h-x", "h-d"] },
+    { sequence: 3, timestamp: 3, type: "merger_started", execution: { id: "publish-merger", node: "merger" } },
+    { sequence: 4, timestamp: 4, type: "publication_completed" },
+    { sequence: 5, timestamp: 5, type: "graph_revised" },
+  ];
+  const { edges } = projectGraph(state, "");
+  assert.deepEqual(edges.filter(edge => edge.source === "merger:publication").map(edge => edge.target).sort(), ["later", "y"]);
+  assert.ok(edges.some(edge => edge.source === "a" && edge.target === "b"));
+  assert.ok(edges.some(edge => edge.source === "b" && edge.target === "d"));
+});
+
+test("a legacy batch handoff merger replaces delivered producers' downstream connections", () => {
   const state = publicationMergerState();
   state.batchHandoff = { recoveryExecutionIds: [] };
   state.phase = 'merging';

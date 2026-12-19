@@ -4,6 +4,7 @@ import { runtimeService } from "../services/runtime";
 import type { RunSnapshotStore } from "../services/runSnapshotStore";
 import { snapshotBelongsToWorkspace, workspaceKey } from "../services/workspaceConversations";
 import { type createPlanningRecovery, hasCurrentPlanningRun, planningRecoveryDelay, recoveredPlanningForDisplay, runningPlanningFromSnapshot } from "../services/planningRecovery";
+import { startVisibilityPolling } from "../services/visibilityPolling";
 import { useStableCallback } from "./useStableCallback";
 
 interface Options {
@@ -46,7 +47,6 @@ export function useStartupPlannerRecovery(options: Options) {
       onSelect(snapshot, switched);
       return true;
     };
-    let timer: ReturnType<typeof setTimeout>;
     let planningId: string | undefined;
     let finished = false;
     let idleAttempts = 0;
@@ -55,7 +55,7 @@ export function useStartupPlannerRecovery(options: Options) {
       try {
         const since = snapshots.capture();
         let summary = planningId ? await runtimeService.getPlanning(planningId, abort.signal)
-          : (await runtimeService.listPlannings(repository, abort.signal)).find(item => item.status === "running" && belongs(item));
+          : (await runtimeService.activePlannings(repository, abort.signal)).find(item => item.status === "running" && belongs(item));
         if (!current() || !summary || !belongs(summary)) return;
         if (summary.status === "running") {
           const view = snapshots.getView();
@@ -87,15 +87,16 @@ export function useStartupPlannerRecovery(options: Options) {
         }
       } catch (error) {
         if (current()) console.warn("Planning recovery:", error);
-      } finally {
-        if (current() && !finished) {
-          timer = setTimeout(poll, planningRecoveryDelay(planningId, idleAttempts));
-          if (!planningId) idleAttempts++;
-        }
       }
     };
-    void poll();
-    return () => { abort.abort(); clearTimeout(timer); };
+    const stop = startVisibilityPolling(async () => {
+      await poll();
+      if (!current() || finished) return null;
+      const delay = planningRecoveryDelay(planningId, idleAttempts);
+      if (!planningId) idleAttempts++;
+      return delay;
+    });
+    return () => { stop(); abort.abort(); };
   }, [discover, repository, runId, state.planningId, state.phase, running, recovery, snapshots, onSelect, onDiscover]);
 
   // A persisted turn can reattach immediately after a stream drop. Do not erase

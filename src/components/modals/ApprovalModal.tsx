@@ -95,7 +95,7 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = React.memo(({
                 {legacy && <small>{t("同批可启动 4 个及以上节点")}</small>}
               </h3>
               <p>{planned
-                ? t("节点基于私有源快照工作。共享节点需要上游成果时按需写回，其余成果在分支完成后写回。")
+                ? t("节点基于私有源快照工作。共享节点需要上游成果时按需写回，执行结束时写回成功分支的其余成果。")
                 : t("节点基于私有源快照工作，整批成功后统一写回项目文件。")}</p>
               <p>{t("写回跳过 Git 和 Pi^n 内部文件，不创建提交，不改变分支或暂存区。")}</p>
             </div>}

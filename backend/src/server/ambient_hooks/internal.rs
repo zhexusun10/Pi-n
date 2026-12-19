@@ -243,7 +243,7 @@ fn enqueue(
                 "INSERT OR IGNORE INTO internal_pending(hook,event,definition,body,path)
                  SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS
                     (SELECT 1 FROM hook_state WHERE id=?1 AND status='finished')",
-                params![id, event.id, encoded, json!(event).to_string(), path],
+                params![id, event.id, encoded, event.encoded(), path],
             )
             .map_err(|e| e.to_string())?
             != 0;
@@ -256,25 +256,21 @@ pub(super) const INVALID_PENDING: &str = "Invalid queued Hook event";
 
 // Only the turn producer may attach an Origin. In particular, a mixed Hook's
 // external selectors must never accept a damaged internal queue entry.
-fn queued_turn(key: &str, body: &Value, compact: bool) -> bool {
+fn queued_turn(key: &str, event: &HookEvent, compact: bool) -> bool {
     let (prefix, kind) = if compact {
-        (
-            "pi:turn:",
-            body["type"].as_str().and_then(|s| s.strip_prefix("pi:")),
-        )
+        ("pi:turn:", event.kind.strip_prefix("pi:"))
     } else {
-        ("turn:", body["type"].as_str())
+        ("turn:", Some(event.kind.as_str()))
     };
     let Some((run, seq)) = key.strip_prefix(prefix).and_then(|s| s.rsplit_once(':')) else {
         return false;
     };
     kind == Some(EVENT)
-        && body["id"] == key
+        && event.id == key
         && seq.parse::<u64>().is_ok()
-        && body["payload"]["runId"] == run
-        && body["payload"]
-            .as_object()
-            .is_some_and(|fields| fields.contains_key("status") && validate_filters(fields).is_ok())
+        && event.payload.get("runId").and_then(Value::as_str) == Some(run)
+        && event.payload.contains_key("status")
+        && validate_filters(&event.payload).is_ok()
 }
 
 // Never copy a corrupt body into activity, or let an untrusted key consume an
@@ -385,7 +381,7 @@ pub(super) fn drain(
             let decoded = || {
                 let snapshot = std::str::from_utf8(&encoded).ok()?;
                 let active: ActiveHook = serde_json::from_str(snapshot).ok()?;
-                let body: Value = serde_json::from_slice(&body).ok()?;
+                let body = HookEvent::decode(&body).ok()?;
                 let compact = active.definition.compact.is_some();
                 if !matches!(active.definition.source, Source::Internal {})
                     || !queued_turn(event.as_deref()?, &body, compact)

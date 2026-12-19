@@ -437,10 +437,12 @@ fn fork_background_bash_replays_only_delivered_results_on_the_selected_path() {
     assert_eq!(ends[0]["durationMs"], 732);
     assert_eq!(ends[0]["isError"], true);
     assert_eq!(ends[0]["result"]["details"]["exitCode"], 7);
+    assert_eq!(ends[0]["result"]["details"]["backgroundStatus"], "failed");
     assert_eq!(ends[0]["result"]["content"][0]["text"], "full <output>");
     assert_eq!(ends[1]["toolCallId"], "first");
     assert_eq!(ends[1]["isError"], false);
     assert_eq!(ends[1]["result"]["details"]["exitCode"], 0);
+    assert_eq!(ends[1]["result"]["details"]["backgroundStatus"], "completed");
     assert_eq!(
         ends[1]["result"]["content"][0]["text"],
         "completed (exit code 0)\n\n<ok>&lt;\n\nFull output: old.log"
@@ -464,6 +466,13 @@ fn fork_background_scripts_keep_stops_and_caught_errors_without_private_payloads
                 "details":{"backgroundStatus":status, "truncation":{"truncated":false}}}
         })
     };
+    // Older sessions saved the full child records even when no result was
+    // delivered. Only their names, durations and outcomes belong in replay.
+    let mut stopped = frame("two", "stopped");
+    stopped["result"]["details"]["calls"] = json!([
+        {"name":"read","id":"two/1","status":"ok","args":"private-args"},
+        {"name":"bash","id":"two/2","status":"cancelled","durationMs":34,"error":"private-error"}
+    ]);
     let records = fs::read_to_string(&path).unwrap()
         + &receipt("one", "a2")
         + &line(
@@ -478,7 +487,7 @@ fn fork_background_scripts_keep_stops_and_caught_errors_without_private_payloads
         )
         + &line(json!({"type":"custom","customType":"pi-n:background-stop",
             "id":"stop","parentId":"wrong-call","data":{
-                "jobId":"two", "piNJobResult":frame("two","stopped")}}))
+                "jobId":"two", "piNJobResult":stopped}}))
         + &receipt("two", "stop")
         + &reply("a3", "two", 30, "Still waiting")
         + &line(
@@ -509,6 +518,10 @@ fn fork_background_scripts_keep_stops_and_caught_errors_without_private_payloads
         assert_eq!(ends.len(), 2);
         assert_eq!(ends[0]["toolCallId"], "two");
         assert_eq!(ends[0]["result"]["details"]["backgroundStatus"], "stopped");
+        assert_eq!(ends[0]["result"]["details"]["piNCalls"], json!({
+            "total":2,"failed":1,
+            "issues":[{"index":1,"name":"bash","status":"cancelled","durationMs":34}]
+        }));
         assert_eq!(ends[1]["toolCallId"], "one");
         assert_eq!(ends[1]["toolName"], "codemode");
         assert_eq!(ends[1]["isError"], false);

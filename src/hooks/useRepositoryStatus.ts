@@ -1,50 +1,47 @@
+import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
-import { useEffect, useRef, useState } from "react";
+import { RequestTimeoutError } from "../services/requestTimeout";
 import { runtimeService } from "../services/runtime";
 import { shareJson } from "../services/structuralSharing";
-import { startVisibilityPolling } from "../services/visibilityPolling";
 
-const REPOSITORY_STATUS_POLL_MS = 5000;
+type Binding = Omit<Awaited<ReturnType<typeof runtimeService.repositoryStatus>>, "branchStatus">;
 
-// This checks only the selected binding. Viewing another project must never
-// change the repository stored in a running backend execution.
+// The sidebar's local Git poll already validates the selected binding. Publish
+// that part independently so a branch change does not re-render the whole App.
+// Explicit checks before a write still bypass this display-only projection.
 export function useRepositoryStatus(repository: string) {
-  const [status, setStatus] = useState<Awaited<ReturnType<typeof runtimeService.repositoryStatus>>>();
-  const currentRepositoryRef = useRef(repository);
-  const statusRepositoryRef = useRef<string | null>(null);
-  if (currentRepositoryRef.current !== repository) {
-    currentRepositoryRef.current = repository;
-    statusRepositoryRef.current = null;
-  }
+  const [binding, setBinding] = useState<Binding>();
+  const latest = useRef(0);
   useEffect(() => {
-    setStatus(undefined);
-    if (!repository) return;
-    const controller = new AbortController();
-    const check = async (): Promise<number | null> => {
-      if (controller.signal.aborted) return null;
-      try {
-        const result = await runtimeService.repositoryStatus(repository, controller.signal);
-        if (!controller.signal.aborted && currentRepositoryRef.current === repository) {
-          statusRepositoryRef.current = repository;
-          setStatus(previous => shareJson(previous, result));
-        }
-      } catch (error) {
-        if (!controller.signal.aborted && currentRepositoryRef.current === repository) {
-          statusRepositoryRef.current = repository;
-          setStatus(previous => shareJson(previous, { repository, valid: false, error: t("无法确认项目绑定：{0}", String(error)) }));
-        }
-      }
-      return controller.signal.aborted ? null : REPOSITORY_STATUS_POLL_MS;
-    };
-    const polling = startVisibilityPolling(check, 0);
-    const onFocus = () => polling.wake();
-    window.addEventListener("focus", onFocus);
-    return () => {
-      controller.abort();
-      polling();
-      window.removeEventListener("focus", onFocus);
-    };
+    setBinding(undefined);
+    return () => { latest.current++; };
   }, [repository]);
-  // A result for the previous selection cannot validate a new project.
-  return statusRepositoryRef.current === repository && status?.repository === repository ? status : undefined;
+
+  const readLocalStatus = useCallback(async (path: string, signal: AbortSignal, includeBranch = true) => {
+    const ticket = ++latest.current;
+    const current = () => !signal.aborted && ticket === latest.current;
+    const read = async (withBranch: boolean) => {
+      const { branchStatus, ...status } = await runtimeService.repositoryStatus(path, signal, withBranch);
+      if (status.repository !== path) throw new Error("Unexpected repository status");
+      if (current()) setBinding(previous => shareJson(previous, status));
+      return branchStatus ?? null;
+    };
+    const fail = (error: unknown) => {
+      if (current()) setBinding(previous => shareJson(previous, {
+        repository: path, valid: false, error: t("无法确认项目绑定：{0}", String(error)),
+      }));
+    };
+    try {
+      return await read(includeBranch);
+    } catch (error) {
+      // Slow Git history can exhaust the combined request's timeout. Verify
+      // the directory separately and let the sidebar retain its last refs.
+      if (current() && includeBranch && error instanceof RequestTimeoutError) await read(false).catch(fail);
+      else fail(error);
+      throw error;
+    }
+  }, []);
+  return { repositoryStatus: binding?.repository === repository ? binding : undefined, readLocalStatus };
 }
+
+export type ReadLocalStatus = ReturnType<typeof useRepositoryStatus>["readLocalStatus"];

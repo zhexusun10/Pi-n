@@ -152,9 +152,15 @@ pub(super) fn prepare(
             };
             if !path.is_empty() {
                 for key in path.split('.') {
-                    value = value
-                        .get(key)
-                        .ok_or_else(|| format!("Missing Hook field: {field}"))?;
+                    // Interpret a numeric segment as an index only on arrays.
+                    // Object keys such as "0" retain their literal meaning.
+                    value = match value {
+                        Value::Array(items) if key.bytes().all(|b| b.is_ascii_digit()) => {
+                            key.parse::<usize>().ok().and_then(|i| items.get(i))
+                        }
+                        _ => value.get(key),
+                    }
+                    .ok_or_else(|| format!("Missing Hook field: {field}"))?;
                 }
             }
             append_value(&mut prompt.text, value)?;
@@ -168,6 +174,26 @@ pub(super) fn prepare(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn ambient_prompt_indexes_arrays_without_changing_numeric_object_keys() {
+        let manifest =
+            br#"{"on":"job","handler":"check.js","prompt":"{{payload.items.0.1}}:{{data.0.0}}"}"#;
+        let definition = super::super::compact::parse(manifest, None).unwrap();
+        let inputs = json!({
+            "event":{"payload":{"items":[[0, "{{hook.name}}"]]}},
+            "data":[{"0":"zero"}],
+        });
+        let render =
+            |s: &str| prepare(s, &definition, Some(&inputs))?.finish(None, |_| unreachable!());
+        assert_eq!(
+            render(definition.dynamic_prompt.as_deref().unwrap()).unwrap(),
+            "{{hook.name}}:zero"
+        );
+        for index in ["1", "-1", "+0", "99999999999999999999999999999999"] {
+            assert!(render(&format!("{{{{payload.items.{index}}}}}")).is_err());
+        }
+    }
 
     #[test]
     fn project_hook_author_selects_all_some_or_no_wake_data() {

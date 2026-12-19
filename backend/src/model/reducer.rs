@@ -3,7 +3,7 @@
 use super::{
     append_live_output, feedback_key, FailureKind,
     BatchHandoff, Event, EventKind, NodeState, PendingNodeMessage, Publication, ResultExecution,
-    Snapshot,
+    Snapshot, TurnIntent,
 };
 
 pub fn apply(state: &mut Snapshot, event: &Event) {
@@ -126,7 +126,7 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                         node.result = None;
                         node.error = None;
                         node.baseline_head = None;
-                        node.clear_turn_directive();
+                        node.invalidate_turn(name, &state.executions, &mut state.feedback_counts);
                     }
                 }
                 state.publication = None;
@@ -198,6 +198,8 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             // An initial retry commits with Created, not GraphRevised. A Stop
             // from the previous attempt must not suppress this turn's dispatch.
             state.stop_requested = false;
+            state.dependency_scheduling = graph.planner_workspaces()
+                || (graph.nodes.is_empty() && planning_id.is_some());
             state.graph = graph.clone();
             state.config = Some(config.clone());
             state.planning_id = planning_id.clone();
@@ -237,6 +239,11 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             state.isolated_workspaces = Some(*isolated);
         }
         EventKind::PrivateBatchSelected { nodes } => {
+            // A legacy editor could clear a DAG and refill it without any
+            // workspace choices. Respect a batch already bound by that host.
+            if !nodes.is_empty() && !state.graph.planner_workspaces() {
+                state.dependency_scheduling = false;
+            }
             state.private_batch = nodes.clone();
             state.private_pipeline.clear();
         }
@@ -249,14 +256,19 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             }
         }
         EventKind::ExecutionBatchStarted {
-            nodes, isolated, ..
+            nodes, isolated, resumed
         } => {
+            // Shared DAG passes always reuse the current source. A fresh
+            // shared batch on an unmarked graph records the legacy policy.
+            if !isolated && !resumed && !state.graph.planner_workspaces() {
+                state.dependency_scheduling = false;
+            }
             let followup = !nodes.is_empty()
                 && nodes.iter().all(|name| {
                     state
                         .nodes
                         .get(name)
-                        .is_some_and(NodeState::standalone_followup)
+                        .is_some_and(|node| node.pending_intent() == TurnIntent::Standalone)
                 });
             // A private follow-up still owes a write-back, but it does not
             // reopen the graph. Do not hide fresh work added by a revision.
@@ -275,9 +287,11 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
         }
         EventKind::BatchHandoffRequested {
             recovery_execution_ids,
+            consumers,
         } => {
             state.batch_handoff = Some(BatchHandoff {
                 recovery_execution_ids: recovery_execution_ids.clone(),
+                consumers: consumers.clone(),
             });
         }
         EventKind::Approved { base } => {
@@ -321,6 +335,7 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             state.apply_graph_revision(Some(graph), invalidated, None);
         }
         EventKind::DraftEdited { graph, config, invalidated: None } => {
+            state.dependency_scheduling |= state.graph.planner_workspaces() || graph.planner_workspaces();
             state.graph = graph.clone();
             state.preview_graph = None;
             state.config = Some(config.clone());
@@ -408,8 +423,16 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             resume_failed,
             source_direct_nodes,
         } => {
+            // Legacy batch events recorded only retries physically in source.
+            // Recover the original turn when replaying a private retry.
+            let legacy = !state.planner_workspaces() && !state.standalone_execution_ids.is_empty();
             for name in nodes {
                 let pending_followup = state.node_has_pending_followup(name);
+                let standalone = source_direct_nodes.contains(name)
+                    || (legacy && continuation_nodes.contains(name)
+                        && state.latest_attempt(name).is_some_and(|e| {
+                            e.status == "failed" && state.is_standalone(e)
+                        }));
                 let Some(node) = state.nodes.get_mut(name) else {
                     continue;
                 };
@@ -451,7 +474,7 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                 node.error = None;
                 node.failure_kind = None;
                 node.continuation = continuation;
-                node.source_direct_recovery = continuation && source_direct_nodes.contains(name);
+                node.source_direct_recovery = standalone;
             }
         }
         EventKind::Rejected => {
@@ -463,28 +486,16 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             message_sequences,
             fresh_restart,
         } => {
+            let dag = state.planner_workspaces();
             let node = state.nodes.get_mut(&execution.node).unwrap();
-            // Only messages claimed by this execution contribute to its intent.
-            let mut standalone = node.source_direct_recovery;
-            if let Some(sequences) = message_sequences {
-                let claimed = node.pending_messages.extract_if(.., |message| {
-                    let take = sequences.contains(&message.sequence);
-                    standalone |= take && message.source_direct;
-                    take
-                });
-                if node.feedback_inputs.is_empty() {
-                    claimed.for_each(drop);
-                } else {
-                    node.feedback_claims.extend(claimed);
-                }
-            }
+            let standalone = node.claim_turn(message_sequences.as_deref(), dag) == TurnIntent::Standalone;
+            node.feedback_was_completed = false;
             if standalone {
                 state.standalone_execution_ids.insert(execution.id.clone());
             }
-            node.source_direct_recovery = false;
             if standalone
                 && state.isolated_workspaces == Some(false)
-                && !state.graph.planner_workspaces()
+                && !dag
             {
                 state.phase = "followup".into();
             }
@@ -521,20 +532,19 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             if state.phase == "needs_attention" {
                 state.phase = if state.paused { "paused" } else { "running" }.into();
             }
-            if standalone {
-                return true;
-            }
-            // Running an upstream node removes the reason its dependency
-            // descendants were blocked: they return to waiting and the
-            // scheduler decides again when the new result is available.
+            // A revision may have added consumers while a standalone turn
+            // was failed. Release scheduler blocks, never a descendant's own
+            // failure or workspace conflict, when that turn restarts.
+            let legacy = !standalone && !state.planner_workspaces();
             for name in crate::compiler::downstream(&state.graph, &execution.node) {
                 if name == execution.node {
                     continue;
                 }
                 if let Some(node) = state.nodes.get_mut(&name) {
-                    if node.status == "blocked" {
+                    if node.dependency_blocked() || (legacy && node.status == "blocked") {
                         node.status = "waiting".into();
                         node.error = None;
+                        node.failure_kind = None;
                     }
                 }
             }
@@ -801,7 +811,7 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                             node.head = None;
                             node.result = None;
                             node.baseline_head = None;
-                            node.clear_turn_directive();
+                            node.invalidate_turn(&name, &state.executions, &mut state.feedback_counts);
                             if !unstarted {
                                 node.revision += 1;
                             }
@@ -881,8 +891,8 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
         EventKind::Blocked { node, error } => {
             let node = state.nodes.get_mut(node).unwrap();
             node.status = "blocked".into();
-            if node.error.as_ref() != Some(error) { node.failure_kind = None; }
-            node.error = Some(error.clone());
+            node.failure_kind = Some(error.kind());
+            node.error = Some(error.as_str().into());
         }
         EventKind::WorkspaceResolved {
             execution_id,
@@ -1023,12 +1033,14 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             if !publishing {
                 state.publication = None;
             }
+            let dag = state.planner_workspaces();
             for name in nodes {
                 let never_executed = !state
                     .executions
                     .iter()
                     .any(|execution| execution.node == *name);
                 let node = state.nodes.get_mut(name).unwrap();
+                let completed = node.status == "completed";
                 let unstarted =
                     node.status == "waiting" || (node.status == "blocked" && never_executed);
                 node.status = if unstarted { "waiting" } else { "dirty" }.into();
@@ -1040,13 +1052,13 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                     node.head = None;
                     node.baseline_head = None;
                     node.result = None;
-                    node.clear_turn_directive();
+                    node.invalidate_turn(name, &state.executions, &mut state.feedback_counts);
+                    node.feedback_was_completed = dag && !*human && workspace.is_some() && completed;
                 }
                 if *human && !unstarted {
                     node.revision += 1;
                 }
             }
-            let dag = state.planner_workspaces();
             let target_node = state.nodes.get_mut(target).unwrap();
             target_node.shared_workspace = false;
             if workspace.is_some() || !*human {
@@ -1140,12 +1152,8 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                 node.status = "dirty".into();
                 node.error = None;
                 node.revision += 1;
-                node.feedback_workspace = None;
-                node.clear_feedback_inputs();
-                node.feedback_continuation = None;
-                node.continuation = false;
+                node.invalidate_turn(name, &state.executions, &mut state.feedback_counts);
                 node.source_direct_recovery = *source_direct && name == target;
-                node.shared_workspace = false;
                 node.pending_messages.clear();
                 if name == target {
                     node.baseline_head = (!*source_direct).then(|| node.head.clone()).flatten();
@@ -1161,7 +1169,6 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                 } else {
                     node.head = None;
                     node.baseline_head = None;
-                    node.clear_turn_directive();
                 }
             }
             state.phase = if state.paused {
@@ -1247,14 +1254,7 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
             let handoff = state.batch_handoff.take().is_some();
             state.paused = handoff && state.stop_requested;
             state.phase = if handoff {
-                if !state.pending_feedback.is_empty()
-                    || state.nodes.values().any(|node| {
-                        node.status != "completed"
-                            || node.head.as_ref().is_some_and(|head| {
-                                !head.is_empty() && !state.published_heads.contains(head)
-                            })
-                    })
-                {
+                if !state.results_covered_by(&[]) {
                     state.publication = None;
                 }
                 if state.paused { "paused" } else { "running" }
@@ -1385,6 +1385,7 @@ pub(crate) fn project_event(state: &mut Snapshot, event: &Event) -> bool {
                 if let Some(node) = state.nodes.get_mut(&target_name) {
                     if (revision == 0 || node.revision == revision) && node.status != "completed" {
                         node.status = "blocked".into();
+                        node.failure_kind = Some(FailureKind::WorkspaceConflict);
                         node.error = Some(format!(
                             "Workspace composition blocked: Merger failed: {error}"
                         ));

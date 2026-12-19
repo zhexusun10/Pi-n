@@ -84,7 +84,7 @@ test('private Graph paths stay separate from the source Planner across recovery'
           return answer(response, model, read('integrated'));
         }
         assert.equal(peer.status, 'awaiting_integration');
-        assert.ok(turn < 100, 'Private batch did not publish during this Planner turn');
+        assert.ok(turn < 100, 'Private results did not publish during this Planner turn');
         // Three sequential conflict resolutions can exceed 40s on hosted Windows.
         // Back off so the 90s stream deadline, not 100 rapid tool calls, bounds the wait.
         await delay(Math.min(400 * turn, 1_200), undefined, { signal: t.signal });
@@ -95,8 +95,8 @@ test('private Graph paths stay separate from the source Planner across recovery'
         assert.ok(!tools.some(tool => tool.function.name === 'switch_workspace'));
         if (turn === 1) {
           const { nodes } = JSON.parse(toolText(results[0]));
-          assert.deepEqual(nodes.find(node => node.id === 'peer'), { id: 'peer', status: 'awaiting_integration' });
-          assert.deepEqual(nodes.find(node => node.id === 'worker'), { id: 'worker', status: 'running' });
+          assert.deepEqual(nodes.find(node => node.id === 'peer'), { id: 'peer', status: 'awaiting_integration', isolatedWorkspace: true });
+          assert.deepEqual(nodes.find(node => node.id === 'worker'), { id: 'worker', status: 'running', isolatedWorkspace: true });
         }
         steps = [tool('read_graph', {}), read('source'), bash('source')];
       } else if (label === 'worker') {
@@ -222,11 +222,10 @@ test('private Graph paths stay separate from the source Planner across recovery'
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
     } } }));
     await start();
-    const config = { repository: source, model: modelId, thinkingLevel: 'off', maxParallel: 4,
-      autoApprove: false, postTaskReview: false, isolateParallelNodes: true, plannerWriteTools: true };
+    const config = { repository: source, model: modelId, thinkingLevel: 'off', maxParallel: ids.length,
+      autoApprove: false, postTaskReview: false, plannerWriteTools: true };
     const graph = { originalGoal: 'Verify private workspace paths', edges: [],
-      nodes: ids.map(id => ({ id, task: `PATH_WORKER:${id}` })) };
-    // Four ready nodes select private workspaces through normal admission.
+      nodes: ids.map(id => ({ id, task: `PATH_WORKER:${id}`, isolatedWorkspace: true })) };
     const created = await api('save_graph', { config, graph });
     const { runId } = created;
     const snapshot = () => api('snapshot', { runId, detail: 'metadata' });
@@ -236,9 +235,9 @@ test('private Graph paths stay separate from the source Planner across recovery'
       const state = await snapshot();
       const failed = state.executions.find(execution => execution.status === 'failed');
       assert.ok(!failed, `Graph launch failed: ${JSON.stringify(failed)}`);
-      return held === 'initial' && state.executions.filter(execution => execution.status === 'completed').length === 3 && state;
+      return held === 'initial' && state.executions.filter(execution => execution.status === 'completed').length === ids.length - 1 && state;
     }, 'Private Graph tools did not finish', 120_000);
-    assert.equal(active.isolatedWorkspaces, true);
+    assert.deepEqual(active.privateBatch, [], 'Explicit workspace choices must not reserve a legacy batch');
     const slots = Object.fromEntries(active.executions.map(execution => [execution.node, execution]));
     const physical = await Promise.all(ids.map(id => realpath(slots[id].worktree)));
     assert.equal(new Set([await realpath(source), ...physical]).size, ids.length + 1);
@@ -279,6 +278,7 @@ test('private Graph paths stay separate from the source Planner across recovery'
     await start();
     const retained = await snapshot();
     assert.equal(retained.paused, true);
+    assert.deepEqual(retained.graph.nodes, graph.nodes, 'Planner inspection and restart preserve each workspace choice');
     assert.equal(await realpath(retained.planning.worktree), await realpath(source));
     assert.equal(retained.planning.workspaceExecutionId, undefined);
     recovering = true;

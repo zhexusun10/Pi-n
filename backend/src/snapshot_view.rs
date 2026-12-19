@@ -470,7 +470,13 @@ impl<N: Serialize> Serialize for Checkpoint<'_, N> {
         let state = self.state;
         let mut map = serializer.serialize_map(None)?;
         let dag = state.planner_workspaces();
-        map.serialize_entry("formatVersion", &if dag { 2 } else { 1 })?;
+        map.serialize_entry("formatVersion", &if dag { 3 } else { 1 })?;
+        // Keep this next to the version, even when empty. The v1 fast reader
+        // distinguishes an indexed batch run from a pre-index checkpoint.
+        map.serialize_entry("standaloneExecutionIds", &state.standalone_execution_ids)?;
+        if dag {
+            map.serialize_entry("dependencyScheduling", &dag)?;
+        }
         map.serialize_entry("privateBatch", &state.private_batch)?;
         map.serialize_entry("privatePipeline", &state.private_pipeline)?;
         map.serialize_entry("isolatedWorkspaces", &state.isolated_workspaces)?;
@@ -488,9 +494,6 @@ impl<N: Serialize> Serialize for Checkpoint<'_, N> {
         map.serialize_entry("executions", &Attempts(&state.executions))?;
         map.serialize_entry("mergers", &Attempts(&state.mergers))?;
         map.serialize_entry("supersededExecutionIds", &state.superseded_execution_ids)?;
-        if !state.standalone_execution_ids.is_empty() {
-            map.serialize_entry("standaloneExecutionIds", &state.standalone_execution_ids)?;
-        }
         map.serialize_entry("publication", &state.publication)?;
         map.serialize_entry("events", &[] as &[Event])?;
         map.serialize_entry("approved", &state.approved)?;
@@ -538,7 +541,7 @@ pub(crate) struct SnapshotProjection<'a> {
     isolated_workspaces: Option<bool>,
     #[ts(optional)]
     private_batch: Option<&'a Vec<String>>,
-    #[ts(type = "{ recoveryExecutionIds: string[] } | null", optional)]
+    #[ts(type = "{ recoveryExecutionIds: string[]; consumers?: string[] } | null", optional)]
     batch_handoff: Option<&'a crate::model::BatchHandoff>,
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -726,6 +729,7 @@ pub fn snapshot_metadata(state: &Snapshot) -> Result<Value, String> {
         })
         .collect();
     let compiled_override_plan: Option<crate::model::Plan>;
+    let mut refilled_draft;
     let (effective_graph, effective_plan) = if let Some(graph) = &state.review_graph {
         compiled_override_plan = crate::compiler::compile(graph, false).ok();
         (graph, compiled_override_plan.as_ref())
@@ -739,6 +743,12 @@ pub fn snapshot_metadata(state: &Snapshot) -> Result<Value, String> {
         // keeps the committed graph; a commit, failure or abort clears it.
         compiled_override_plan = crate::compiler::compile(graph, false).ok();
         (graph, compiled_override_plan.as_ref())
+    } else if state.dependency_scheduling && !state.graph.planner_workspaces() {
+        // Older re-filled drafts can lack every per-node choice. Show the
+        // browser the DAG default without rewriting the recorded graph.
+        refilled_draft = state.graph.clone();
+        refilled_draft.normalize_workspaces(true);
+        (&refilled_draft, state.plan.as_ref())
     } else {
         (&state.graph, state.plan.as_ref())
     };
@@ -852,7 +862,7 @@ mod tests {
                     timestamp: 2,
                     kind: EventKind::Blocked {
                         node: name.clone(),
-                        error,
+                        error: error.into(),
                     },
                 });
             }

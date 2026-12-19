@@ -43,10 +43,38 @@ pub(super) fn encode(state: &Snapshot) -> Option<(String, images::Blobs)> {
 }
 
 pub(super) fn decode(mut payload: String, source: Option<(&Connection, &str)>) -> Option<Snapshot> {
-    // Early DAG projections lack turn intent, user claims and feedback origins.
-    // Replay their events once. Historical batch and Direct checkpoints stay valid.
-    let compatible = |state: Snapshot, version: u64| {
-        (version == 2 || !state.planner_workspaces()).then_some(state)
+    let compatible = |state: Snapshot, version: u64, indexed: bool| {
+        if version == 1 {
+            // Old editors could clear a DAG and refill it without workspace
+            // choices. Only the creation and edit history can distinguish
+            // that draft from a legacy batch before its first dispatch.
+            if state.planner_workspaces()
+                || (state.graph.nodes.is_empty() && state.plan_type.as_deref() == Some("graph"))
+                || (!indexed
+                    && state.plan_type.as_deref() != Some("serial")
+                    && state.executions.is_empty()
+                    && state.private_batch.is_empty())
+            {
+                return None;
+            }
+            // Old batch checkpoints also predate the standalone turn index.
+            // Only a second execution of a node can be a follow-up. Replay
+            // its Started event so retries preserve the original turn.
+            if !indexed
+                && state.standalone_execution_ids.is_empty()
+                && state.plan_type.as_deref() != Some("serial")
+            {
+                let mut seen = std::collections::HashSet::new();
+                if state
+                    .executions
+                    .iter()
+                    .any(|e| !seen.insert(e.node.as_str()))
+                {
+                    return None;
+                }
+            }
+        }
+        Some(state)
     };
     // Streamed writers append the checksum last. Older tools may instead have
     // inserted it into a sorted JSON map; keep their canonical verification.
@@ -63,11 +91,17 @@ pub(super) fn decode(mut payload: String, source: Option<(&Connection, &str)>) -
             return None;
         }
         if !payload.contains(images::REF) {
-            if payload.starts_with("{\"formatVersion\":2,") {
+            if payload.starts_with("{\"formatVersion\":3,") {
                 return serde_json::from_str(&payload).ok();
             }
+            // v2 did not retain ordinary claims or reversible rechecks.
+            if payload.starts_with("{\"formatVersion\":2,") {
+                return None;
+            }
             if payload.starts_with("{\"formatVersion\":1,") {
-                return compatible(serde_json::from_str(&payload).ok()?, 1);
+                let indexed =
+                    payload.starts_with("{\"formatVersion\":1,\"standaloneExecutionIds\":");
+                return compatible(serde_json::from_str(&payload).ok()?, 1, indexed);
             }
         }
         serde_json::from_str::<serde_json::Value>(&payload).ok()?
@@ -82,16 +116,166 @@ pub(super) fn decode(mut payload: String, source: Option<(&Connection, &str)>) -
         value
     };
     let version = value["formatVersion"].as_u64()?;
-    if !matches!(version, 1 | 2) {
+    if !matches!(version, 1 | 3) {
         return None;
     }
     images::restore(&mut value, source).ok()?;
-    compatible(serde_json::from_value(value).ok()?, version)
+    let indexed = value.get("standaloneExecutionIds").is_some();
+    compatible(serde_json::from_value(value).ok()?, version, indexed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_checkpoint_after_refilling_a_draft_matches_full_replay() {
+        use crate::model::{Config, EventKind, Graph};
+
+        let mut store = super::super::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "repository": "source", "model": "test/model"
+        }))
+        .unwrap();
+        let unmarked: Graph = serde_json::from_value(serde_json::json!({
+            "originalGoal": "work", "nodes": [{"id":"a","task":"work"}], "edges": []
+        }))
+        .unwrap();
+        for (marked, batch) in [
+            (false, None),
+            (true, None),
+            (true, Some(false)),
+            (true, Some(true)),
+        ] {
+            let dag = marked && batch.is_none();
+            let mut state = Snapshot {
+                run_id: format!("draft-{marked}-{batch:?}"),
+                ..Default::default()
+            };
+            let mut original = unmarked.clone();
+            original.nodes[0].isolated_workspace = marked.then_some(true);
+            let mut events = vec![EventKind::Created {
+                graph: original,
+                config: config.clone(),
+                planning_id: None,
+                planning: None,
+            }];
+            // Older draft editors dropped the per-node choice after clearing
+            // the graph. The refilled draft was consequently saved as v1.
+            for graph in [Graph::default(), unmarked.clone()] {
+                events.push(EventKind::DraftEdited {
+                    graph,
+                    config: config.clone(),
+                    invalidated: Some(vec![]),
+                });
+            }
+            if let Some(isolated) = batch {
+                events.push(EventKind::Approved {
+                    base: String::new(),
+                });
+                if isolated {
+                    events.push(EventKind::PrivateBatchSelected {
+                        nodes: vec!["a".into()],
+                    });
+                }
+                events.push(EventKind::ExecutionBatchStarted {
+                    nodes: vec!["a".into()],
+                    isolated,
+                    resumed: false,
+                });
+            }
+            store.append_batch(&mut state, events).unwrap();
+            let id = &state.run_id;
+            let sequence = state.events.last().unwrap().sequence;
+            let loaded = store.load(id).unwrap();
+            assert_eq!(loaded.planner_workspaces(), dag);
+            assert_eq!(loaded.isolated_workspaces, batch);
+            assert_eq!(!loaded.private_batch.is_empty(), batch == Some(true));
+            let browser = crate::snapshot_view::snapshot_metadata(&loaded).unwrap();
+            assert_eq!(
+                browser["graph"]["nodes"][0]["isolatedWorkspace"].as_bool(),
+                dag.then_some(false)
+            );
+            assert!(!loaded.graph.planner_workspaces());
+            let mut legacy = state.clone();
+            legacy.dependency_scheduling = false;
+            let mut payload = crate::snapshot_view::checkpoint_projection(&legacy);
+            payload
+                .as_object_mut()
+                .unwrap()
+                .remove("standaloneExecutionIds");
+            let checksum =
+                Oid::hash_object(ObjectType::Blob, payload.to_string().as_bytes()).unwrap();
+            payload["checksum"] = checksum.to_string().into();
+            store
+                .connection
+                .execute(
+                    "INSERT OR REPLACE INTO checkpoints VALUES(?1,?2,?3)",
+                    rusqlite::params![id, sequence, payload.to_string()],
+                )
+                .unwrap();
+            assert_eq!(store.load(id).unwrap().planner_workspaces(), dag);
+            assert_eq!(
+                store.load_for_retention(id).unwrap().0.planner_workspaces(),
+                dag
+            );
+            if batch == Some(true) {
+                assert!(store.load_valid_checkpoint(id).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_batch_checkpoint_replays_a_standalone_turn_before_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("source");
+        std::fs::create_dir(&repo).unwrap();
+        let mut rt = crate::runtime::Runtime::open(&temp.path().join("data")).unwrap();
+        let graph = serde_json::from_value(serde_json::json!({
+            "originalGoal": "work", "nodes": [{"id": "a", "task": "work"}], "edges": []
+        }))
+        .unwrap();
+        let config = serde_json::from_value(serde_json::json!({
+            "repository": repo, "model": "test/model"
+        }))
+        .unwrap();
+        rt.create(graph, config).unwrap();
+        rt.set_route("graph").unwrap();
+        rt.approve().unwrap();
+        let initial = rt.jobs().unwrap().remove(0);
+        rt.finish(&initial.execution, Ok((String::new(), "done".into())))
+            .unwrap();
+        assert!(rt.jobs().unwrap().is_empty());
+        rt.intervene("a", "Explain this").unwrap();
+        let question = rt.jobs().unwrap().remove(0);
+        let sequence = rt.state.events.last().unwrap().sequence;
+        let mut state = rt.state.clone();
+        assert!(state
+            .standalone_execution_ids
+            .remove(&question.execution.id));
+        let (current, _) = encode(&state).unwrap();
+        // A recorded empty index is authoritative even when a node ran twice.
+        assert!(decode(current.clone(), None).is_some());
+        let (prefix, _) = current.rsplit_once(",\"checksum\":").unwrap();
+        let mut old = prefix.replace(",\"standaloneExecutionIds\":[]", "");
+        old.push('}');
+        let checksum = Oid::hash_object(ObjectType::Blob, old.as_bytes()).unwrap();
+        old.pop();
+        old.push_str(&format!(",\"checksum\":\"{checksum}\"}}"));
+        rt.finish(&question.execution, Err("transient".into()))
+            .unwrap();
+        rt.store
+            .connection
+            .execute(
+                "INSERT OR REPLACE INTO checkpoints VALUES(?1,?2,?3)",
+                rusqlite::params![state.run_id, sequence, old],
+            )
+            .unwrap();
+        let mut reopened = rt.open_run(&state.run_id).unwrap();
+        assert!(reopened.state.is_standalone(&question.execution));
+        reopened.resume_node("a").unwrap();
+        assert!(reopened.state.nodes["a"].source_direct_recovery);
+    }
 
     #[test]
     fn old_dag_checkpoints_require_replay_but_batch_checkpoints_still_load() {
@@ -108,12 +292,25 @@ mod tests {
         assert!(decode(dag.clone(), None).is_some());
 
         let (prefix, _) = dag.rsplit_once(",\"checksum\":").unwrap();
-        let mut old = prefix.replacen("\"formatVersion\":2", "\"formatVersion\":1", 1);
-        old.push('}');
-        let checksum = Oid::hash_object(ObjectType::Blob, old.as_bytes()).unwrap();
-        old.pop();
-        old.push_str(&format!(",\"checksum\":\"{checksum}\"}}"));
-        assert!(decode(old, None).is_none());
+        for version in [1, 2] {
+            let mut old = prefix
+                .replace(",\"dependencyScheduling\":true", "")
+                .replacen(
+                    "\"formatVersion\":3",
+                    &format!("\"formatVersion\":{version}"),
+                    1,
+                );
+            old.push('}');
+            let checksum = Oid::hash_object(ObjectType::Blob, old.as_bytes()).unwrap();
+            old.pop();
+            old.push_str(&format!(",\"checksum\":\"{checksum}\"}}"));
+            assert!(decode(old, None).is_none());
+        }
+
+        state.dependency_scheduling = true;
+        state.graph.nodes.clear();
+        let (empty, _) = encode(&state).unwrap();
+        assert!(decode(empty, None).unwrap().planner_workspaces());
     }
 
     #[test]

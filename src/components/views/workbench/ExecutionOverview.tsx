@@ -15,31 +15,31 @@ export function ExecutionOverview({ state, completed, publicationWorking, hasCom
   repository?: string;
   onSelectNode: (node: string) => void;
 }) {
-  const summaryBatches = useMemo(() => {
+  const summaryLayers = useMemo(() => {
     if (!state.graph.nodes.length) return [];
     const nodeMap = new Map(state.graph.nodes.map((node) => [node.id, node]));
     const layers = computeExecutionLayers(state.graph, state.plan);
     const seen = new Set<string>();
-    const batches: GraphNode[][] = [];
+    const rows: GraphNode[][] = [];
     for (const layer of layers) {
-      const batchNodes: GraphNode[] = [];
+      const layerNodes: GraphNode[] = [];
       for (const name of layer) {
         const node = nodeMap.get(name);
         if (node && !seen.has(name)) {
           seen.add(name);
-          batchNodes.push(node);
+          layerNodes.push(node);
         }
       }
-      if (batchNodes.length > 0) batches.push(batchNodes);
+      if (layerNodes.length > 0) rows.push(layerNodes);
     }
     const remaining = state.graph.nodes.filter((node) => !seen.has(node.id));
-    if (remaining.length > 0) batches.push(remaining);
-    return batches;
+    if (remaining.length > 0) rows.push(remaining);
+    return rows;
   }, [state.graph, state.plan]);
 
   const executionMs = graphExecutionDurationMs(state);
   const totalGraphNodes = state.graph.nodes.length;
-  const summaryBatchCount = Math.max(summaryBatches.length, state.plan?.executionBatches.length ?? 0, totalGraphNodes > 0 ? 1 : 0);
+  const layerCount = Math.max(summaryLayers.length, state.plan?.executionBatches.length ?? 0, totalGraphNodes > 0 ? 1 : 0);
   const dependencyDriven = state.graph.nodes.some(node => node.isolatedWorkspace !== undefined);
   const privateBatch = dependencyDriven ? [] : state.privateBatch ?? [];
   const privateBatchCompleted = privateBatch.filter(name => state.nodes[name]?.status === "completed").length;
@@ -78,7 +78,7 @@ export function ExecutionOverview({ state, completed, publicationWorking, hasCom
               <span title={dependencyDriven
                 ? t("按依赖关系分层展示。节点在所需输入和执行资源就绪后即可启动，不必等待同层其他节点。")
                 : t("私有批次全部成功后统一回写，并发上限只限制同时运行数量；共享模式直接修改项目目录。")}>
-                {dependencyDriven ? t("{0} 层", summaryBatchCount) : t("{0} 批次", summaryBatchCount)}
+                {dependencyDriven ? t("{0} 层", layerCount) : t("{0} 批次", layerCount)}
               </span>
               <span className="plan-summary-sep" aria-hidden="true">·</span>
               <span>{t("{0} 拓扑边", state.graph.edges.length)}</span>
@@ -101,20 +101,20 @@ export function ExecutionOverview({ state, completed, publicationWorking, hasCom
 
         {totalGraphNodes > 0 && (
           <div className="plan-nodes-list">
-            {summaryBatches.length > 1 ? (
+            {summaryLayers.length > 1 ? (
               <div className="plan-batches-list">
-                {summaryBatches.map((batchNodes, index) => (
+                {summaryLayers.map((layerNodes, index) => (
                   <div className="plan-batch-row" key={`batch-${index}`}>
                     <span className="plan-batch-label">{dependencyDriven ? t("第 {0} 层", index + 1) : t("批次 {0}", index + 1)}</span>
                     <div className="nodes-chips">
-                      {batchNodes.map(renderSummaryNodeChip)}
+                      {layerNodes.map(renderSummaryNodeChip)}
                     </div>
                   </div>
                 ))}
               </div>
             ) : (
               <div className="nodes-chips">
-                {(summaryBatches[0] ?? state.graph.nodes).map(renderSummaryNodeChip)}
+                {(summaryLayers[0] ?? state.graph.nodes).map(renderSummaryNodeChip)}
               </div>
             )}
           </div>

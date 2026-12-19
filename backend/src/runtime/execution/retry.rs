@@ -117,7 +117,7 @@ impl Runtime {
             executions
                 .iter()
                 .find(|e| e.id == input.target_execution_id)
-        } else if node.standalone_followup() || node.human_instruction {
+        } else if node.pending_intent() == TurnIntent::Standalone || node.human_instruction {
             executions.iter().rev().find(|e| {
                 e.node == request.node.id
                     && e.status == "completed"

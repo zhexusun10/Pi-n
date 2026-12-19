@@ -15,7 +15,7 @@
 
 ### Compile Planner
 
-[内置 Planner](../backend/resources/prompts/planner.md) 与[实验基线](planner/baseline.md)均采用 **改写 C**。第 7 条说明各部分如何配合，发生冲突时哪种行为优先。**允许新增或改写规则，必须保留所有已有要求。** 历史删减版只用于复算。
+[实验基线](planner/baseline.md)采用 **改写 C**。第 7 条说明各部分如何配合，发生冲突时哪种行为优先。**允许新增或改写规则，必须保留所有已有要求。** 历史删减版只用于复算。
 
 1. 采样前冻结题目、判据、候选和入围条件。每版只改一个因素，用同一批输入。只评计划，关闭执行、自动批准和 Planner Review。
 2. 整图独立评一次，单任务和行为问答各两遍。末端问答只提供无后继任务的原文，答对且能逐字引用才计分。整图达标率、单任务达标率和末端问答有据率按图等权，各占入围分的三分之一。
@@ -31,10 +31,10 @@ Astra 6.3 Medium 同时负责规划和评分。[原基线](planner/astra-base.md
 
 Neon 的 CARRY 比 ONLY_C 多一条要求 Planner 替下游解决难点的 G。单任务打平的 18 题有 9 题并排后分出稳定胜负，另两题中 1 题反转、1 题不稳定。早期[集成规则实验](planner/carry/REPORT.md)展示了怎样用具体冲突检验 C。
 
-以下命令离线复算。第一条另核对内置提示词和基线是否与改写 C 一致，单独复查历史结果可去掉 `--check-product`。
+以下命令离线复算。
 
 ```sh
-python -B benchmark/planner/rephrase.py --check-product
+python -B benchmark/planner/rephrase.py
 python -B benchmark/planner/pairwise.py
 python -B benchmark/planner/carry/results.py
 ```

@@ -325,10 +325,10 @@ test('prepared Planner and Node roles bind real isolated sessions; paths, extens
       const editGraph = value.model === 'planner' && toolResults.length < 2;
       const edits = toolResults.length === 0 ? [{ name: 'edit_graph', args: { nodes: [{ id: 'published', delete: true }] } }] : [
         { name: 'read_graph', args: {} },
-        { name: 'edit_graph', args: { nodes: [{ id: 'A', task: 'Return completed' }] } },
+        { name: 'edit_graph', args: { nodes: [{ id: 'A', task: 'Return completed', isolatedWorkspace: true }] } },
         { name: 'edit_graph', args: { nodes: [{ id: 'missing', task: {} }] } },
         { name: 'edit_graph', args: { edges: [{ from: 'A', to: 'missing' }] } },
-        { name: 'edit_graph', args: { nodes: [{ id: 'B', task: 'Check completed work' }], edges: [{ from: 'A', to: 'B' }] } },
+        { name: 'edit_graph', args: { nodes: [{ id: 'B', task: 'Check completed work', isolatedWorkspace: false }], edges: [{ from: 'A', to: 'B' }] } },
         { name: 'edit_graph', args: { edges: [{ from: 'A', to: 'B' }] } },
         { name: 'read_graph', args: {} },
         { name: 'read_graph', args: { node_id: 'B' } },
@@ -463,7 +463,7 @@ export default function(pi) {
       assert.doesNotMatch(system, /If \.venv is present|copied activate\/pip wrappers|Filesystem inheritance does not rewrite paths inside programs/);
       if (role === 'node') {
         assert.doesNotMatch(system, /End your response with exactly one standalone final line:[\s\S]*<ACCEPT>[\s\S]*<FEEDBACK>/,
-          'a source-bound Node Agent is Serial, not a Graph feedback target');
+          'this Serial turn has no graph feedback protocol');
         assert.ok(body.messages.filter(message => message.role === 'user').every(message => !text(message.content).includes('<ACCEPT>')));
       } else assert.doesNotMatch(system, /End your response with exactly one standalone final line/);
       const tools = body.tools?.map(tool => tool.function.name) ?? [];
@@ -480,7 +480,7 @@ export default function(pi) {
         const graphSchema = body.tools.find(tool => tool.function.name === 'edit_graph').function.parameters;
         assert.deepEqual(Object.keys(graphSchema.properties), ['nodes', 'edges']);
         assert.deepEqual(Object.keys(graphSchema.properties.edges.items.properties), ['from', 'to', 'delete']);
-        assert.deepEqual(Object.keys(graphSchema.properties.nodes.items.properties), ['id', 'task', 'delete']);
+        assert.deepEqual(Object.keys(graphSchema.properties.nodes.items.properties), ['id', 'task', 'isolatedWorkspace', 'delete']);
         const rejected = requests[before + 1].messages.find(message => message.role === 'tool').content;
         assert.match(rejected, /Cannot remove node 'published'.*already published/);
         assert.match(rejected, /The graph is unchanged/);
@@ -514,12 +514,17 @@ export default function(pi) {
           [{ nodeId: 'missing', toolCallId: 'edit-1-2' }]);
         const savedGraph = JSON.parse(await readFile(graph, 'utf8'));
         assert.deepEqual(savedGraph.nodes.map(node => node.id), ['published', 'A', 'B']);
+        assert.deepEqual(savedGraph.nodes.map(node => node.isolatedWorkspace), [undefined, true, false]);
         assert.deepEqual(savedGraph.edges, [{ from: 'A', to: 'B', feedback: false }]);
         assert.equal(savedGraph.originalGoal, 'goal-planner', 'Reads do not erase the stored goal');
         assert.deepEqual(JSON.parse(results[7].content), {
-          nodes: savedGraph.nodes.map(({ id }) => ({ id, status: 'waiting' })), edges: [{ from: 'A', to: 'B' }],
+          nodes: [
+            { id: 'published', status: 'waiting' },
+            { id: 'A', status: 'waiting', isolatedWorkspace: true },
+            { id: 'B', status: 'waiting', isolatedWorkspace: false },
+          ], edges: [{ from: 'A', to: 'B' }],
         }, 'a read later in the same response sees only successful mutations without echoing tasks, the goal, or disabled feedback');
-        assert.deepEqual(JSON.parse(results[8].content), { status: 'waiting', task: 'Check completed work' });
+        assert.deepEqual(JSON.parse(results[8].content), { status: 'waiting', task: 'Check completed work', isolatedWorkspace: false });
       } else {
         assert.ok(['read', 'write', 'edit', 'bash'].every(tool => tools.includes(tool)));
         assert.ok(!tools.includes('read_graph'), 'graph inspection is Planner-only');

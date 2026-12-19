@@ -143,7 +143,7 @@ async function openPagedPlanner({ graphRunning = true, stalled = false } = {}) {
     approved: true, paused: false, base: "", feedbackCounts: {}, planningId: planning.planningId, planning,
     graph: { originalGoal: "Planner fill regression", nodes: [{ id: "worker", task: "Task" }], edges: [] },
     nodes: { worker: { status: graphRunning ? "running" : "completed", revision: 1, instruction: "", error: null } },
-    plan: { executionBatches: [["worker"]], roots: ["worker"], terminals: ["worker"], warnings: [] },
+    plan: { executionBatches: [["worker"]], terminals: ["worker"], warnings: [] },
     executions: [{ id: "worker-execution", node: "worker", status: graphRunning ? "running" : "completed", revision: 1,
       attempt: 1, startedAt: 1, output: "", outputBytes: 0 }],
     events: [{ type: "created", sequence: 1, planning_id: planning.planningId, planning, timestamp: 1 }] };
@@ -357,9 +357,6 @@ test("follow-up in a planning_failed compile conversation stays in the same Run 
     return route.fulfill({ json: { result } });
   });
   try {
-    // Even if the landing default mode was switched to serial, following up in a
-    // failed compile conversation must stay on the same Run in graph mode.
-    await page.addInitScript(() => localStorage.setItem("pi_n_plan_mode", "serial"));
     await page.goto(origin, { waitUntil: "networkidle" });
     await page.locator(`[data-run-id="${failed.runId}"]`).click();
     const input = page.locator(".pane-bottom-chat textarea");
@@ -776,14 +773,12 @@ test("first-turn Planner handoff fills behind the live stream so a progress-only
   const done = { ...empty, runId: "tail-run", config, planType: "graph", phase: "running", approved: true, planningId: "tail-plan", planning,
     graph: { originalGoal: goal, nodes: [{ id: "worker", task: "Task" }], edges: [] },
     nodes: { worker: { status: "running", revision: 1, instruction: "", error: null } },
-    plan: { executionBatches: [["worker"]], roots: ["worker"], terminals: ["worker"], warnings: [] },
+    plan: { executionBatches: [["worker"]], terminals: ["worker"], warnings: [] },
     executions: [{ id: "ex", node: "worker", status: "running", revision: 1, attempt: 1, startedAt: 1, output: "", outputBytes: 0 }],
     events: [{ type: "created", sequence: 1, planning_id: "tail-plan", planning, timestamp: 1 }] };
   const rows = Array.from({ length: 30 }, (_, i) => `PLANNER_ROW_${i}: ` + "detail ".repeat(18));
   const olderBody = line({ type: "message_end", message: { role: "user", content: [{ type: "text", text: goal }] } }) +
     rows.map(text => assistant(text)).join("");
-  // Simulate a trailing agent_end larger than INITIAL_TRANSCRIPT_BYTES: the first
-  // tail page lands on trailing metadata lines with zero visible rows.
   const metadataTail = line({ type: "pi_n_context_usage", tokens: 1000, window: 500000 }) +
     line({ type: "agent_settled", aborted: false });
   const olderBytes = Buffer.from(olderBody), tailBytes = Buffer.from(metadataTail);

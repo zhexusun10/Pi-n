@@ -9,7 +9,9 @@ pub use delivery::DeliveryStatus;
 pub use failure::{ExecutionFailure, FailureKind};
 mod recovery_hints;
 mod reducer;
+mod turn;
 mod workspace;
+pub(crate) use turn::TurnIntent;
 
 use metrics::merge_recorded_model;
 pub(crate) use metrics::{
@@ -577,6 +579,7 @@ pub struct PendingNodeMessage {
     pub literal_slash: bool,
     pub instruction: String,
     pub images: Option<Vec<ImageAttachment>>,
+    /// Historical wire name for a standalone message. Its checkout is selected at dispatch.
     #[serde(default)]
     pub source_direct: bool,
     #[serde(default)]
@@ -652,10 +655,14 @@ pub struct NodeState {
     /// Ordered (execution ID, byte length) boundaries for a multi-reviewer repair.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feedback_parts: Vec<(String, usize)>,
-    /// User turns claimed by a repair that may still fail before launch.
-    /// Kept out of the dispatch queue until the repair is withdrawn.
+    /// Claimed DAG messages stay out of the queue during ordinary retry.
+    /// Invalidation can return them if the worker never reached the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feedback_claims: Vec<PendingNodeMessage>,
+    /// Only a completed descendant invalidated solely for a pending review
+    /// can reuse its conversation anchor's result if the review is withdrawn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub feedback_was_completed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feedback_continuation: Option<FeedbackContinuation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -701,6 +708,7 @@ impl Default for NodeState {
             feedback_inputs: BTreeMap::new(),
             feedback_parts: Vec::new(),
             feedback_claims: Vec::new(),
+            feedback_was_completed: false,
             feedback_continuation: None,
             result: None,
             error: None,
@@ -778,9 +786,16 @@ impl NodeState {
         self.status == "failed" && !self.is_user_paused()
     }
 
-    /// This is a logical turn boundary, not a choice of working directory.
-    pub(crate) fn standalone_followup(&self) -> bool {
-        self.source_direct_recovery || self.pending_messages.iter().any(|m| m.source_direct)
+    /// Replacing the task or any of its inputs withdraws the whole repair.
+    /// Revising a reviewer can instead withdraw a subset of the verdicts.
+    fn invalidate_turn(
+        &mut self,
+        name: &str,
+        executions: &[Execution],
+        counts: &mut BTreeMap<String, usize>,
+    ) {
+        self.refund_unstarted_feedback(name, executions, counts, |_| true);
+        self.clear_turn_directive();
     }
 
     fn clear_turn_directive(&mut self) {
@@ -789,12 +804,14 @@ impl NodeState {
         self.continuation = false;
         self.source_direct_recovery = false;
         // Keep undelivered user text, but bind it to the revised graph task.
+        self.restore_feedback_claims();
         for message in &mut self.pending_messages {
             message.source_direct = false;
         }
         self.shared_workspace = false;
         self.feedback_workspace = None;
         self.clear_feedback_inputs();
+        self.feedback_was_completed = false;
         self.feedback_continuation = None;
         self.instruction.clear();
         self.instruction_images = None;
@@ -942,10 +959,13 @@ pub enum EventKind {
         /// returning to private execution refreshes inputs for unstarted peers.
         resumed: bool,
     },
-    /// Delivery between batches uses normal recoverable Git publication.
+    /// Pin the readers with the publication inputs. An empty list means
+    /// settlement; missing means a handoff recorded without reader identity.
     BatchHandoffRequested {
         #[serde(deserialize_with = "current_handoff_recoveries")]
         recovery_execution_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        consumers: Option<Vec<String>>,
     },
     SharedWorkspaceReviewRequested {
         execution_id: String,
@@ -1176,7 +1196,8 @@ pub enum EventKind {
     },
     Blocked {
         node: String,
-        error: String,
+        #[serde(flatten)]
+        error: ExecutionFailure,
     },
     /// Human committed a conflicted Git preparation.
     WorkspaceResolved {
@@ -1369,7 +1390,7 @@ impl EventKind {
     }
 
     pub(crate) fn validate_current_format(&self) -> Result<(), String> {
-        if matches!(self, Self::BatchHandoffRequested { recovery_execution_ids } if !recovery_execution_ids.is_empty())
+        if matches!(self, Self::BatchHandoffRequested { recovery_execution_ids, .. } if !recovery_execution_ids.is_empty())
         {
             return Err("Unsupported batch recovery handoff format".into());
         }
@@ -1382,6 +1403,8 @@ impl EventKind {
 pub struct BatchHandoff {
     #[serde(deserialize_with = "current_handoff_recoveries")]
     pub recovery_execution_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumers: Option<Vec<String>>,
 }
 
 /// Publication state is separate from node state. Retain the exact heads and
@@ -1450,6 +1473,10 @@ pub struct Snapshot {
     pub planning_turns: BTreeMap<String, PlanningSummary>,
     pub graph: Graph,
     pub config: Option<Config>,
+    /// A Run keeps dependency scheduling even while the draft has no nodes
+    /// on which to record a workspace choice. Legacy imports start unmarked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dependency_scheduling: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolated_workspaces: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1532,7 +1559,24 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub(crate) fn planner_workspaces(&self) -> bool {
-        self.graph.planner_workspaces()
+        self.dependency_scheduling || self.graph.planner_workspaces()
+    }
+
+    /// Shared results have no commit. A sealed commit remains private until
+    /// a completed publication names it, regardless of the Run's current phase.
+    pub(crate) fn needs_writeback(&self, head: &str) -> bool {
+        !head.is_empty() && !self.published_heads.iter().any(|published| published == head)
+    }
+
+    /// A handoff can finish while unrelated workers still owe results.
+    /// Only the heads on its frozen receipt can count towards final delivery.
+    pub(crate) fn results_covered_by(&self, receipt: &[String]) -> bool {
+        self.pending_feedback.is_empty() && self.nodes.values().all(|node| {
+            node.status == "completed"
+                && node.head.as_ref().is_none_or(|head| {
+                    !self.needs_writeback(head) || receipt.contains(head)
+                })
+        })
     }
 
     /// The batch flag is not an execution's binding in a mixed group. Use
@@ -1550,20 +1594,6 @@ impl Snapshot {
     pub(crate) fn latest_attempt(&self, node: &str) -> Option<&Execution> {
         self.executions.iter().rev().find(|execution| {
             execution.node == node && !self.superseded_execution_ids.contains(&execution.id)
-        })
-    }
-
-    /// A retry of an old question can coexist with a new graph revision.
-    /// It may label the whole Run as follow-up only when no graph work remains.
-    pub(crate) fn only_standalone_work(&self) -> bool {
-        self.pending_feedback.is_empty() && self.nodes.iter().all(|(name, node)| {
-            match node.status.as_str() {
-                "waiting" | "dirty" => node.standalone_followup(),
-                "completed" if node.head.as_ref().is_none_or(|head| {
-                    head.is_empty() || self.published_heads.contains(head)
-                }) => true,
-                _ => self.latest_attempt(name).is_some_and(|e| self.is_standalone(e)),
-            }
         })
     }
 
@@ -1585,6 +1615,7 @@ impl Snapshot {
         self.preview_graph = None;
         let changed = graph.is_some_and(|next| self.graph != *next);
         if let Some(graph) = graph {
+            self.dependency_scheduling |= self.graph.planner_workspaces() || graph.planner_workspaces();
             if changed {
                 self.graph = graph.clone();
             }
@@ -1638,7 +1669,7 @@ impl Snapshot {
             node.head = None;
             node.result = None;
             node.error = None;
-            node.clear_turn_directive();
+            node.invalidate_turn(name, &self.executions, &mut self.feedback_counts);
             node.baseline_head = None;
             if node.status == "dirty" || was_failed_or_blocked { node.revision += 1; }
         }
@@ -1758,7 +1789,7 @@ impl Snapshot {
                 continue;
             }
             let Some(head) = execution.after.as_ref().filter(|head| {
-                !head.is_empty() && !self.published_heads.contains(head)
+                self.needs_writeback(head)
             }) else { continue };
             if !repository.is_some_and(|repo| {
                 crate::path_identity::same_path(std::path::Path::new(&execution.worktree), repo)
@@ -1917,7 +1948,7 @@ impl Snapshot {
     /// attempt-scoped Failed/Blocked pair still explains the current block.
     /// Managed preparation failures can use different failure/block messages.
     pub fn node_has_own_blocked_failure(&self, name: &str) -> bool {
-        let Some(node) = self.nodes.get(name).filter(|node| node.status == "blocked") else {
+        let Some(node) = self.nodes.get(name).filter(|node| node.status == "blocked" && !node.dependency_blocked()) else {
             return false;
         };
         let Some(latest) = self
@@ -1948,13 +1979,13 @@ impl Snapshot {
                 .rev()
                 .find(|merger| merger.node == merger_node)
                 .is_some_and(|merger| merger.status == "failed")
-            && !self.graph.edges.iter().any(|edge| {
+            && (self.is_standalone(latest) || !self.graph.edges.iter().any(|edge| {
                 !edge.feedback
                     && edge.to == name
                     && self.nodes.get(&edge.from).is_some_and(|upstream| {
                         matches!(upstream.status.as_str(), "failed" | "blocked")
                     })
-            });
+            }));
         merger_blocked
             || self.events.windows(2).any(|pair| {
                 matches!(
@@ -1962,8 +1993,8 @@ impl Snapshot {
                     (EventKind::Failed { node: failed_node, execution_id: Some(id), error: failed_error, .. },
                      EventKind::Blocked { node: blocked_node, error: blocked_error })
                         if failed_node == name && blocked_node == name && id == &latest.id
-                            && node.error.as_ref() == Some(blocked_error)
-                            && (failed_error.as_str() == blocked_error || managed_preparation)
+                            && node.error.as_deref() == Some(blocked_error.as_str())
+                            && (failed_error.as_str() == blocked_error.as_str() || managed_preparation)
                 )
             })
     }
@@ -1980,7 +2011,7 @@ impl Snapshot {
         self.nodes
             .iter()
             .filter_map(|(name, node)| {
-                if !matches!(node.status.as_str(), "failed" | "blocked") {
+                if !matches!(node.status.as_str(), "failed" | "blocked") || node.dependency_blocked() {
                     return None;
                 }
                 let latest = self.latest_attempt(name).filter(|e| e.status == "failed")?;

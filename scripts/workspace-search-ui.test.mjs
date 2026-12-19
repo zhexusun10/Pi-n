@@ -262,7 +262,6 @@ async function openSearchHarness({ failureGate, bootstrapGate, dataPath = bootst
       list_skills: { skills: [] },
       provider_auth: catalog,
       pi_extensions: { globalDirectory: "mock", extensions: [] },
-      environment_capabilities: { platform: "darwin", arch: "arm64", nativeWorkspace: true },
     };
     return route.fulfill({ json: { result: defaults[command] ?? null } });
   });

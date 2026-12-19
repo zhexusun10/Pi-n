@@ -42,7 +42,6 @@ try {
     phase: "awaiting_approval",
     plan: {
       executionBatches: [["api_spec"], ["frontend", "backend"], ["qa_review"]],
-      roots: ["api_spec"],
       terminals: ["qa_review"],
       warnings: ["W303: If <FEEDBACK> from qa_review to frontend is applied, the target and dependency descendants will be invalidated: frontend, qa_review. Completed results must be recomputed; frontend continues its conversation. Nodes outside this set are unaffected."],
     },
@@ -61,7 +60,7 @@ try {
   };
   const publicationMergerState = {
     ...mergerState,
-    plan: { executionBatches: [["join"]], roots: ["join"], terminals: ["join"], warnings: [] },
+    plan: { executionBatches: [["join"]], terminals: ["join"], warnings: [] },
     mergers: [{ ...mergerState.mergers[0], id: "publish-merger", node: "merger", status: "completed" }],
   };
   const runningMergerState = {
@@ -142,6 +141,7 @@ try {
       assert.match(mixed, shared);
       assert.match(mixed, isolated);
       assert.match(mixed, locale === "en" ? /when shared nodes need them/ : /按需写回/);
+      assert.match(mixed, locale === "en" ? /successful branches are delivered when work settles/ : /执行结束时写回成功分支的其余成果/);
       assert.doesNotMatch(mixed, /entire batch succeeds|整批成功后/);
       assert.ok(mixed.includes(t("节点数：{0}", 1)));
       assert.match(preview({ isolateParallelNodes: false }, planned), isolated);

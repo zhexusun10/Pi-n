@@ -1277,7 +1277,7 @@ pub fn compute_transcript_file_diff(
     acc.finish(max_lines)
 }
 
-/// Read an untracked or newly added file safely within `root` and format all
+/// Read an untracked or newly added file safely within `root` and format
 /// its lines as additions (or mark it binary when NUL bytes / >512 KiB).
 pub fn read_added_file_diff(root: &Path, path: &str) -> Option<ParsedFileDiff> {
     read_added_preview(root, path, || ParsedFileDiff {

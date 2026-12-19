@@ -45,7 +45,8 @@ for (const [language, reducedMotion] of [["en", "no-preference"], ["zh-CN", "red
     const config = { repository, model: "test/model", maxParallel: 2, maxFeedback: 3, autoApprove: false };
     const longName = "inspect_" + "workbench_layout_and_interaction_details_".repeat(8);
     const graph = { originalGoal: "Workbench details", nodes: [
-      { id: longName, task: "Inspect the layout" }, { id: "verify", task: "Verify the interactions" },
+      { id: longName, task: "Inspect the layout", isolatedWorkspace: true },
+      { id: "verify", task: "Verify the interactions", isolatedWorkspace: false },
     ], edges: [{ from: longName, to: "verify", feedback: false }] };
     const completed = { runId: "details-completed", config, planType: "graph", phase: "completed", approved: true, paused: false,
       graph, nodes: { [longName]: { status: "completed" }, verify: { status: "completed" } },
@@ -70,13 +71,12 @@ for (const [language, reducedMotion] of [["en", "no-preference"], ["zh-CN", "red
     let context;
     try {
       context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: language, reducedMotion });
-      await context.addInitScript(({ repository, config, language }) => {
+      await context.addInitScript(({ repository, language }) => {
         localStorage.setItem("pi_n_language_v1", language);
         localStorage.setItem("pi_n_execution_overview_v1", "1");
         localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "Project", lastOpened: 1 }]));
-        localStorage.setItem("pi_n_config", JSON.stringify(config));
         localStorage.setItem("pi_n_workbench_split_ratio", "0.15");
-      }, { repository, config, language });
+      }, { repository, language });
       await context.route("**/api/*", async route => {
         const command = new URL(route.request().url()).pathname.slice(5);
         const body = route.request().postDataJSON();
@@ -105,9 +105,10 @@ for (const [language, reducedMotion] of [["en", "no-preference"], ["zh-CN", "red
       const chip = page.getByRole("button", { name: longName, exact: true });
       await chip.waitFor();
       assert.deepEqual(await page.locator(".plan-batch-label").allTextContents(),
-        language === "en" ? ["Batch 1", "Batch 2"] : ["批次 1", "批次 2"]);
+        language === "en" ? ["Layer 1", "Layer 2"] : ["第 1 层", "第 2 层"]);
       assert.match(await page.locator(".plan-summary-stats").textContent(),
-        language === "en" ? /2 batches/ : /2 批次/);
+        language === "en" ? /Layers: 2/ : /2 层/);
+      assert.equal(await page.locator(".plan-private-batch-status").count(), 0);
       await assertOverviewVerticalSpacing(page);
       await chip.hover();
       assert.equal(await chip.getAttribute("title"), null, "overview nodes do not show native hover tags");
@@ -231,11 +232,10 @@ test("follow-up send and completion keep the bottom session-details bar free of 
   let context;
   try {
     context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, locale: "zh-CN", reducedMotion: "no-preference" });
-    await context.addInitScript(({ repository, config }) => {
+    await context.addInitScript(({ repository }) => {
       localStorage.setItem("pi_n_language_v1", "zh-CN");
       localStorage.setItem("pi_n_collapse_cards_v1", "1");
       localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "Footer", lastOpened: 1 }]));
-      localStorage.setItem("pi_n_config", JSON.stringify(config));
       window.__TEST_ES = [];
       window.EventSource = class FakeEventSource {
         static CONNECTING = 0; static OPEN = 1; static CLOSED = 2;
@@ -246,7 +246,7 @@ test("follow-up send and completion keep the bottom session-details bar free of 
         close() { this.readyState = 2; }
         emit(type, data) { const evt = { data: JSON.stringify(data) }; for (const fn of this.listeners.get(type) ?? []) fn(evt); }
       };
-    }, { repository, config });
+    }, { repository });
     let pageRef = null;
     const push = (type, data) => pageRef?.evaluate(([t, d]) => {
       for (const es of window.__TEST_ES) es.emit(t, d);
@@ -569,11 +569,10 @@ test("working indicator and footer controls follow the message stream bottom ins
   let context;
   try {
     context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN", reducedMotion: "reduce" });
-    await context.addInitScript(({ repository, config }) => {
+    await context.addInitScript(({ repository }) => {
       localStorage.setItem("pi_n_language_v1", "zh-CN");
       localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "FixedFooter", lastOpened: 1 }]));
-      localStorage.setItem("pi_n_config", JSON.stringify(config));
-    }, { repository, config });
+    }, { repository });
     await context.route("**/api/*", async route => {
       const command = new URL(route.request().url()).pathname.slice(5);
       const body = route.request().postDataJSON();

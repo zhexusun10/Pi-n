@@ -83,7 +83,7 @@ async function startWorker(server, mode) {
   const config = { repository, model: 'fixture/model', engine: 'pi', piCommand: process.execPath,
     piArgs: [resolve('scripts/fixtures/conversation-acceptance-worker.mjs'), mode, marker],
     maxParallel: 2, maxFeedback: 0, autoApprove: false, postTaskReview: false };
-  const graph = { originalGoal: `ACCEPTANCE-${mode}`, nodes: [{ id: 'worker', task: mode }], edges: [] };
+  const graph = { originalGoal: `ACCEPTANCE-${mode}`, nodes: [{ id: 'worker', task: mode, isolatedWorkspace: false }], edges: [] };
   const state = await server.api('save_graph', { graph, config });
   await server.api('control', { action: 'approve', runId: state.runId });
   await until(() => fs.existsSync(marker), 'worker did not write its stdout prefix');
@@ -179,12 +179,12 @@ try {
     record(name, { currentFormat: true });
   }
   let server = await backend();
-  const admission = await privateGraph(server.api, data, {
-    graph: { originalGoal: 'current private admission', nodes: [{ id: 'probe', task: 'probe' }], edges: [] },
+  const admission = await privateGraph(server.api, {
+    graph: { originalGoal: 'private node draft', nodes: [{ id: 'probe', task: 'probe' }], edges: [] },
     config: { repository, model: 'fixture/model', autoApprove: false, maxParallel: 2, postTaskReview: false },
   });
   await server.api('delete_run', { runId: admission.runId });
-  record('current private fixture admission', { runId: admission.runId });
+  record('private node placement survives draft reload', { runId: admission.runId });
   sql('worker-guard');
   const flood = await startWorker(server, 'flood');
   await until(async () => (await server.api('snapshot', { runId: flood.runId })).executions[0].status === 'completed', 'flood worker did not finish');

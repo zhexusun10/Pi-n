@@ -379,12 +379,14 @@ fn private_followup_runs_beside_disjoint_publication_without_changing_its_inputs
         assert!(runtime
             .emit(EventKind::BatchHandoffRequested {
                 recovery_execution_ids: vec![original.id.clone()],
+                consumers: None,
             })
             .is_err());
         runtime
             .emit_outputs(vec![
                 EventKind::BatchHandoffRequested {
                     recovery_execution_ids: vec![],
+                    consumers: None,
                 },
                 EventKind::PublicationStarted {
                     repository: source.to_string_lossy().into(),
@@ -396,6 +398,7 @@ fn private_followup_runs_beside_disjoint_publication_without_changing_its_inputs
         runtime
             .emit(EventKind::BatchHandoffRequested {
                 recovery_execution_ids: vec![],
+                consumers: None,
             })
             .unwrap();
         assert!(

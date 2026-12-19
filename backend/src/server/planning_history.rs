@@ -245,14 +245,19 @@ pub(super) fn is_valid_planning_id(id: &str) -> bool {
 }
 
 pub(super) fn get_planning(planning_id: String, service: &Arc<Service>) -> ApiResult<PlanningSummary> {
-    if !is_valid_planning_id(&planning_id) {
+    let root = service_data_root(service)?;
+    let summary = planning_sidecar(&root, &planning_id)?;
+    visible_planning(&root, summary)
+}
+
+fn planning_sidecar(root: &std::path::Path, planning_id: &str) -> ApiResult<PlanningSummary> {
+    if !is_valid_planning_id(planning_id) {
         return Err(ApiError::invalid(format!("Invalid planning ID: {planning_id}")));
     }
-    let root = service_data_root(service)?;
     let planning_dir = root.join("planning");
     let summary_path = crate::path_safety::real_child_path(
         &planning_dir,
-        &planning_dir.join(&planning_id).join("summary.json"),
+        &planning_dir.join(planning_id).join("summary.json"),
         true,
     )?
     .ok_or_else(|| ApiError::missing(format!("Planning summary not found: {planning_id}")))?;
@@ -261,13 +266,18 @@ pub(super) fn get_planning(planning_id: String, service: &Arc<Service>) -> ApiRe
     if summary.planning_id != planning_id {
         return Err("Planner summary belongs to another attempt".into());
     }
+    Ok(summary)
+}
+
+fn visible_planning(root: &std::path::Path, summary: PlanningSummary) -> ApiResult<PlanningSummary> {
+    let planning_id = &summary.planning_id;
     if let Some(run_id) = summary.run_id.as_deref() {
-        let reader = history_reader(&root).map_err(ApiError::internal)?;
+        let reader = history_reader(root).map_err(ApiError::internal)?;
         if reader.run_was_deleted(run_id).map_err(ApiError::internal)? {
             return Err(ApiError::missing(format!("Planning summary not found: {planning_id}")));
         }
         if summary.status.as_deref() == Some("running") {
-            if let Some(committed) = reader.terminal_planning_summary(run_id, &planning_id).map_err(ApiError::internal)? {
+            if let Some(committed) = reader.terminal_planning_summary(run_id, planning_id).map_err(ApiError::internal)? {
                 return Ok(committed);
             }
         }
@@ -666,6 +676,44 @@ pub(super) fn get_planning_output_with_options(
     }).map_err(ApiError::internal)
 }
 
+// Discovery polls never walk the history directory. Copy identities under the
+// turn lock, then verify the persisted summary, deletion and terminal state
+// outside that lock. A turn may settle or be deleted between those two reads.
+pub(super) fn active_plannings(
+    service: &Arc<Service>,
+    repository: Option<String>,
+) -> ApiResult<Vec<PlanningSummary>> {
+    let root = service_data_root(service).map_err(ApiError::internal)?;
+    let mut summaries = Vec::new();
+    for (run, id) in active_planning_ids(&root)? {
+        // Match directory discovery: a missing or damaged summary only
+        // excludes its own turn. Still propagate database lookup failures.
+        let Ok(summary) = planning_sidecar(&root, &id) else { continue };
+        if summary.status.as_deref() == Some("running")
+            && summary.run_id.as_deref() == Some(&run)
+            && repository.as_deref().is_none_or(|filter| {
+                !filter.trim().is_empty() && summary.repository.as_deref()
+                    .is_some_and(|saved| same_repository_binding(saved, filter.trim()))
+            })
+        {
+            match visible_planning(&root, summary) {
+                Ok(summary) if summary.status.as_deref() == Some("running") => summaries.push(summary),
+                Ok(_) => {}
+                Err(error) if error.code == ErrorCode::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    sort_plannings(&mut summaries);
+    Ok(summaries)
+}
+
+fn sort_plannings(summaries: &mut [PlanningSummary]) {
+    summaries.sort_by(|a, b| {
+        b.created_at.cmp(&a.created_at).then_with(|| b.planning_id.cmp(&a.planning_id))
+    });
+}
+
 pub(super) fn list_plannings(
     service: &Arc<Service>,
     repository_filter: Option<String>,
@@ -735,10 +783,6 @@ pub(super) fn list_plannings(
         }
         summaries = visible;
     }
-    summaries.sort_by(|a, b| {
-        b.created_at
-            .cmp(&a.created_at)
-            .then_with(|| b.planning_id.cmp(&a.planning_id))
-    });
+    sort_plannings(&mut summaries);
     Ok(summaries)
 }

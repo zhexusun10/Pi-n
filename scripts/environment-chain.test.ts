@@ -15,7 +15,7 @@ import type { AddressInfo } from 'node:net';
 import { once } from 'node:events';
 import { venvCreationCommand } from './fixtures/environment-native.mjs';
 import { removeSandboxMasks } from './fixtures/sandbox-masks.mjs';
-import { privateGraph, readCurrentLaunch } from './fixtures/current-run.mjs';
+import { readCurrentLaunch } from './fixtures/current-run.mjs';
 
 const root = resolve('.');
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -173,7 +173,7 @@ test('native environment discovery binds one private venv across a parallel Grap
       nodes: [
         { id: 'left', task: 'PREP_BRANCH left' }, { id: 'right', task: 'PREP_BRANCH right' },
         { id: 'create', task: 'CREATE_PROBE' }, { id: 'verify', task: 'VERIFY_PROBE' }, { id: 'report', task: 'REPORT_PROBE' },
-      ],
+      ].map(node => ({ ...node, isolatedWorkspace: true })),
       edges: [
         { from: 'left', to: 'create', feedback: false }, { from: 'right', to: 'create', feedback: false },
         { from: 'create', to: 'verify', feedback: false }, { from: 'verify', to: 'report', feedback: false },
@@ -182,9 +182,9 @@ test('native environment discovery binds one private venv across a parallel Grap
     // The post-task Planner review is accepted by its own harness; this deterministic
     // local model only speaks this Run's chain tasks, so opt the review out.
     const config = { repository: source, model: 'environment-chain/chain', thinkingLevel: 'off', maxParallel: 4, maxFeedback: 1, postTaskReview: false };
-    // Select a current private scope across the topology to exercise E/L
-    // inheritance; ordinary adaptive one/two-node batches execute in source.
-    const saved = await privateGraph(api, data, { graph, config });
+    const saved = await api('save_graph', { graph, config });
+    assert.equal(saved.phase, 'awaiting_approval');
+    assert.deepEqual(saved.graph.nodes, graph.nodes);
     assert.equal(saved.environmentPolicy, 'automatic-pending', 'no client environment policy is supplied');
     const runId = saved.runId;
     await api('control', { runId, action: 'approve' });
@@ -203,6 +203,9 @@ test('native environment discovery binds one private venv across a parallel Grap
     assert.deepEqual(state.config.environment.initialize, [], 'no eager environment setup');
     assert.equal(state.executions.length, 5);
     const byNode: Record<string, any> = Object.fromEntries(state.executions.map((execution: any) => [execution.node, execution]));
+    assert.equal(state.events.filter((event: any) => event.type === 'publication_started').length, 1);
+    assert.ok(state.publication.heads.includes(byNode.report.after), 'the private chain writes back after the report');
+    assert.ok(state.executions.every((execution: any) => execution.after && execution.worktree !== source));
     // The managed Bash delegate writes these receipts in the backend; they are
     // actual native tool observations, not model text.
     const receipts = async (execution: any) => {
@@ -278,7 +281,8 @@ test('native environment discovery binds one private venv across a parallel Grap
     // Host Python still cannot provide the private probe.
     assert.throws(() => execFileSync(python, ['-I', '-c', 'import pi_n_probe'], { cwd: source, stdio: 'pipe' }), 'host Python never provides the private probe');
     // A new Run starts unbound and never references the previous Run's E.
-    const isolated = await privateGraph(api, data, { graph: { originalGoal: 'New Run isolation', nodes: [{ id: 'plain', task: 'NOOP_ISOLATED_RUN' }], edges: [] }, config });
+    const isolated = await api('save_graph', { graph: { originalGoal: 'New Run isolation',
+      nodes: [{ id: 'plain', task: 'NOOP_ISOLATED_RUN', isolatedWorkspace: true }], edges: [] }, config });
     await api('control', { runId: isolated.runId, action: 'approve' });
     const plain = await until(async () => {
       const check = await api('snapshot', { runId: isolated.runId, detail: 'metadata' });
@@ -297,8 +301,9 @@ test('native environment discovery binds one private venv across a parallel Grap
       'neither root in a new Run sees the previous environment');
     // A fixed-layout parent cannot be relocated into either fresh fan-out slot.
     // Both ordinary business tasks remain runnable with unbound launches.
-    const fork = await privateGraph(api, data, { graph: { originalGoal: graph.originalGoal,
-      nodes: [{ id: 'create', task: 'CREATE_PROBE' }, { id: 'left', task: 'PREP_BRANCH left' }, { id: 'right', task: 'PREP_BRANCH right' }],
+    const fork = await api('save_graph', { graph: { originalGoal: graph.originalGoal,
+      nodes: [{ id: 'create', task: 'CREATE_PROBE' }, { id: 'left', task: 'PREP_BRANCH left' }, { id: 'right', task: 'PREP_BRANCH right' }]
+        .map(node => ({ ...node, isolatedWorkspace: true })),
       edges: [{ from: 'create', to: 'left', feedback: false }, { from: 'create', to: 'right', feedback: false }] }, config });
     await api('control', { runId: fork.runId, action: 'approve' });
     const forkSettled = () => until(async () => {

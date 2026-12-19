@@ -912,7 +912,7 @@ impl Runtime {
             || workspace::shadow_repo_if_exists(repository)?.is_none())
     }
 
-    /// Record ownership, the one-time `SourceSnapshotted` event and the
+    /// Record ownership, the `SourceSnapshotted` event and the
     /// resolved base on the Job. Must be called after the (lock-free) Git
     /// collection; it only needs a short runtime lock.
     pub(crate) fn record_job_source(

@@ -1,12 +1,17 @@
 import { t } from '../i18n';
 import { createUuid } from '../lib/uuid';
 import { DesktopBackendError, fetchApi, getApiTransportGeneration, isCurrentApiResponse, isTauriDesktop } from './apiBase';
-import { COMMAND_POLICIES, type ApiCommand, type ApiErrorInfo, type OperationStatus, type RequestPolicy } from './apiContract.generated';
+import { COMMAND_POLICIES, type ApiCommand, type ApiErrorInfo, type OperationOutcome, type OperationStatus, type RequestPolicy } from './apiContract.generated';
 import { enableRuntimeEvents } from './runtimeEvents';
 import { RequestTimeoutError, withRequestTimeout } from './requestTimeout';
 
 // Distinguish transport failures from invalid envelopes and cursor mismatches.
 export class ReadTransportError extends Error {}
+
+/** A successful write stays confirmed even if its result cannot be reloaded. */
+class CompletedWithoutResultError extends Error {
+  constructor(cause?: unknown) { super(t('操作已完成，但无法恢复返回内容。请刷新查看结果，不要重复提交。'), { cause }); }
+}
 
 export class ApiRequestError extends Error {
   readonly code: ApiErrorInfo['code'];
@@ -67,6 +72,7 @@ export interface ApiRequestOptions<T> {
   operationKey?: string;
   validate?: (value: unknown) => T;
   revalidateReplay?: (result: T, signal?: AbortSignal) => Promise<T>;
+  recoverProjection?: (outcome: OperationOutcome, signal?: AbortSignal) => Promise<T>;
 }
 
 export function observeApiResponse(response: Response): void {
@@ -145,31 +151,31 @@ export async function retryLookupRead<T>(send: () => Promise<T>, signal?: AbortS
 export async function jsonRequest<T>(command: ApiCommand, body: Record<string, unknown> = {}, options: ApiRequestOptions<T> = {}): Promise<T> {
   const { read, bounded } = requestPolicy(command, body);
   const { headers, requestId, operationId } = requestHeaders(command, body, options);
+  let confirmedWrite = false;
   const send = async (signal?: AbortSignal): Promise<T> => {
-    let response: Response;
+    let response: Response | undefined;
+    let data: unknown;
     try {
       response = await fetchApi(`/api/${command}`, { method: 'POST', headers, cache: 'no-store', body: JSON.stringify(body), signal }, { retrySafe: read });
+      observeApiResponse(response);
+      data = await response.json();
     } catch (error) {
-      if (signal?.aborted) throw error;
-      // Query a receipt after a lost write response. This is a read, never a replay.
+      if (signal?.aborted) throw signal.reason ?? error;
+      // Missing headers and truncated bodies both require a read, never a replay.
       const recovered = !read && operationId ? await recoverOperationResponse(operationId, signal) : null;
       if (signal?.aborted) throw signal.reason ?? error;
-      if (recovered) response = recovered;
-      else {
+      if (recovered instanceof Response) {
+        response = recovered;
+        data = await recovered.json();
+      } else if (recovered) {
+        confirmedWrite = true;
+        if (!options.recoverProjection || !recovered.projection) throw new CompletedWithoutResultError();
+        return options.recoverProjection(recovered, signal);
+      } else if (!response) {
         if (error instanceof DesktopBackendError) throw error;
         if (read) throw new ReadTransportError(t('无法连接后端，请在终端运行 npm run backend。'), { cause: error });
         throw new Error(t('请求连接中断，操作结果尚未确认，请刷新检查后再重试。'), { cause: error });
-      }
-    }
-    observeApiResponse(response);
-    let data: unknown;
-    try { data = await response.json(); }
-    catch (error) {
-      if (signal?.aborted) throw signal.reason ?? error;
-      const recovered = !read && operationId ? await recoverOperationResponse(operationId, signal) : null;
-      if (signal?.aborted) throw signal.reason ?? error;
-      if (recovered) { response = recovered; data = await response.json(); }
-      else if (read && !response.ok) throw responseError(null, response.status, requestId);
+      } else if (read && !response.ok) throw responseError(null, response.status, requestId);
       else if (read && error instanceof TypeError) throw new ReadTransportError(t('无法连接后端，请在终端运行 npm run backend。'), { cause: error });
       else throw new Error(isTauriDesktop()
         ? t('桌面后端未返回有效响应 ({0})，请重试或重启应用。', response.status)
@@ -180,19 +186,26 @@ export async function jsonRequest<T>(command: ApiCommand, body: Record<string, u
     if (!response.ok || envelope.error) throw responseError(data, response.status, requestId, operationId);
     if (!Object.hasOwn(envelope, 'result')) throw new Error('Invalid API response envelope');
     const result = options.validate ? options.validate(envelope.result) : envelope.result as T;
-    return response.headers.get('x-pi-n-replayed') === '1' && options.revalidateReplay
-      ? options.revalidateReplay(result, signal) : result;
+    if (response.headers.get('x-pi-n-replayed') === '1' && options.revalidateReplay) {
+      confirmedWrite = !read;
+      return options.revalidateReplay(result, signal);
+    }
+    return result;
   };
   const work = read ? (signal?: AbortSignal) => retryLookupRead(() => send(signal), signal) : send;
   try {
     const timeoutMs = options.timeoutMs === undefined ? (bounded ? 15_000 : null) : options.timeoutMs;
     return timeoutMs === null ? await work(options.signal) : await withRequestTimeout(work, timeoutMs,
       options.timeoutMessage ?? (read ? t('后端响应超时，请稍后重试。') : t('操作请求超时，请刷新确认结果后再重试。')), options.signal);
-  } catch (error) {
-    // Preserve AbortError/RequestTimeoutError/DesktopBackendError identity for callers.
+  } catch (cause) {
+    // The outer deadline may expire during the read-back. Retrying the write
+    // in response to a transient read failure could duplicate a user action.
+    const error = confirmedWrite && !options.signal?.aborted && isTransientReadError(cause)
+      ? new CompletedWithoutResultError(cause) : cause;
     if (error instanceof Error && Object.isExtensible(error)) Object.assign(error, {
       ...(error instanceof ApiRequestError ? {} : { requestId, operationId }),
-      outcomeUnknown: error instanceof ApiRequestError ? ["OPERATION_OUTCOME_UNKNOWN", "OPERATION_IN_PROGRESS"].includes(error.code) : !read,
+      outcomeUnknown: !read && !confirmedWrite && (!(error instanceof ApiRequestError) ||
+        ["OPERATION_OUTCOME_UNKNOWN", "OPERATION_IN_PROGRESS"].includes(error.code)),
     });
     throw error;
   }
@@ -200,8 +213,8 @@ export async function jsonRequest<T>(command: ApiCommand, body: Record<string, u
 
 /** A missing/expired receipt proves nothing about whether a write committed. */
 export async function recoverOperationResponse(
-  operationId: string, signal?: AbortSignal, whilePending?: () => Promise<void>,
-): Promise<Response | null> {
+  operationId: string, signal?: AbortSignal, whilePending?: (runId?: string) => Promise<void>,
+): Promise<Response | OperationOutcome | null> {
   let failures = 0;
   for (;;) {
     let receipt: OperationStatus;
@@ -218,14 +231,24 @@ export async function recoverOperationResponse(
     failures = 0;
     if (signal?.aborted || (receipt?.operationId && receipt.operationId !== operationId)) return null;
     if (receipt?.state === 'pending' && whilePending) {
-      await whilePending();
+      const runId = receipt.operationId === operationId ? receipt.pendingRunId : undefined;
+      await whilePending(typeof runId === 'string' && runId ? runId : undefined);
       await waitForRetry(1500, signal);
       continue;
     }
-    if (receipt?.state !== 'completed' || !receipt.response ||
-        !Number.isInteger(receipt.response.status) || receipt.response.status < 200 || receipt.response.status > 599) return null;
+    if (receipt?.state !== 'completed') return null;
+    let response = receipt.response;
+    if (!response && receipt.operationId === operationId && receipt.outcome) {
+      const outcome = receipt.outcome;
+      if (outcome.status === 200 && !outcome.errorInfo) return outcome;
+      if (outcome.status >= 400 && outcome.errorInfo) {
+        response = { status: outcome.status, body: { error: outcome.errorInfo.message,
+          errorInfo: outcome.errorInfo, runId: outcome.runId, planningId: outcome.planningId } };
+      }
+    }
+    if (!response || !Number.isInteger(response.status) || response.status < 200 || response.status > 599) return null;
     try {
-      return new Response(JSON.stringify(receipt.response.body), { status: receipt.response.status,
+      return new Response(JSON.stringify(response.body), { status: response.status,
         headers: { 'Content-Type': 'application/json', 'X-Pi-N-Replayed': '1' } });
     } catch { return null; }
   }

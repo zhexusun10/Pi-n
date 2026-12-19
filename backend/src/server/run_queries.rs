@@ -182,6 +182,17 @@ pub(super) fn historical_root(service: &Arc<Service>, id: &str) -> Result<Option
     Ok((!live).then_some(root))
 }
 
+// A full projection is already a JSON tree. Serialize only the small envelope
+// and move the tree into it instead of cloning every event during navigation.
+pub(super) fn poll_reply(mut reply: SnapshotPollResponse) -> ApiResult<Value> {
+    let snapshot = reply.snapshot.take();
+    let mut envelope = serde_json::to_value(reply).map_err(ApiError::internal)?;
+    if let Some(snapshot) = snapshot {
+        envelope["snapshot"] = snapshot;
+    }
+    Ok(envelope)
+}
+
 /// Return None for live projections and interrupted Runs that need the normal
 /// owner/recovery path. Metadata navigation already has a durable fallback.
 pub(super) fn cold_snapshot(
@@ -190,7 +201,8 @@ pub(super) fn cold_snapshot(
     body: &Value,
 ) -> ApiResult<Option<Value>> {
     let metadata = body["detail"] == "metadata";
-    if !polling && metadata {
+    let versioned = metadata && body["withVersion"] == true;
+    if !polling && metadata && !versioned {
         return Ok(None);
     }
     let Some(id) = body["runId"].as_str().filter(|id| !id.is_empty()) else {
@@ -206,15 +218,9 @@ pub(super) fn cold_snapshot(
     let version = |r: HistoryRevision| format!("history:{}:{}:{}:{}",
         reader.generation(), r.repairs, r.warm_requests, r.sequence);
     let reply = |version, snapshot| {
-        serde_json::to_value(SnapshotPollResponse {
-            version,
-            snapshot,
-            delta: None,
-            activity: run_activity(id),
-            busy: None,
-        })
-        .map(Some)
-        .map_err(ApiError::internal)
+        poll_reply(SnapshotPollResponse {
+            version, snapshot, delta: None, activity: run_activity(id), busy: None,
+        }).map(Some)
     };
     if polling {
         let poll: SnapshotPollRequest =
@@ -229,6 +235,11 @@ pub(super) fn cold_snapshot(
     // An orphaned writer must still go through serialized crash recovery. Its
     // output can advance without changing the business-event watermark.
     if needs_owner(&state) {
+        if versioned && !polling {
+            // Same durable fallback as read_snapshot, but reuse this replay.
+            // Leave the first poll unversioned so it still routes to recovery.
+            return snapshot_metadata(&state).map(Some).map_err(ApiError::internal);
+        }
         return Ok(None);
     }
     let snapshot = if metadata {
@@ -236,7 +247,7 @@ pub(super) fn cold_snapshot(
     } else {
         serde_json::to_value(&*state).map_err(ApiError::internal)?
     };
-    if polling {
+    if polling || versioned {
         reply(version(revision), Some(snapshot))
     } else {
         Ok(Some(snapshot))

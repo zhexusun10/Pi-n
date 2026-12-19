@@ -99,9 +99,10 @@ impl Condition {
             Self::Input(input) => input.verdict(context, Duration::from_secs(120)),
         }
         .map_err(|e| format!("condition: {e}"))?;
-        let result: Value = serde_json::from_str(&output).map_err(|_| {
-            "condition must return JSON true, false, or an object with boolean match"
-        })?;
+        let result: Value = serde_json::from_slice(super::json_document(output.as_bytes()))
+            .map_err(|_| {
+                "condition must return JSON true, false, or an object with boolean match"
+            })?;
         match result
             .as_bool()
             .or_else(|| result.get("match").and_then(Value::as_bool))
@@ -180,7 +181,7 @@ mod tests {
             fs::write(dir.path().join("enabled.json"), invalid).unwrap();
             assert!(gate.evaluate(&context).is_err());
         }
-        fs::write(dir.path().join("enabled.json"), "false\n").unwrap();
+        fs::write(dir.path().join("enabled.json"), "\u{feff}false\r\n").unwrap();
         assert_eq!(gate.evaluate(&context).unwrap(), None);
         fs::write(dir.path().join("enabled.json"), "true").unwrap();
         assert_eq!(gate.evaluate(&context).unwrap(), Some(json!(true)));

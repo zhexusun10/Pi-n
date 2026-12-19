@@ -184,8 +184,7 @@ export function applyLaunchBinding(file = process.env.PI_N_LAUNCH_BINDING) {
   if (!file) return;
   const launch = JSON.parse(readFileSync(file, 'utf8'));
   // Runtime-owned identity/policy variables. PYTHONDONTWRITEBYTECODE is a host
-  // invariant (no interpreter bytecode inside the project tree that `stage_scoped`
-  // would then force-collect into Git), so declared variables and activation
+  // invariant (no interpreter bytecode inside the project tree), so declared variables and activation
   // hooks may neither set nor delete it.
   const protectedKeys = key => /^(PI_N_|PI_|GIT_)/i.test(key)
     || key.toUpperCase() === 'PYTHONDONTWRITEBYTECODE'

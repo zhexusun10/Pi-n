@@ -68,7 +68,7 @@ async function app(handler, projects = [{ id: repository, path: repository, name
           totalAdditions: 0, totalDeletions: 0, isRunning: false } },
       repository_status: { repository, valid: true, error: null }, list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] },
       storage_usage: { dataBytes: 1024, workspaceBytes: 0, engineBytes: 0, partial: false },
-      provider_auth: catalog, extension_command: { instance: "standalone", commands: [] }, pi_extensions: { globalDirectory: "mock", extensions: [] }, environment_capabilities: { platform: "windows", arch: "x86_64", nativeWorkspace: true } };
+      provider_auth: catalog, extension_command: { instance: "standalone", commands: [] }, pi_extensions: { globalDirectory: "mock", extensions: [] } };
     if (!Object.hasOwn(defaults, command)) errors.push(`Unexpected API: ${command}`);
     await route.fulfill({ headers: connectedEvents ? { "x-pi-n-events": "1" } : {}, json: { result: defaults[command] ?? null } });
   });
@@ -770,6 +770,29 @@ test("switching workspaces fades the conversation list in place as a group", { t
     await page.waitForFunction(() => getComputedStyle(document.querySelector(".runs-list-view")).opacity === "1");
     assert.deepEqual(firstFrame.cards, await page.locator('[data-run-id^="second-"]').evaluateAll(cards =>
       cards.map(card => ({ opacity: "1", top: card.getBoundingClientRect().top }))));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("a stalled Git branch check does not block a valid workspace", { timeout: 30_000 }, async () => {
+  let valid = false;
+  const { context, page, errors, calls } = await app(async (route, command, body) => {
+    if (command !== "repository_status") return false;
+    if (!body.includeBranch) await route.fulfill({ json: { result: { repository, valid, error: valid ? null : "Unavailable" } } });
+    return true; // Only the lightweight binding check answers.
+  });
+  try {
+    await until(() => calls.some(call => call.command === "repository_status" && call.body.includeBranch));
+    await page.locator(".landing-screen textarea").fill("Continue working");
+    const send = page.locator(".landing-screen .prompt-box-send-btn");
+    await until(() => send.isEnabled());
+    await page.clock.fastForward(15_100);
+    await until(() => send.isDisabled());
+    valid = true;
+    await page.clock.fastForward(5_100);
+    await until(() => calls.filter(call => call.command === "repository_status" && call.body.includeBranch).length === 2);
+    await page.clock.fastForward(15_100);
+    await until(() => send.isEnabled());
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1920,7 +1943,7 @@ test("saving a Node Agent model synchronizes the failed Run before explicit Cont
     metrics: { model: "test/old", thinkingLevel: "off" }, startedAt: 1, completedAt: 2 };
   let current = { ...empty, runId: "fast", config, planType: "graph", approved: true, phase: "needs_attention", canResume: true,
     graph: { originalGoal: "Recover with another model", nodes: [{ id: "task", task: "Finish the task" }], edges: [] },
-    plan: { executionBatches: [["task"]], roots: ["task"], terminals: ["task"], warnings: [] },
+    plan: { executionBatches: [["task"]], terminals: ["task"], warnings: [] },
     nodes: { task: { status: "failed", revision: 1, head: null, instruction: "", error: "Provider quota exhausted" } },
     executions: [failedExecution] };
   let saved, resumes = 0;
@@ -2011,7 +2034,7 @@ for (const planType of ["graph", "serial"]) {
     startedAt: 1, completedAt: 2 };
   let current = { ...empty, runId: "fast", config, planType, approved: true, phase: "needs_attention", canResume: true,
     graph: { originalGoal: "Recover unknown failure", nodes: [{ id: "task", task: "Finish the task" }], edges: [] },
-    plan: { executionBatches: [["task"]], roots: ["task"], terminals: ["task"], warnings: [] },
+    plan: { executionBatches: [["task"]], terminals: ["task"], warnings: [] },
     nodes: { task: { status: "failed", canResume: true, revision: 1, head: null, instruction: "", error: "Unrecognized frobnicator error #843" } },
     executions: [failed] };
   let resumes = 0;
@@ -2082,7 +2105,7 @@ test("a resumed failed node keeps virtualized tool cards evenly spaced", { timeo
     startedAt: 1, completedAt: 2 };
   let current = { ...empty, runId: "fast", config, planType: "graph", approved: true, phase: "needs_attention", canResume: true,
     graph: { originalGoal: "Recover", nodes: [{ id: "task", task: "Finish the task" }], edges: [] },
-    plan: { executionBatches: [["task"]], roots: ["task"], terminals: ["task"], warnings: [] },
+    plan: { executionBatches: [["task"]], terminals: ["task"], warnings: [] },
     nodes: { task: { status: "failed", revision: 1, head: null, instruction: "", error: "Provider failed" } }, executions: [failed] };
   const { context, page, errors } = await app(async (route, command, body) => {
     let result;
@@ -2186,7 +2209,7 @@ for (const rejectResume of [false, true]) test(
     worktree: "/workspace", before: "base", after: null, status, output: "", outputBytes: 0, startedAt: 1, completedAt: 2 });
   let current = { ...empty, runId: "fast", config, planType: "graph", approved: true, paused: true, phase: "paused", canResume: true,
     graph: { originalGoal: "Recover one node", nodes: [{ id: "task", task: "Work" }, { id: "other", task: "Other" }], edges: [] },
-    plan: { executionBatches: [["task", "other"]], roots: ["task", "other"], terminals: ["task", "other"], warnings: [] },
+    plan: { executionBatches: [["task", "other"]], terminals: ["task", "other"], warnings: [] },
     nodes: { task: { status: "paused", revision: 1, head: null, instruction: "", error: "Execution paused by the user" },
       other: { status: "failed", revision: 1, head: null, instruction: "", error: "Unrecognized failure" } },
     executions: [execution("stopped", "task", "paused"), execution("failed", "other", "failed")] };
@@ -2248,7 +2271,7 @@ test("queued input for waiting or feedback-dirty nodes never resumes the Run or 
       ...(status === "waiting" ? { planningId: planning.planningId, planning } : {}),
       graph: { originalGoal: "Wait for upstream", nodes: [{ id: "parent", task: "Parent" }, { id: "task", task: "Original task" }],
         edges: [{ from: "parent", to: "task", feedback: false }] },
-      plan: { executionBatches: [["parent"], ["task"]], roots: ["parent"], terminals: ["task"], warnings: [] },
+      plan: { executionBatches: [["parent"], ["task"]], terminals: ["task"], warnings: [] },
       nodes: { parent: { status: "dirty", revision: 2, instruction: "Feedback: repair" },
         task: { status, revision: 2, head: null, instruction: "", pendingMessages: [], error: null } } };
     const actions = [];
@@ -2300,7 +2323,7 @@ test("a successful node instruction clears the composer after a newer poll arriv
   let current = { ...empty, runId: "fast", config, planType: "graph", approved: true, paused: true, phase: "paused",
     graph: { originalGoal: "Wait for upstream", nodes: [{ id: "parent", task: "Parent" }, { id: "task", task: "Task" }],
       edges: [{ from: "parent", to: "task", feedback: false }] },
-    plan: { executionBatches: [["parent"], ["task"]], roots: ["parent"], terminals: ["task"], warnings: [] },
+    plan: { executionBatches: [["parent"], ["task"]], terminals: ["task"], warnings: [] },
     nodes: { parent: { status: "dirty", revision: 1 }, task: { status: "waiting", revision: 1, pendingMessages: [] } } };
   const reply = Promise.withResolvers();
   const { context, page, errors } = await app(async (route, command, body) => {
@@ -2352,7 +2375,7 @@ test("Graph and Serial replay place the shared response after all pre-dispatch q
     const messages = ["First pre-start constraint", "Second pre-start constraint"];
     const current = { ...empty, runId: "fast", config, planType, approved: true, phase: "completed",
       graph: { originalGoal: "Queued constraints", nodes: [{ id: "task", task: "Original task" }], edges: [] },
-      plan: { executionBatches: [["task"]], roots: ["task"], terminals: ["task"], warnings: [] },
+      plan: { executionBatches: [["task"]], terminals: ["task"], warnings: [] },
       nodes: { task: { status: "completed", revision: 1, instruction: "", head: "", error: null, pendingMessages: [] } },
       executions: [execution], events: [
         ...messages.map((instruction, index) => ({ type: "node_messaged", sequence: index + 1,

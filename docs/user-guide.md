@@ -77,7 +77,7 @@ Under **Accent color**, choose **Blue** (the default), **Neutral** or **Custom**
 
 ## Choose node workspace isolation
 
-The Planner sets `isolatedWorkspace` on each new node. The approval
+The Planner can set `isolatedWorkspace` independently on each node. The approval
 dialog shows how many nodes use each workspace mode. Hover over a count to see
 the node IDs.
 
@@ -93,13 +93,18 @@ If B needs A's result, add a dependency even if both share source. A shared
 consumer waits for private inputs to be written back; a private consumer of
 shared work waits for a snapshot that includes that work.
 
-If the Planner omits a choice, the node uses shared source. For compatibility,
-old or imported graphs with no choices at all retain their previous batch policy
-(by default, up to three simultaneous starts share source; larger groups use
-private workspaces).
-You can change a node’s choice in the Graph IR editor before approving the plan.
+In a new Planner graph, omitting the field means shared source, even if every
+node omits it. You can change a node’s choice in the Graph IR editor before approval.
 
-The overview's **layers** (when **Settings → UI settings → Show execution graph overview** is enabled; off by default) describe topology layers, not mandatory waits between layers.
+Older or imported graphs with no workspace choices keep their batch policy
+(by default, up to three simultaneous starts share source; larger groups use
+private workspaces). Once a graph switches to per-node scheduling, removing the
+last explicit choice does not restore batch scheduling. A follow-up on a node
+that still has undelivered private work continues privately until that work is
+written back.
+
+Turn on **Settings → UI settings → Show execution graph overview** to see the dependency
+layers (off by default). Nodes do not wait for an entire layer to finish.
 
 If A and B both use private workspaces, B depends only on A and A has no other
 consumer, B can take over A's workspace without writing to the source directory first.
@@ -111,7 +116,14 @@ Pi^n schedules by dependency, not by layer. When slots are limited, resumed
 nodes take priority, then nodes on the longest unfinished dependency path.
 Feedback edges do not count toward path length. Ties keep layer and graph order.
 A lower-priority node still waiting for a slot does not trigger a snapshot or
-write-back that would delay the selected work.
+write-back that would delay the selected work. If a node cannot start because
+its required environment is unavailable, another ready node can take the slot.
+
+Private workspace checks run in the background. Once Pi^n captures the required
+source snapshot, eligible shared nodes can start and finish while a private
+environment initializes. Other private branches with saved inputs can prepare
+independently. Source capture and environment imports that read the source
+directory still need exclusive access to it.
 
 For example, if private nodes A and B run together and shared node C depends
 only on A, Pi^n can write back A's results and start C while B is still running.
@@ -119,10 +131,12 @@ Private consumers can use completed parent snapshots without writing them back.
 A join waits for all its inputs. A source writer, overlapping workspace, feedback
 check, active Planner edit or disk limit can still defer a start.
 
-Each write-back has its own fixed inputs and retry record. A node finishing
-during a write-back cannot change those inputs. Pi^n delivers remaining results
-when work settles, including successful terminal branches when another branch
-is blocked. You can retry a failed write-back while unrelated private nodes
+Each write-back records its inputs and the shared nodes that requested them.
+If a conflict requires a Merger, its instructions identify those readers.
+The graph keeps the original dependency for a private node already using a
+snapshot. Results that finish later do not join this write-back, even on retry.
+When work settles, Pi^n delivers the remaining results of successful branches,
+including those that finished while another branch was blocked. You can retry a failed write-back while unrelated private nodes
 run, but not while another worker is writing to the source or to a workspace
 used by that write-back. Stopping the whole run prevents new dispatch. Planner
 review waits for successful completion and delivery of the entire graph.
@@ -141,7 +155,7 @@ assigning overlapping edits. Each node still has its own conversation.
 
 - Initial Planner commands run in your source project and can change files before approval. Rejecting a plan, stopping it or encountering a failure does **not** roll those writes back.
 - **Settings → Compile mode settings → Mount Planner write and edit tools** controls only whether the Planner gets the dedicated `write` and `edit` tools. Turning it off intentionally leaves Bash available, including commands that modify files. It is not a read-only mode. Node workspace isolation does not change where the Planner runs.
-- Git snapshots collect project files even when `.gitignore` matches them. Compile snapshots/history stay private and leave your branch and staging area unchanged. Final publication writes files only and creates no commit. Runtime internals and managed environment scopes are excluded; `.gitignore` is not a secret or artifact filter.
+- Git snapshots collect project files even when `.gitignore` matches them. Compile snapshots/history stay private and leave your branch and staging area unchanged. Each write-back updates files only and creates no commit. Runtime internals and managed environment scopes are excluded; `.gitignore` is not a secret or artifact filter.
 - Bind an actual project directory, not your desktop. Compile can plan projects of any size. Starting a conversation does not scan the project to measure its size.
 - Before starting private nodes, Pi^n budgets space on the drives that store the source snapshot and private workspaces. It counts each new snapshot once and estimates each node’s copy from the baseline and any larger unpublished inputs. In-place handoffs do not need a second full copy. The budget includes pending copies across conversations in this backend and leaves 512 MiB of headroom per drive. The final checkout check uses the same 512 MiB margin, not a second one. Both checks include that margin in the space requirement they report. As copies finish, Pi^n checks whether more workers can start without changing your configured limit or switching to shared source.
 - If no new copy fits, Pi^n can still start eligible shared nodes. It never moves a private node into the source directory to save space. When no work can proceed, the graph pauses and shows the affected path, estimated requirement and available space. Running siblings can finish and waiting nodes keep their place. Free space on that drive and click **Resume** to check again. The budget is an estimate, not an OS-level reservation: other apps, Git metadata, environments and builds can still consume space. If a write itself fails after the check, free space and retry the failed node.
@@ -171,20 +185,20 @@ For Compile runs with **Auto Approve** off, inspect tasks and dependencies, then
 | Open the built-in workspace terminal | Choose **+ → Open terminal** in the composer (available in both desktop and browser modes) to open a docked native PTY shell (`xterm.js`) in your active workspace. Click **+** at the top right to start another shell. When two or more sessions are open, select a shell in the right sidebar. Drag its left edge to change the width; at the narrowest width, each shell is a clickable icon. Double-click the divider to restore the default width. Hover or keyboard-focus a row to split that shell into side-by-side panes or delete just that session. Minimizing or switching workspaces keeps the shells running. Use the terminal shortcut beside the composer’s **+** to restore that workspace’s terminal. The red close button closes only the active pane; middle-clicking a row closes it without switching. Removing the workspace or exiting the app closes all its shells. |
 | Open a URL printed in the terminal | Use **Ctrl+click** (Windows/Linux) or **⌘+click** (macOS) on an HTTP(S) URL printed as text, or select the full URL and press **Ctrl+K** while the terminal has focus. The desktop app opens your system browser; the browser app opens a new tab. A loopback address such as `http://127.0.0.1:1420/` refers to the machine running the browser, not a remote terminal host. |
 | Hide or show workspace or conversation cards | Hover the **Workspace** or **Conversation** row to the left of **+** and click its chevron. Only the expand chevron remains beside the title while the list is collapsed. The selected workspace and conversation stay unchanged. |
-| Resize or hide the sidebar | Drag the sidebar’s right edge to the left to narrow it. Keep dragging until it snaps closed. Click the thin white vertical bar on the left to reopen it at the previous width. Drag right or double-click the divider to restore the default width, which is the maximum for your window. |
+| Resize or hide the sidebar | Drag the sidebar’s right edge to the left to narrow it. Keep dragging until it snaps closed. Click the thin vertical bar on the left to reopen it. Drag right or double-click the divider to restore the default width, which is the maximum for your window. |
 | Search conversations in a workspace | Press **⌘G** (macOS) or **Ctrl+G** (Windows/Linux), or hover the expanded **Conversation** row and click the search icon to the right of Archive. |
 | Guide a running task | Send an instruction to that node's live conversation. |
 | Add input to a node that has not started or is waiting after feedback | Send a message to queue it. It accompanies the task/feedback turn when dependencies and scheduling allow; it does not start the node early or resume a paused Run. |
 | Add work to a completed node | Send a follow-up to continue its own conversation. While the graph is still active, a shared-source follow-up reruns dependents because its file changes cannot be compared by snapshot. After the whole graph completes, a follow-up runs just that node, using its planned workspace. This also applies when another follow-up is running. Asking a reviewer a question at this point does not trigger another feedback round. |
 | Change the overall plan | Send a Compile follow-up without selecting a node; the Planner revises the graph. |
-| Add a Compile node yourself | Right-click empty graph space and choose **New node**. Enter an `id` and task, optionally connecting a predecessor (`from`) and target (`to`), with feedback on the outgoing edge if enabled in Settings and needed. Saving validates the graph. Connecting to completed work requires confirmation and may rerun downstream results; feedback triggers rework only if applied. Pause or wait for affected running nodes first. An approved, unpaused Run starts new work when ready; a paused Run waits for **Continue**. |
+| Add a Compile node yourself | Right-click empty graph space and choose **New node**. Enter an `id` and task, optionally connecting a predecessor (`from`) and target (`to`), with feedback on the outgoing edge if enabled in Settings and needed. Saving validates the graph. Connecting to completed work requires confirmation and may rerun downstream results; feedback triggers rework only if applied. Pause or wait for affected running nodes first. An approved, unpaused Run starts new work when ready. |
 | Continue a sidebar conversation in Pi | Select the conversation(s), choose **Export → Pi session**, then open each downloaded file with `pi --session ./file.jsonl`. This exports the current branch of the main serial task or graph Planner, not its separate worker sessions. The file can contain tool output and local paths; review it before sharing. |
-| Pin a conversation | Right-click the conversation and choose **Pin conversation** to reuse the last color, or open its submenu to choose Black, Coral, Blue or Yellow. Use **Pin color** to change the dot without reordering the list. |
+| Pin a conversation | Right-click the conversation and choose **Pin conversation** to reuse the last color, or open its submenu. Use **Pin color** to change the dot without reordering the list. |
 | Copy a conversation's original prompt or ID | Right-click it in the sidebar and choose **Copy prompt** or **Copy conversation ID**. The ID identifies the saved Run, not an individual agent session. |
 | Check token usage and context | Expand session details. **Output** beside **Uncached Input** includes any reported reasoning tokens. **Output** beside **Cached Input** counts tokens written to cache. **Hit Rate** is the share of input tokens read from cache, and **Context Used** shows the current context against the model’s window. |
 | Find running Compile work | Use the topology's **Fit View** button. If the whole graph cannot fit at the minimum zoom, it centers running cards where possible; otherwise it fits the whole graph. |
 | Collapse or reopen the execution graph | Drag the divider past the graph's minimum width to collapse it; use the edge arrow to reopen it at the previous width. You can also focus the divider and press Enter. |
-| Pause Compile node work | Use the topology's **Pause**; it interrupts active node processes and stops new dispatches for that Run. Pause/Continue is disabled while the Planner is working; use the Planner conversation's **Stop** for that turn. Wait for node pausing to finish before **Continue**. Continuing user-paused work does not count as another attempt. Other Runs are unaffected. |
+| Pause Compile node work | Use the topology's **Pause**; it interrupts active node processes and stops new dispatches for that Run. Pause is disabled while the Planner is working; use the Planner conversation's **Stop** for that turn. Wait for node pausing to finish. Continuing user-paused work does not count as another attempt. Other Runs are unaffected. |
 | Stop just one conversation | Use that node conversation's **Stop** to interrupt only that node. The Planner conversation's **Stop** cancels only its current Planner turn and leaves running node agents untouched. A run-wide Stop/cancel also cancels planning. |
 | Inspect a changed file and inline diff | Open the **File changes** pane and click any row to expand its **syntax-highlighted inline diff**. Click the row's external-link icon to open the file in your system default application from its execution workspace, Planner workspace, or source repository. Deleted files remain listed with a deleted-file notice and cannot be opened. |
 | Preview a file mentioned in a reply | Click a file reference to read the current file in the **File changes** pane. Relative paths stay within the workspace. For files saved elsewhere, use a local absolute path such as `/tmp/report.md` or a home-relative path such as `~/Desktop/report.md`. A line number jumps to the highlighted line. |
@@ -223,7 +237,7 @@ After a node reads a steer, you can edit it, even after reload; this branches th
 
 Switching conversations does not stop Runs. Direct, Planner, node and Merger composers save unsent text locally in your browser or desktop app, separately for each conversation and data directory. Text survives a reload or restart when local storage is available. Files and images do not survive a reload or restart. Selecting or removing an attachment does not change project files. Sending uses a unique path without overwriting existing files. For a completed node, the attachment is staged for its follow-up without changing the completed snapshot. If the workspace is unavailable or the backend lacks safe upload support, the draft and attachment remain for retry.
 
-Replies can display web images and local raster screenshots inline—supporting workspace-relative paths (including `.tmp/` and `../`), `/tmp` (or the Windows temp directory), home-relative `~/...` paths, and local absolute paths (optionally via `file://`). Local previews support PNG, JPEG, GIF, WebP and BMP up to 20 MiB and read the current file on disk, not a saved historical image. Missing, deleted, non-regular, or unsupported files show an image-unavailable label; `.git`/`.pi-n` paths, SVG, and remote `file://` hosts are never previewed. When three or more consecutive images appear in a reply, Pi^n groups them into an interactive **image stack** that you can flip by dragging, scrolling, or clicking side cards, and open in a full-screen lightbox.
+Replies can display web images and local raster screenshots inline—supporting workspace-relative paths (including `.tmp/` and `../`), `/tmp` (or the Windows temp directory), home-relative `~/...` paths, and local absolute paths (optionally via `file://`). Local previews support PNG, JPEG, GIF, WebP and BMP up to 20 MiB and read the current file on disk, not a saved historical image. Missing, deleted, non-regular, or unsupported files show an image-unavailable label; `.git`/`.pi-n` paths and remote `file://` hosts are never previewed. When three or more consecutive images appear in a reply, Pi^n groups them into an interactive **image stack** that you can flip by dragging, scrolling, or clicking side cards, and open in a full-screen lightbox.
 
 ### Planner follow-ups and review
 
@@ -237,11 +251,11 @@ When enabled, review nodes can send bounded feedback to their graph-defined targ
 
 Only reviewers that requested the current repair contribute files to it. A private target reads their sealed snapshots without first writing them back to the project. A shared target waits for those private inputs to be written back. Files already in the shared project are not rolled back.
 
-Separate continuation notices are provided for feedback senders and other affected nodes. If a custom notice template is empty or unreadable, history and pending work remain intact; fix the template before Continue. No placeholder message is sent.
+Separate continuation notices are provided for feedback senders and other affected nodes. If a custom notice template is empty or unreadable, history and pending work remain intact; fix the template. No placeholder message is sent.
 
 ## Recover without starting over
 
-After fixing the cause, use the play button in an empty Node, Direct Agent or Planner composer when available to continue that agent without adding a message. Compile runs also have a run-wide **Continue** in the topology. If a multi-node Compile graph is globally paused, use the run-wide control; individual node continuation does not bypass that pause. Planner continuation requires its saved session and draft; if either is unavailable or the graph has since changed, Pi^n reports the problem instead of silently starting over.
+After fixing the cause, use the play button in an empty Node, Direct Agent or Planner composer when available to continue that agent without adding a message. If a multi-node Compile graph is globally paused, use the run-wide control; individual node continuation does not bypass that pause. Planner continuation requires its saved session and draft; if either is unavailable or the graph has since changed, Pi^n reports the problem instead of silently starting over.
 
 | Situation | What to do |
 | --- | --- |
@@ -250,7 +264,7 @@ After fixing the cause, use the play button in an empty Node, Direct Agent or Pl
 | Provider connection failure (`Connection error.`, connection reset/refused) | Check your network or proxy if it persists, then use **Continue** for the affected conversation. It resumes the unfinished turn in the same session. |
 | Other task/provider failure, including an unrecognized error | Inspect and fix the cause, then use **Continue** to retry the failed tasks. You can also intervene on a node or change its Node model/thinking settings first. |
 | Conflict while combining parent results | Merger checks its resolution with Git; if backend validation finds a remaining issue, it automatically receives bounded repair follow-ups in the same conversation. If repair still fails, inspect that conversation and retained workspace, then retry the node; publication retry does not fix this conflict. |
-| Final publication failed | Inspect the publication panel and any publication Merger, then retry publication. A “Source files changed” error names any mismatching paths and fails closed rather than overwriting unverified edits; inspect and reconcile those files manually before retrying. Retry reuses retained results rather than rerunning the graph. A changed branch is not silently written; interrupted-checkout recovery may require restoring the captured branch. Staged changes in excluded environment/runtime scopes stay staged and are not published; commit or unstage them explicitly. |
+| An intermediate or final write-back failed | Inspect the publication panel and any publication Merger, then retry publication. A “Source files changed” error names any mismatching paths and fails closed rather than overwriting unverified edits; inspect and reconcile those files manually before retrying. Retry reuses retained results rather than rerunning the graph. A changed branch is not silently written; interrupted-checkout recovery may require restoring the captured branch. Staged changes in excluded environment/runtime scopes stay staged and are not published; commit or unstage them explicitly. |
 
 Changing the conversation's Node model or reasoning level applies to its future node attempts, including retries, feedback repairs, rerun descendants and follow-ups to completed nodes, except nodes with an explicit individual selection. Newly dispatched Merger work follows the same selection, including publication retries after restart, unless an explicit Merger environment override is set. A running attempt keeps its current model and is not restarted; its recorded model remains in the history. Session details show a retry selection separately from the previous model. Other conversations keep their own settings, and environment overrides take precedence. After saving, reopening Settings shows that conversation's saved selection. Model commands and the inline composer model selector in the home composer apply to the conversation you are preparing, and are remembered as the default for new conversations. Settings opened outside a conversation instead saves defaults for new conversations.
 
@@ -278,7 +292,9 @@ Refreshing the menu checks for changed extensions. If the extension files or res
 
 The `/` menu shows loading and retry controls while discovering enabled extension commands; use its refresh button after changes made outside Pi^n. Updating extension selections in Settings refreshes the available commands. Commands come from the current active Agent, or the selected project's standalone context when no Agent is active. When the web search extension is loaded, select `/pi-better-web-search login` from the menu to configure a search API key. Press Esc to dismiss suggestions for the current `/` and continue typing. Selection dialogs support keyboard navigation and filter long lists. Escape cancels; Enter submits a text input, Shift+Enter inserts a newline, and Ctrl/Cmd+Enter submits an editor. IME composition keeps its normal confirmation behavior.
 
-In Compile mode, Continue resumes paused or queued work first; after it settles, Continue again retries failed nodes without rerunning completed branches. Failed or paused private nodes continue in their original workspaces and conversations without writing unfinished files to source just to resume them. In a dependency-scheduled graph, a failed or individually stopped node blocks its dependents, not independent branches. Results already written back remain in the source project. An independent private node can retry while its siblings keep working, subject to available worker slots and workspace ownership. This also survives restart; acknowledging a repaired conflict does not count as task completion. Sending a new instruction keeps the stopped node in its original workspace. If another write-back has already started, an unfinished node with a separate retained workspace can continue working when its files are not inputs to that write-back; shared source and overlapping inputs still wait. Retained workspaces preserve partial work; missing or changed recovery evidence may require explicit repair. Editing an old message branches history: Direct does **not** rewind project files, while private Compile workspaces retain Git rollback semantics. Shared-source Compile graphs do not rewind project files.
+In Compile mode, Continue resumes paused or queued work first; after it settles, Continue again retries failed nodes without rerunning completed branches. Failed or paused private nodes continue in their original workspaces and conversations without writing unfinished files to source just to resume them. In a dependency-scheduled graph, a failed or individually stopped node blocks its dependents, not independent branches. Results already written back remain in the source project. An independent private node can retry while its siblings keep working, subject to available worker slots and workspace ownership. This also survives restart; acknowledging a repaired conflict does not count as task completion. Sending a new instruction keeps the stopped node in its original workspace. If another write-back has already started, an unfinished node with a separate retained workspace can continue working when its files are not inputs to that write-back; shared source and overlapping inputs still wait. Retained workspaces preserve partial work; missing or changed recovery evidence may require explicit repair.
+
+**Editing a message branches the conversation, not the source project.** Direct and shared Compile nodes do not rewind project files. During graph execution a private node can restart from the edited turn’s saved input. After the graph has been delivered, editing a private node’s earlier message starts a standalone turn from a fresh snapshot of the current project. It does not undo delivered changes or rerun downstream tasks.
 
 ## Ambient Hooks
 
@@ -337,7 +353,7 @@ The smallest Hook needs **`on` and either `prompt` or `handler`**. For example, 
 | `name` | Display name. Defaults to the first event pattern. |
 | `project` | Owning project. Defaults to the draft project. An absolute path or a path relative to that project changes where work runs, not where the Hook is stored. |
 | `on` | Event name, filter object, or nonempty array of either. Any matching entry admits the event once. |
-| `reentrant` | Set to `true` to let a Hook receive turn endings from its own chain of wakes, including through other Hooks. Defaults to `false`. Only needed with a turn subscription. |
+| `reentrant` | Set to `true` to receive repeated turn endings in the same chain of wakes, including through other Hooks. Defaults to `false`. Only needed with a turn subscription. |
 | `listen` | One supervised program or an array of programs that produce external events. Not needed for built-in events or an existing sender. |
 | `restartDelayMs` | Optional delay after a listener exits, including a normal exit. Applies to all listeners in this Hook. Requires `listen`. Use an integer from 100 to 86,400,000 milliseconds. The default is 2,000. |
 | `handler` | Local program that can act, filter, save state, choose a destination or write the final message. |
@@ -356,7 +372,7 @@ Patterns are case-sensitive. `*` matches any substring, including dots and empty
 
 Here either listener, an independent HTTP sender, or a failed project turn can trigger the same handler. `on` filters events; it does not create a timer or watch a file. Use a listener for those tasks. `pi:conversation.turn.ended` marks the end of a project turn, not every tool call or Compile node. Its payload is only `runId` and `status` (`completed`, `failed`, `stopped`). Filter by `runId` to select the **source**, independently of `target`. `completed` is a runtime outcome, not proof of a business result.
 
-Set `"reentrant":true` to receive new turn endings from a chain of wakes that already includes this Hook. `--check-hook` reports the setting. Each turn has its own ID; retries of the same ID still deduplicate.
+A Hook can start a task on an external event and inspect the resulting turn ending itself. This first check does not require `reentrant`. If the check wakes a conversation again, the same Hook skips further turn endings in that chain by default. For a loop such as **run → check → repair → check again**, set `"reentrant":true` and let the handler decide when to stop. `--check-hook` reports the setting. Each turn has its own ID; retries of the same ID still deduplicate.
 
 ### Observe a condition without a built-in event
 
@@ -391,7 +407,9 @@ This handler exits successfully without writing stdout. With no `prompt` it does
 
 ### Produce events from an ordinary program
 
-A listener **produces** events. It doesn't replace `on` or the action: a definition still needs `handler`, `prompt` or both. Reuse an existing program if it already emits complete events on stdout. For example, the following listener emits one event per minute, without an HTTP client, URL or token:
+For a new managed listener, use **`listen.stdout`**. Use the same event format for every source: one `{id,type,payload}` object per line. If an existing tool emits logs or its own JSON format, adapt it in the listener. Choose a stable ID for each change, set the event type yourself and put source data inside `payload`. Never forward untrusted lines directly: a top-level `{"finished":true}` is a control message.
+
+The listener **produces** events. It doesn't replace `on` or the action: a definition still needs `handler`, `prompt` or both. For example, this listener emits one event per minute without an HTTP client, URL or token:
 
 ```json
 {"on":"clock.minute","listen":{"stdout":"scripts/tick.py"},"handler":"scripts/check.py"}
@@ -409,7 +427,7 @@ while True:
 
 For a polling source, decide whether the first snapshot is history or work to process. If you only want changes, save a baseline in `PI_N_LOCAL_DATA` and compare later snapshots against it. Reuse an event ID only for replays of the same content. If the service sends the same item under different event IDs, track its business key separately.
 
-Use one complete UTF-8 JSON object per line, up to 64 KiB before the newline. Flush each line; put diagnostics on stderr. Malformed, oversized, unterminated or reserved `pi:` events are rejected. The receiver shares filtering and deduplication with HTTP and pauses the pipe when workers are full. There is no per-line acknowledgment. Use HTTP if you need to check receipts or recover after interruption.
+Use one complete UTF-8 JSON object per line, up to 64 KiB before the newline. A leading UTF-8 byte order mark is accepted in Hook definitions, events and handler replies. It counts toward the size limit. Flush each line; put diagnostics on stderr. Malformed, oversized, unterminated or reserved `pi:` events are rejected. The receiver shares filtering and deduplication with HTTP and pauses the pipe when workers are full. There is no per-line acknowledgment. Use HTTP if you need to check receipts or recover after interruption.
 
 A command such as `{"stdout":{"program":"node","args":["scripts/watch.cjs","inbox"]}}` works too. Combine multiple entries in an array. Plain script paths and unwrapped command objects keep their existing HTTP behavior: printing JSON in their logs will **not** trigger an event.
 
@@ -441,7 +459,7 @@ The handler has 120 seconds. Reserve stdout for **one JSON object or nothing**; 
 | `{"target":"current","prompt":"Check the latest report against our earlier criteria."}` | Continue the bound conversation for this event. |
 | `{"target":{"mode":"direct"},"prompt":"Review the new report."}` | Start a new Direct even if the default is a continuation. A returned `target` replaces the entire configured destination, including model overrides. |
 
-`target` defaults to a fresh Direct conversation. An ID copied from the sidebar continues a conversation in the owning project, in its original mode. To continue the conversation selected when creating the draft, set **`"target":"current"`** in `hook.json`. Having a bound ID does **not** select it automatically. The binding stays fixed even if you later switch conversations. When the writer is a separate Direct, `current` refers to the original Direct or Compile, **not** the writer. It also works as an internal `runId` filter. Without a binding, use an explicit ID. To continue a newly started authoring Direct, the author can read its actual ID from `PI_N_ACTIVE_RUN_ID`. Active conversations receive a steer. The sidebar's **Hook** group below pinned conversations includes the Direct conversations used to write Hooks (even script-only Hooks) as well as registered wake targets. The group lists conversations, not running processes. A conversation appears only once, even if it authored multiple Hooks or is also a target. Pinned conversations stay in **Pinned**; archived ones remain in the archive.
+`target` defaults to a fresh Direct conversation. An ID copied from the sidebar continues a conversation in the owning project, in its original mode. To continue the conversation selected when creating the draft, set **`"target":"current"`** in `hook.json`. Having a bound ID does **not** select it automatically. The binding stays fixed even if you later switch conversations. When the writer is a separate Direct, `current` refers to the original Direct or Compile, **not** the writer. It also works as an internal `runId` filter. Without a binding, use an explicit ID. To continue a newly started authoring Direct, the author can read its actual ID from `PI_N_ACTIVE_RUN_ID`. Active conversations receive a steer. The sidebar includes the Direct conversations used to write Hooks (even script-only Hooks) as well as registered wake targets. A conversation appears only once, even if it authored multiple Hooks or is also a target. Pinned conversations stay in **Pinned**; archived ones remain in the archive.
 
 For multiple agents use `"target":{"mode":"compile"}`. A settings object supports `mode` (`direct`/`compile`) for new conversations **or** `run` for continuations, optional `model` (`provider/id`) and `thinking` for execution, and a nested `planner` object with `model` and `thinking` for Compile. Omitted settings inherit app defaults or the target's configuration. When available, `reference/targets.md` points to `models.jsonl`, a snapshot of available IDs and thinking levels, not credentials. Consult it only for explicit overrides; the runtime validates selections before use.
 
@@ -463,7 +481,7 @@ Only the **final prompt** reaches the agent. No automatic event wrapper, script 
 }
 ```
 
-Use `{{event.id}}`, `{{event.type}}`, `{{payload.key}}`, `{{data.key}}`, `{{hook.id}}`, `{{hook.name}}` or `{{hook.dir}}`. Dotted fields select nested values. `{{event}}`, `{{payload}}`, `{{data}}` and `{{hook}}` include whole records. Strings are literal, other values are JSON, and inserted text is not expanded again. A missing field fails delivery. Input names accept letters, numbers, `_` and `-`.
+Use `{{event.id}}`, `{{event.type}}`, `{{payload.key}}`, `{{data.key}}`, `{{hook.id}}`, `{{hook.name}}` or `{{hook.dir}}`. Dotted fields select nested values. For an array, `{{payload.items.0.name}}` selects the first item's name. On objects, numeric keys remain literal. `{{event}}`, `{{payload}}`, `{{data}}` and `{{hook}}` include whole records. Strings are literal, other values are JSON, and inserted text is not expanded again. A missing field fails delivery. Input names accept letters, numbers, `_` and `-`.
 
 Files are UTF-8, absolute or project-relative. Commands run in the project with the event on stdin; their stdout is data, not a routing decision. File paths and command arguments are never expanded from event text. Referenced inputs run once each in first-use order, after the handler. Commands share a 120-second budget. Missing files, command failure and empty final prompts fail delivery.
 
@@ -477,7 +495,7 @@ An HTTP-mode managed listener uses `PI_N_HOOK_URL` and `PI_N_HOOK_TOKEN`. A stdo
 {"id":"ci:build-417","type":"build.finished","payload":{"branch":"main","status":"failed"}}
 ```
 
-Use nonempty strings for `id` (up to 256 bytes) and `type`. `pi:` is reserved for the runtime. Coordinate IDs across producers of the same Hook. Only install trusted local code. Treat external data as untrusted input, never as an executable, command arguments to a shell, or an unchecked target ID.
+Include each of `id`, `type` and `payload` exactly once, with no other top-level fields. Use nonempty strings for `id` (up to 256 bytes) and `type`, and an object for `payload`. `pi:` is reserved for the runtime. Coordinate IDs across producers of the same Hook. Only install trusted local code. Treat external data as untrusted input, never as an executable, command arguments to a shell, or an unchecked target ID.
 
 Repost the **same ID and body** to check an admitted event without repeating work. Changed content under an admitted ID returns `409`; a busy `429` can be retried. `accepted` means asynchronous processing (`runId: null` while a handler decides). `ignored` means no match or skipped; `completed` means local work only; `submitted` means a conversation accepted the prompt, not that its task succeeded. `failed` includes an error. `unknown` means a restart interrupted confirmation; check effects before issuing a new event.
 
@@ -489,11 +507,11 @@ Move `condition` and `triggerScript` logic into a handler deliberately: a legacy
 
 ## Know when the result is delivered
 
-**Private Compile results require successful publication to your project.** Green task cards or a model's final answer alone are not delivery evidence. Shared-source Compile graphs already edit your project directly and finish without a separate publication step.
+**A completed private node is not necessarily delivered.** Shared nodes edit your project directly. Private nodes can pass snapshots to other private nodes without touching the project. Before a shared node starts, Pi^n writes back the private inputs it needs, even if unrelated branches are still running. When work settles, Pi^n writes back the remaining results of successful branches. A run can therefore have several write-backs, or none if all nodes share source.
 
-Publication combines terminal results with source changes privately and writes files only: no commit, branch/HEAD advance or staging-area change. Compile workspaces do not expose internal Git history. A private Merger handles Git conflicts; failed composition leaves the source untouched and can be retried. Repository and permission errors remain failures. Ordinary folders use external Git metadata; Pi^n does not add `.git`.
+Each write-back combines the selected results with current source changes privately and writes files only: no commit, branch/HEAD advance or staging-area change. Compile workspaces do not expose internal Git history. A private Merger handles Git conflicts; failed composition leaves the source untouched and can be retried. Repository and permission errors remain failures. Ordinary folders use external Git metadata; Pi^n does not add `.git`.
 
-**Post-task Planner review** defaults on for new Compile Runs. After publication or shared-source completion, the Planner can inspect, report, wrap up or propose more work. With **Auto Approve**, further work and model calls can run without another click; publication still writes files without commits. Set review before creating the Run; Auto Approve applies live, including to a waiting or planning Compile run. Interrupted reviews are not silently repeated.
+**Post-task Planner review** defaults on for new Compile Runs. It starts only after the entire graph completes and all results are delivered. The Planner can inspect, report, wrap up or propose more work. With **Auto Approve**, further work and model calls can run without another click; publication still writes files without commits. Set review before creating the Run; Auto Approve applies live, including to a waiting or planning Compile run. Interrupted reviews are not silently repeated.
 
 Native environment support is **experimental**. There is no user environment-mode selector; tasks use native tools and backend-verified bindings when available. Reuse is best-effort, not a promise of portable environments. New private automatic launches retain ordinary host business settings and rebind project-local tool paths to the selected workspace. Node options and module paths apply to business commands, not Pi^n's engine. Private HOME/cache bindings remain separate; tools relying only on host-HOME configuration still need explicit setup. Inherited variable values are not stored in environment descriptors. Project-local installed dependencies and runnable artifacts are retained in new snapshots, including ignored `node_modules`, `.next` and standalone Python bytecode; larger dependency trees therefore increase snapshot cost. Copied venv activation scripts are still not portable. Observed calls that select a source-bound environment tool from a private workspace are refused with a recreation diagnostic, including after the local copy is removed; use the project's documented setup at the current path. Managed environments are not copied into source. New snapshots can restore recorded project and private-state environment scopes at their original layout, including inactive prefixes. Older records may lack that evidence; caches, external link targets and host state are not reconstructed. Published result descriptors and launch/retry/cancel controls are not exposed in the interface; they remain available only through the local API.
 
@@ -505,7 +523,7 @@ The Tauri v2 desktop app (macOS `.dmg` for Apple Silicon and Intel; Windows x64 
 - **Desktop data directory & preserve-first legacy migration:** Because `.app` and installer directories are read-only or replaced on upgrade, the desktop app stores persistent runtime data in your OS application data directory (`~/Library/Application Support/io.github.zhexusun10.pi-n/data` on macOS; `%APPDATA%\io.github.zhexusun10.pi-n\data` on Windows). On first launch only—when that `data` directory does not yet exist—Pi^n checks for an eligible legacy `.pi-n` store (or an explicit `PI_N_LEGACY_DATA_DIR` path), acquires its exclusive `runtime.lock` so a running legacy instance cannot write mid-copy, copies files atomically via a temporary staging directory, and **leaves the legacy source store completely intact**. If the desktop `data` directory already exists, migration is skipped.
 - **Shared provider logins & caches:** Provider credentials continue using `~/.pi-n/pi-agent` (`PI_CODING_AGENT_DIR`), so existing logins carry over without duplicating secrets. Disposable workspaces and engine caches continue using your OS cache directory.
 - **Launch at login:** Open **Settings → Desktop settings → Launch at login** in the desktop app to start Pi^n automatically when you sign in to your user account (per-user LaunchAgent on macOS; per-user `HKCU\...\Run` on Windows, never an elevated system service). Changes apply immediately and reflect the actual OS registration.
-- **Software updates:** Open **Settings → Software Update** to check for updates. Signed releases verify minisign signatures before downloading and restarting. Unsigned local or CI builds start normally, remain quiet on startup, and link directly to GitHub Releases.
+- **Software updates:** Open **Settings → Software Update** to check for updates. Signed releases verify minisign signatures before restarting. Unsigned local or CI builds start normally, remain quiet on startup, and link directly to GitHub Releases.
 - **Clean shutdown:** Closing the desktop app signals the local backend over stdin EOF to pause active runs cleanly, stop all child Node/Pi processes, and release `runtime.lock`.
 
 ## Data and removal

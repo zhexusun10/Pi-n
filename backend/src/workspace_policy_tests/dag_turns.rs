@@ -84,6 +84,144 @@ fn dag_turn_revision_withdraws_obsolete_reviewer_before_delivery() {
 }
 
 #[test]
+fn dag_turn_target_revision_refunds_only_the_unstarted_feedback_round() {
+    let mut plan = reviewed(&[]);
+    let (_temp, _source, mut rt) = adaptive(false, plan.clone(), true, 1);
+    let mut config = rt.state.config.clone().unwrap();
+    config.max_feedback = 2;
+    rt.create(plan.clone(), config).unwrap();
+    rt.set_route("graph").unwrap();
+    rt.approve().unwrap();
+    for output in ["", "first\n<FEEDBACK>", "", "obsolete\n<FEEDBACK>"] {
+        let job = rt.jobs().unwrap().remove(0);
+        finish_shared(&mut rt, &job, output);
+    }
+    rt.drain_feedback().unwrap();
+    assert_eq!(rt.state.feedback_counts["review->owner"], 2);
+    plan.original_goal = "same work".into();
+    rt.revise_graph(plan.clone(), PlanningSummary::default())
+        .unwrap();
+    assert_eq!(rt.state.feedback_counts["review->owner"], 2);
+
+    // Both endpoints change, but only the undispatched second round is returned.
+    plan.nodes[0].task = "new implementation".into();
+    plan.nodes[1].task = "new review".into();
+    rt.revise_graph(plan, PlanningSummary::default()).unwrap();
+    let replay = rt.store.load(&rt.state.run_id).unwrap();
+    for state in [&rt.state, &replay] {
+        assert_eq!(state.feedback_counts["review->owner"], 1);
+        assert!(state.nodes["owner"].feedback_inputs.is_empty());
+    }
+    for output in ["", "new request\n<FEEDBACK>"] {
+        let job = rt.jobs().unwrap().remove(0);
+        finish_shared(&mut rt, &job, output);
+    }
+    let repair = rt.jobs().unwrap().remove(0);
+    assert_eq!(repair.task, "Feedback:\nnew request");
+    assert_eq!(rt.state.feedback_counts["review->owner"], 2);
+}
+
+fn reviewed_chain() -> Graph {
+    let mut plan = planned(
+        &["base", "owner", "review"],
+        &[],
+        &[("base", "owner"), ("owner", "review")],
+    );
+    plan.edges.push(Edge {
+        from: "review".into(),
+        to: "owner".into(),
+        feedback: true,
+    });
+    plan
+}
+
+#[test]
+fn dag_turn_changed_upstream_withdraws_an_unstarted_repair_without_spending_its_round() {
+    let (_temp, _source, mut rt) = adaptive(false, reviewed_chain(), true, 1);
+    for output in ["", "", "obsolete\n<FEEDBACK>"] {
+        let job = rt.jobs().unwrap().remove(0);
+        finish_shared(&mut rt, &job, output);
+    }
+    rt.drain_feedback().unwrap();
+    assert_eq!(rt.state.feedback_counts["review->owner"], 1);
+
+    // The changed upstream result invalidates the pending repair just like
+    // an upstream task revision, without changing any edges.
+    rt.intervene("base", "change the input").unwrap();
+    let base = rt.jobs().unwrap().remove(0);
+    assert_eq!(base.execution.node, "base");
+    finish_shared(&mut rt, &base, "changed");
+    let replay = rt.store.load(&rt.state.run_id).unwrap();
+    for state in [&rt.state, &replay] {
+        assert!(state.nodes["owner"].feedback_inputs.is_empty());
+        assert!(state.feedback_counts.is_empty());
+    }
+    for output in ["", "current\n<FEEDBACK>"] {
+        let job = rt.jobs().unwrap().remove(0);
+        finish_shared(&mut rt, &job, output);
+    }
+    let repair = rt.jobs().unwrap().remove(0);
+    assert_eq!(repair.task, "Feedback:\ncurrent");
+}
+
+#[test]
+fn dag_turn_upstream_revision_restores_repair_messages_in_order() {
+    let mut plan = reviewed_chain();
+    let (_temp, _source, mut rt) = adaptive(false, plan.clone(), true, 1);
+    for output in ["", "", "obsolete review\n<FEEDBACK>"] {
+        let job = rt.jobs().unwrap().remove(0);
+        finish_shared(&mut rt, &job, output);
+    }
+    rt.drain_feedback().unwrap();
+    let image = ImageAttachment {
+        r#type: "image".into(),
+        mime_type: "image/png".into(),
+        data: "ABCD".repeat(2048),
+        name: Some("example.png".into()),
+        original_path: None,
+    };
+    rt.intervene_with_images("owner", "match the example", Some(vec![image.clone()]))
+        .unwrap();
+    let first = rt.state.nodes["owner"].pending_messages[0].sequence;
+    let repair = rt.jobs().unwrap().remove(0);
+    assert!(repair.task.contains("obsolete review"));
+    rt.finish(&repair.execution, Err("preparation failed".into()))
+        .unwrap();
+    rt.intervene("owner", "also add tests").unwrap();
+    let second = rt.state.nodes["owner"].pending_messages[0].sequence;
+
+    plan.nodes[0].task = "new base".into();
+    rt.revise_graph(plan, PlanningSummary::default()).unwrap();
+    let replay = rt.store.load(&rt.state.run_id).unwrap();
+    for state in [&rt.state, &replay] {
+        // The repair was dispatched even though its user input was never delivered.
+        assert_eq!(state.feedback_counts["review->owner"], 1);
+        let owner = &state.nodes["owner"];
+        assert!(owner.feedback_claims.is_empty() && owner.feedback_inputs.is_empty());
+        let queue = &owner.pending_messages;
+        assert_eq!(
+            queue.iter().map(|m| m.sequence).collect::<Vec<_>>(),
+            [first, second]
+        );
+        assert_eq!(
+            queue[0].images.as_deref(),
+            Some(std::slice::from_ref(&image))
+        );
+    }
+    let base = rt.jobs().unwrap().remove(0);
+    assert_eq!(base.task, "new base");
+    finish_shared(&mut rt, &base, "");
+    let next = rt.jobs().unwrap().remove(0);
+    assert_eq!(next.execution.node, "owner");
+    assert_eq!(next.images, Some(vec![image]));
+    assert!(!next.task.contains("obsolete review"));
+    assert_eq!(next.task.matches("match the example").count(), 1);
+    assert!(
+        next.task.find("match the example").unwrap() < next.task.find("also add tests").unwrap()
+    );
+}
+
+#[test]
 fn dag_turn_partial_revision_keeps_other_verdict_but_not_failed_repair_files() {
     let mut plan = reviewed(&["owner", "review"]);
     plan.nodes.push(Node {
@@ -186,17 +324,24 @@ fn dag_turn_resolving_private_conflict_preserves_failed_handoff_across_restart()
     rt.retry_publication().unwrap();
     assert_eq!(rt.state.publication.as_ref().unwrap().heads, pinned);
     deliver_batch(&mut rt);
+    // The publication driver retires idle slots before the next dispatch.
+    rt.retire_idle_workspace_slots().unwrap();
+    assert!(path.join("resolution.txt").exists());
     assert!(source.join("a.txt").exists() && !source.join("resolution.txt").exists());
-    let mut retry = rt
-        .jobs()
-        .unwrap()
-        .into_iter()
-        .find(|j| j.execution.node == "b")
-        .unwrap();
+    let mut next = rt.jobs().unwrap();
+    let mut retry = next.remove(next.iter().position(|j| j.execution.node == "b").unwrap());
     prepare_private(&mut rt, &mut retry);
-    assert!(Path::new(&retry.execution.worktree)
-        .join("resolution.txt")
-        .exists());
+    assert_eq!(Path::new(&retry.execution.worktree), path);
+    finish_private(&mut rt, &retry, "b.txt", "");
+    finish_shared(&mut rt, &next[0], "");
+    assert!(rt.jobs().unwrap().is_empty());
+    deliver_batch(&mut rt);
+    assert!(source.join("resolution.txt").exists());
+    rt.retire_idle_workspace_slots().unwrap();
+    assert!(
+        !path.exists(),
+        "the consumed resolution must release its slot"
+    );
 }
 
 #[test]
@@ -245,6 +390,162 @@ fn dag_turn_standalone_reviewer_and_its_retry_never_reopen_feedback() {
 }
 
 #[test]
+fn dag_turn_private_history_edit_after_delivery_uses_current_source() {
+    let plan = planned(&["a"], &["a"], &[]);
+    let (_temp, source, mut rt) = adaptive(false, plan, true, 2);
+    let mut a = rt.jobs().unwrap().remove(0);
+    prepare_private(&mut rt, &mut a);
+    feedback_workspace::history(&rt, &a, &a.task);
+    assert!(!Path::new(&a.execution.worktree).join("change.txt").exists());
+    finish_private(&mut rt, &a, "change.txt", "");
+    assert!(rt.jobs().unwrap().is_empty());
+    deliver_batch(&mut rt);
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "completed");
+    assert!(source.join("change.txt").exists());
+    fs::write(source.join("later.txt"), "outside edit").unwrap();
+    rt.edit_node_message("a", &a.execution.id, &a.task, "do something else", None)
+        .unwrap();
+    let mut edit = rt.jobs().unwrap().remove(0);
+    assert!(edit.history_edit && !edit.source_direct);
+    prepare_private(&mut rt, &mut edit);
+    assert!(rt.state.is_standalone(&edit.execution));
+    let path = Path::new(&edit.execution.worktree);
+    assert!(path.join("change.txt").exists() && path.join("later.txt").exists());
+}
+
+#[test]
+fn dag_turn_edit_of_blocked_standalone_reviewer_stays_standalone() {
+    let (_temp, _source, mut rt) = adaptive(false, reviewed(&["review"]), true, 1);
+    let owner = rt.jobs().unwrap().remove(0);
+    finish_shared(&mut rt, &owner, "");
+    let mut review = rt.jobs().unwrap().remove(0);
+    prepare_private(&mut rt, &mut review);
+    finish_private(&mut rt, &review, "review.txt", "<ACCEPT>");
+    assert!(rt.jobs().unwrap().is_empty());
+    deliver_batch(&mut rt);
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "completed");
+
+    rt.intervene("review", "Explain this decision").unwrap();
+    let question = rt.jobs().unwrap().remove(0);
+    assert!(rt.state.is_standalone(&question.execution));
+    rt.finish(
+        &question.execution,
+        Err("Workspace composition blocked".into()),
+    )
+    .unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.nodes["review"].status, "blocked");
+    rt.edit_node_message(
+        "review",
+        &question.execution.id,
+        &question.task,
+        "Explain briefly",
+        None,
+    )
+    .unwrap();
+    let mut edited = rt.jobs().unwrap().remove(0);
+    assert_eq!(edited.task, "Explain briefly");
+    assert!(rt.state.is_standalone(&edited.execution));
+    assert!(!edited.feedback_source);
+    prepare_private(&mut rt, &mut edited);
+    finish_private(&mut rt, &edited, "answer.txt", "ordinary answer");
+    assert_eq!(rt.state.nodes["review"].status, "completed");
+    assert!(rt.state.pending_feedback.is_empty());
+}
+
+#[test]
+fn dag_turn_blocked_before_start_does_not_reopen_downstream_review() {
+    let (_temp, _source, mut rt) = adaptive(false, reviewed(&["owner"]), true, 2);
+    let mut owner = rt.jobs().unwrap().remove(0);
+    prepare_private(&mut rt, &mut owner);
+    finish_private(&mut rt, &owner, "owner.txt", "");
+    assert!(rt.jobs().unwrap().is_empty());
+    deliver_batch(&mut rt);
+    let review = rt.jobs().unwrap().remove(0);
+    finish_shared(&mut rt, &review, "<ACCEPT>");
+    assert!(rt.jobs().unwrap().is_empty());
+    assert_eq!(rt.state.phase, "completed");
+
+    // Admission can emit Blocked without a Started event. The last execution
+    // is the original graph task, not the queued question.
+    rt.intervene("owner", "explain the change").unwrap();
+    rt.emit(EventKind::Blocked {
+        node: "owner".into(),
+        error: "Historical environment input is unavailable".into(),
+    })
+    .unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+    rt.state = rt.store.load(&rt.state.run_id).unwrap();
+    rt.intervene("review", "explain the verdict").unwrap();
+    let mut next = rt.jobs().unwrap();
+    assert_eq!(next.len(), 1);
+    let reply = next.remove(0);
+    assert_eq!(reply.execution.node, "review");
+    assert!(!reply.feedback_source && rt.state.is_standalone(&reply.execution));
+    assert_eq!(rt.state.nodes["owner"].status, "blocked");
+}
+
+#[test]
+fn dag_turn_paused_questions_keep_their_own_recovery_after_merger_failure() {
+    let (_temp, _source, mut rt) = adaptive(false, reviewed(&["review"]), true, 2);
+    let owner = rt.jobs().unwrap().remove(0);
+    finish_shared(&mut rt, &owner, "");
+    let mut review = rt.jobs().unwrap().remove(0);
+    prepare_private(&mut rt, &mut review);
+    finish_private(&mut rt, &review, "review.txt", "<ACCEPT>");
+    assert!(rt.jobs().unwrap().is_empty());
+    deliver_batch(&mut rt);
+    assert!(rt.jobs().unwrap().is_empty());
+
+    rt.intervene("owner", "Explain the implementation").unwrap();
+    let parent = rt.jobs().unwrap().remove(0);
+    rt.pause(true).unwrap();
+    rt.intervene("review", "Explain the review").unwrap();
+    rt.resume_scheduling().unwrap();
+    // The new private checkout still needs a quiet source to capture.
+    assert!(rt.jobs().unwrap().is_empty());
+    rt.finish(&parent.execution, Err("provider failure".into()))
+        .unwrap();
+    let question = rt.jobs().unwrap().remove(0);
+    assert!(rt.state.is_standalone(&question.execution));
+    assert!(!question.feedback_source && question.parent_heads.is_empty());
+    rt.finish(
+        &question.execution,
+        Err("Workspace composition blocked".into()),
+    )
+    .unwrap();
+    let merger = Execution {
+        id: Uuid::new_v4().to_string(),
+        node: "merge:review".into(),
+        ..question.execution.clone()
+    };
+    rt.emit(EventKind::MergerStarted {
+        execution: merger.clone(),
+    })
+    .unwrap();
+    rt.emit(EventKind::MergerFailed {
+        execution_id: merger.id,
+        error: "conflict".into(),
+        output_bytes: 0,
+        metrics: None,
+    })
+    .unwrap();
+    assert!(rt.jobs().unwrap().is_empty());
+    let replay = rt.store.load(&rt.state.run_id).unwrap();
+    for state in [&rt.state, &replay] {
+        assert!(state.node_has_own_blocked_failure("review"));
+        assert!(state.can_resume_node("review"));
+    }
+    rt.resume_node("review").unwrap();
+    let retry = rt.jobs().unwrap().remove(0);
+    assert!(!retry.feedback_source && retry.parent_heads.is_empty());
+    assert!(rt.state.is_standalone(&retry.execution));
+    assert_eq!(rt.state.nodes["owner"].status, "failed");
+}
+
+#[test]
 fn dag_turn_overlapping_private_and_shared_followups_stay_standalone() {
     let plan = planned(
         &["owner", "child", "other"],
@@ -268,6 +569,8 @@ fn dag_turn_overlapping_private_and_shared_followups_stay_standalone() {
     let mut first = rt.jobs().unwrap().remove(0);
     prepare_private(&mut rt, &mut first);
     assert_eq!(rt.state.phase, "followup");
+    rt.pause(true).unwrap();
+    rt.resume_scheduling().unwrap();
     rt.intervene("owner", "shared question").unwrap();
     let second = rt.jobs().unwrap().remove(0);
     assert!(rt.state.is_standalone(&second.execution));

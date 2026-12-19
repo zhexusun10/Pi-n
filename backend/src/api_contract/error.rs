@@ -110,6 +110,7 @@ impl From<ExecutionFailure> for ApiError {
     fn from(failure: ExecutionFailure) -> Self {
         let code = match failure.kind() {
             FailureKind::WorkspaceConflict
+            | FailureKind::UpstreamBlocked
             | FailureKind::WorkspaceDisk
             | FailureKind::UserPaused
             | FailureKind::UserStopped => ErrorCode::Conflict,

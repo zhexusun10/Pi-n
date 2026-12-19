@@ -75,7 +75,7 @@ pub(super) fn poll_snapshot(Request { service, body }: Request<'_>) -> ApiResult
         }
         Some(value)
     };
-    value(SnapshotPollResponse {
+    run_queries::poll_reply(SnapshotPollResponse {
         version,
         snapshot,
         delta,
@@ -96,27 +96,33 @@ pub(super) fn read_snapshot(r: Request<'_>) -> ApiResult<Value> {
     }
     let Request { service, body } = r;
     let run_id = body.get("runId").and_then(serde_json::Value::as_str);
-    let captured = match service.runtime.try_lock() {
+    // Pair a version only with bytes captured under that exact runtime lock.
+    // A contended read still returns plain durable metadata, never a live cursor.
+    let versioned = body["withVersion"] == true && run_id.is_some_and(|id| !id.is_empty());
+    let (captured, version) = match service.runtime.try_lock() {
         Ok(runtime) => {
             if let Some(id) = run_id.filter(|id| runtime.state.run_id != *id) {
                 drop(runtime);
                 return durable_snapshot_metadata(id, service);
             }
-            runtime.browser_metadata().map_err(ApiError::internal)?
+            (runtime.browser_metadata().map_err(ApiError::internal)?,
+                versioned.then(|| runtime.snapshot_version()))
         }
         Err(std::sync::TryLockError::WouldBlock) => {
             if let Some(id) = run_id {
                 return durable_snapshot_metadata(id, service);
             }
-            service
-                .runtime
-                .lock()?
-                .browser_metadata()
-                .map_err(ApiError::internal)?
+            (service.runtime.lock()?.browser_metadata().map_err(ApiError::internal)?, None)
         }
         Err(error) => return Err(ApiError::internal(error)),
     };
-    Ok(Arc::unwrap_or_clone(captured))
+    let snapshot = Arc::unwrap_or_clone(captured);
+    if let (Some(version), Some(id)) = (version, run_id) {
+        return run_queries::poll_reply(crate::api_contract::SnapshotPollResponse {
+            version, snapshot: Some(snapshot), delta: None, activity: run_activity(id), busy: None,
+        });
+    }
+    Ok(snapshot)
 }
 
 pub(super) fn read_history(r: Request<'_>) -> ApiResult<Value> {
@@ -137,12 +143,8 @@ pub(super) fn read_history(r: Request<'_>) -> ApiResult<Value> {
 }
 
 pub(super) fn extensions(request: Request<'_>) -> ApiResult<Value> {
-    let changed = matches!(
-        request.body["operation"].as_str(),
-        Some("set_enabled" | "configure_web_search")
-    );
-    let result = crate::pi_extensions::request(request.body)?;
-    if changed {
+    let (result, runtime_changed) = crate::pi_extensions::request(request.body)?;
+    if runtime_changed {
         crate::engine::invalidate_runtime_resources();
         #[cfg(not(feature = "fixture"))]
         warm_selected_engines(request.service);

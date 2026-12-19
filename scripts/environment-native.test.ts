@@ -13,7 +13,7 @@ import type { AddressInfo } from 'node:net';
 import { once } from 'node:events';
 import { venvCreationCommand } from './fixtures/environment-native.mjs';
 import { removeSandboxMasks } from './fixtures/sandbox-masks.mjs';
-import { privateGraph, readCurrentLaunch } from './fixtures/current-run.mjs';
+import { readCurrentLaunch } from './fixtures/current-run.mjs';
 
 const root = resolve('.');
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -175,9 +175,10 @@ test('native managed environment: install once, real Pi tools, editable/launcher
         const create = ml ? '' : conda ? `eval "$(conda shell.bash hook)" && conda create --prefix ${venv} --offline --yes --copy ${condaPackages.map(quote).join(' ')} && ` : venvCreationCommand(python, venv) + ' && ';
         if (prompt.includes('RETRY_BACKGROUND') || prompt.includes('B_AFTER_RETRY')) command = 'python -c ' + quote("import pathlib,os; assert (pathlib.Path(os.environ['HOME']).parent/'.venv/background-partial').read_text()=='partial'; print('RETRY_KEPT_CREATED_ENV')");
         else if (prompt.includes('SOURCE_FOLLOWUP')) command = 'node -e ' + quote("require('node:fs').writeFileSync('source-followup.json',JSON.stringify({cwd:process.cwd()})); console.log('SOURCE_FOLLOWUP_COMPLETED')");
+        else if (prompt.includes('SOURCE_PREPARE')) command = 'printf prepared > source-input.txt';
         else if (prompt.includes('NO_ENVIRONMENT')) command = 'node -e ' + quote("require('node:fs').writeFileSync('.env','ORDINARY=1'); require('node:fs').writeFileSync('environment.yml','name: declaration-only\\n'); console.log('NO_ENVIRONMENT_NEEDED')");
         else if (prompt.includes('BACKGROUND_WRITER')) command = create + activate + 'python -c ' + quote("import sys; print('BACKGROUND_ENV_CREATED',sys.executable)");
-        else if (prompt.includes('A_CREATE')) command = create + activate + pipEnvironment + 'python -m pip install --no-index --no-build-isolation -e . && pip --version && python -c ' + quote("import sys,pathlib,os; assert sys.prefix == str(pathlib.Path(os.environ['HOME']).parent/'.venv'); assert not os.environ.get('PYTHONHOME'); assert 'outer-poison' not in os.environ.get('PATH',''); print(sys.executable)");
+        else if (prompt.includes('A_CREATE')) command = create + activate + pipEnvironment + 'python -m pip install --no-index --no-build-isolation -e . && pip --version && python -c ' + quote("import sys,pathlib,os; assert pathlib.Path('source-input.txt').read_text() == 'prepared'; assert sys.prefix == str(pathlib.Path(os.environ['HOME']).parent/'.venv'); assert not os.environ.get('PYTHONHOME'); assert 'outer-poison' not in os.environ.get('PATH',''); print(sys.executable)");
         else if (prompt.includes('B_USE')) command = 'envcheck && python -c ' + quote("import sysconfig,pathlib; pathlib.Path(sysconfig.get_paths()['purelib'],'native_dependency.py').write_text('VERSION=2\\n')");
         else if (prompt.includes('C_USE')) command = 'envcheck && python -c ' + quote("import native_dependency,pathlib,json,sys; assert native_dependency.VERSION==2; pathlib.Path('reports').mkdir(exist_ok=True); pathlib.Path('reports/C.json').write_text(json.dumps({'version':2,'prefix':sys.prefix}))");
         else throw new Error(`Unexpected prompt ${prompt}`);
@@ -278,8 +279,13 @@ test('native managed environment: install once, real Pi tools, editable/launcher
       launch: { entry: windows ? (ml ? '{workspace}/.venv/python.exe' : '{workspace}/.venv/Scripts/python.exe') : '{workspace}/.venv/bin/python',
         path: [windows ? (ml ? '{workspace}/.venv' : '{workspace}/.venv/Scripts') : '{workspace}/.venv/bin', ...(windows && ml ? ['{workspace}/.venv/Scripts', '{workspace}/.venv/Library/bin'] : []), ...toolPaths], shell,
         variables: { PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', HOME: '{workspace}/.agent-home', USERPROFILE: '{workspace}/.agent-home', VIRTUAL_ENV: '{workspace}/.venv', PYTHONPYCACHEPREFIX: '{workspace}/.runtime-cache/pycache' }, inherit: [], hook } };
-    const graph = { originalGoal: 'native ML environment contract', nodes: [{ id: 'A', task: 'A_CREATE' }, { id: 'B', task: 'B_USE' }, { id: 'C', task: 'C_USE' }],
-      edges: [{ from: 'A', to: 'B', feedback: false }, { from: 'B', to: 'C', feedback: false }] };
+    const graph = { originalGoal: 'native ML environment contract', nodes: [
+      { id: 'source', task: 'SOURCE_PREPARE', isolatedWorkspace: false },
+      { id: 'A', task: 'A_CREATE', isolatedWorkspace: true },
+      { id: 'B', task: 'B_USE', isolatedWorkspace: true },
+      { id: 'C', task: 'C_USE', isolatedWorkspace: true },
+    ], edges: [{ from: 'source', to: 'A', feedback: false },
+      { from: 'A', to: 'B', feedback: false }, { from: 'B', to: 'C', feedback: false }] };
     // Normal acceptance exercises backend admission with no policy supplied by
     // the client. The ML profile additionally covers the saved-policy boundary;
     // automatic Conda/device policy discovery remains separately unaccepted.
@@ -287,9 +293,9 @@ test('native managed environment: install once, real Pi tools, editable/launcher
     // harness; here it would reach the environment actuator model, which only
     // understands environment tasks, so this Run opts out of it explicitly.
     const config = { repository: source, model: 'environment-test/native', thinkingLevel: 'off', maxParallel: 4, maxFeedback: 1, postTaskReview: false, ...(ml ? { environment } : {}) };
-    // The controlled current batch keeps its dependency chain private so E/L
-    // inheritance is exercised before ordinary source follow-ups begin.
-    const saved = await privateGraph(api, data, { graph, config });
+    const saved = await api('save_graph', { graph, config });
+    assert.equal(saved.phase, 'awaiting_approval');
+    assert.deepEqual(saved.graph.nodes, graph.nodes);
     if (!ml) assert.equal(saved.environmentPolicy, 'automatic-pending');
     const runId = saved.runId;
     const progress = ml ? setInterval(() => {
@@ -305,7 +311,13 @@ test('native managed environment: install once, real Pi tools, editable/launcher
     }, 'native environment execution');
     const initial = await settled(); stage('initial-completed');
     const initialWallMs = Date.now() - started;
-    assert.equal(initial.executions.length, 3);
+    assert.deepEqual(initial.executions.map((execution: any) => execution.node), ['source', 'A', 'B', 'C']);
+    const [shared, ...chain] = initial.executions;
+    assert.equal(await realpath(shared.worktree), await realpath(source));
+    assert.equal(shared.after, '');
+    assert.ok(shared.input == null && shared.result == null);
+    assert.equal(initial.events.filter((event: any) => event.type === 'publication_started').length, 1);
+    assert.ok(initial.publication.heads.includes(chain[2].after));
     if (!ml) {
       assert.equal(initial.environmentPolicy, 'automatic-lazy');
       assert.deepEqual(initial.config.environment.initialize, []);
@@ -315,14 +327,15 @@ test('native managed environment: install once, real Pi tools, editable/launcher
       assert.equal(initial.config.environment.layout, 'fixed');
       assert.equal(initial.config.environment.importSource, false);
     }
-    const workspace = initial.executions[0].worktree;
+    const workspace = chain[0].worktree;
+    assert.notEqual(await realpath(workspace), await realpath(source));
     if (!ml) {
       const launch = (ref: string) => readCurrentLaunch(join(data, 'environments', runId, 'launches', `${ref}.json`));
-      assert.equal((await launch(initial.executions[0].input.launchRef)).environment, undefined, 'A starts empty');
-      assert.equal((await launch(initial.executions[0].result.launchRef)).environment.kind, conda ? 'conda' : 'venv');
+      assert.equal((await launch(chain[0].input.launchRef)).environment, undefined, 'A starts empty');
+      assert.equal((await launch(chain[0].result.launchRef)).environment.kind, conda ? 'conda' : 'venv');
     }
-    assert.ok(initial.executions.every((execution: any) => execution.worktree === workspace));
-    assert.equal(initial.executions[1].result.environmentRef, initial.executions[2].result.environmentRef, 'declared pycache does not fork E');
+    assert.ok(chain.every(execution => execution.worktree === workspace));
+    assert.equal(chain[1].result.environmentRef, chain[2].result.environmentRef, 'declared pycache does not fork E');
     assert.equal(commands.filter(command => command.includes('pip install')).length, 1);
     assert.equal((await readFile(join(source, 'ml_probe.py'), 'utf8')).replaceAll('\r\n', '\n'), code('C'));
     assert.equal(JSON.parse(await readFile(join(source, 'reports/C.json'), 'utf8')).version, 2);
@@ -331,7 +344,7 @@ test('native managed environment: install once, real Pi tools, editable/launcher
     assert.equal(await realpath(proof.cwd), await realpath(workspace));
     assert.equal(await realpath(proof.prefix), await realpath(venvPath(workspace)));
     if (ml) {
-      for (const execution of initial.executions) {
+      for (const execution of chain) {
         const proof = JSON.parse(await readFile(join(data, 'environments', runId, 'proofs', execution.result.generation, 'accelerator.json'), 'utf8'));
         assert.equal(proof.backend, 'cuda'); assert.equal(proof.runtime, '12.8');
         assert.equal(proof.framework, '2.8.0+cu128');
@@ -344,7 +357,7 @@ test('native managed environment: install once, real Pi tools, editable/launcher
     const modified = await api('launch_result', { runId, args: ['-c', "import native_dependency,ml_probe,sysconfig,pathlib; assert native_dependency.VERSION==2; assert ml_probe.VALUE=='C'; assert pathlib.Path('reports/C.json').exists(); pathlib.Path(sysconfig.get_paths()['purelib'],'native_dependency.py').write_text('VERSION=3\\n'); print('CURRENT_ENVIRONMENT_UPDATED')"] });
     assert.match(modified.output, /CURRENT_ENVIRONMENT_UPDATED/);
     const current = await settled();
-    for (let i = 0; i < 3; i++) assert.deepEqual(current.executions[i].result, old[i]);
+    assert.deepEqual(current.executions.map((execution: any) => execution.result), old);
     const resultArgs = ml ? ['-c', "import json,torch; assert torch.cuda.is_available() and torch.version.cuda and torch.version.hip is None; x=torch.arange(4096,device='cuda',dtype=torch.float32); w=torch.tensor(0.25,device='cuda',requires_grad=True); loss=(x*w).sin().mean(); loss.backward(); torch.cuda.synchronize(); assert w.grad is not None; print(json.dumps({'device':torch.cuda.get_device_name(0),'cuda':torch.version.cuda,'loss':loss.item(),'gradient':w.grad.item()}))"]
       : ['-c', "import native_dependency,ml_probe; assert native_dependency.VERSION==3; ml_probe.main()"];
     stage('result-launch-start');
@@ -381,14 +394,18 @@ test('native managed environment: install once, real Pi tools, editable/launcher
     assert.deepEqual(failed.nodes.C.result, stateBeforeCancel);
     const retry = await api('launch_result', { runId, args: ['-c', "import pathlib; assert pathlib.Path('reports/result-started').read_text()=='partial'; print('RETRY_KEPT_PARTIAL')"] });
     assert.match(retry.output, /RETRY_KEPT_PARTIAL/); await settled();
-    await api('control', { runId, action: 'intervene', node: 'A', instruction: 'SOURCE_FOLLOWUP' });
+    await api('control', { runId, action: 'intervene', node: 'source', instruction: 'SOURCE_FOLLOWUP' });
     const followup = await settled();
+    assert.equal(followup.executions.length, initial.executions.length + 1, 'a standalone question leaves the private chain complete');
+    assert.equal(followup.executions.at(-1).node, 'source');
     assert.equal(await realpath(followup.executions.at(-1).worktree), await realpath(source));
     assert.ok(followup.executions.at(-1).result == null, 'source follow-up does not adopt private E/L');
     assert.equal(await realpath(JSON.parse(await readFile(join(source, 'source-followup.json'), 'utf8')).cwd), await realpath(source));
-    for (let i = 0; i < 3; i++) assert.deepEqual(followup.executions[i].result, old[i]);
+    assert.deepEqual(followup.executions.slice(0, -1).map((execution: any) => execution.result), old);
     const backgroundRun = async (task: string) => {
-      const run = await privateGraph(api, data, { graph: { originalGoal: 'native drain boundary', nodes: [{ id: 'writer', task }, { id: 'downstream', task: 'B_AFTER_RETRY' }], edges: [{ from: 'writer', to: 'downstream', feedback: false }] }, config });
+      const run = await api('save_graph', { graph: { originalGoal: 'native drain boundary', nodes: [
+        { id: 'writer', task, isolatedWorkspace: true }, { id: 'downstream', task: 'B_AFTER_RETRY', isolatedWorkspace: true },
+      ], edges: [{ from: 'writer', to: 'downstream', feedback: false }] }, config });
       await api('control', { runId: run.runId, action: 'approve' });
       return run;
     };
@@ -482,7 +499,8 @@ test('native managed environment: install once, real Pi tools, editable/launcher
       await writeFile(join(plain, 'README.md'), 'An ordinary project without a business environment.\n');
       execFileSync('git', ['add', 'README.md'], { cwd: plain });
       execFileSync('git', ['-c', 'core.hooksPath=' + (process.platform === 'win32' ? 'NUL' : '/dev/null'), '-c', 'commit.gpgsign=false', '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'plain baseline'], { cwd: plain });
-      const empty = await privateGraph(api, data, { graph: { originalGoal: 'No environment needed', nodes: [{ id: 'plain', task: 'NO_ENVIRONMENT' }], edges: [] }, config: { ...config, repository: plain } });
+      const empty = await api('save_graph', { graph: { originalGoal: 'No environment needed',
+        nodes: [{ id: 'plain', task: 'NO_ENVIRONMENT', isolatedWorkspace: true }], edges: [] }, config: { ...config, repository: plain } });
       await api('control', { runId: empty.runId, action: 'approve' });
       const completed = await until(async () => {
         const state = await api('snapshot', { runId: empty.runId });

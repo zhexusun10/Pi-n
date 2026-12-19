@@ -62,7 +62,6 @@ async function openApp(handler, language = "en", reducedMotion = "reduce", testB
       list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] },
       provider_auth: { providers: [{ id: "test", name: "Test", configured: true, methods: [] }], models: [], warning: null },
       pi_extensions: { globalDirectory: "mock", extensions: [] },
-      environment_capabilities: { platform: "windows", arch: "x86_64", nativeWorkspace: true },
       get_file_changes: { runId: body.runId, executionId: null, executionIds: null, summary: { files: [], totalFiles: 0, addedCount: 0, modifiedCount: 0, deletedCount: 0, renamedCount: 0, totalAdditions: 0, totalDeletions: 0, isRunning: false } },
     };
     if (!Object.hasOwn(defaults, command)) errors.push(`Unexpected API: ${command}`);
@@ -976,7 +975,6 @@ test("sidebar scrollbars reveal before the resize handle and workbench hover sta
     ` });
     for (const selector of [".projects-list", ".runs-list", ".initial-query-scroll"]) {
       const workbench = selector === ".initial-query-scroll";
-      if (workbench) await page.locator(".app-shell").evaluate(el => el.classList.add("is-tauri-macos"));
       const scroller = page.locator(selector);
       const { left, right, y, width, gutter, thumbWidth, capRadius } = await scroller.evaluate(el => {
         const rect = el.getBoundingClientRect();
@@ -1003,6 +1001,20 @@ test("sidebar scrollbars reveal before the resize handle and workbench hover sta
       await page.mouse.move(right - 20, y);
       if (workbench) {
         assert.equal(await paint(), hidden, "workbench reveal stays in the right margin");
+        const box = await scroller.boundingBox();
+        // Reproduce a stale transparent scrollbar color in both the web client and WKWebView.
+        await scroller.evaluate(el => el.style.setProperty("--edge-scrollbar-color", "transparent"));
+        for (const macOS of [false, true]) {
+          await page.locator(".app-shell").evaluate((el, mac) => el.classList.toggle("is-tauri-macos", mac), macOS);
+          for (const offset of [12, box.height / 2, box.height - 12]) {
+            await page.mouse.move(right - gutter / 2, box.y + offset);
+            const label = `${macOS ? "macOS" : "web"} track at y=${offset}`;
+            assert.ok(!beforeHover.equals(await track()), `${label} reveals the thumb on direct entry`);
+            await page.mouse.move(right - 30, box.y + offset);
+            assert.ok(beforeHover.equals(await track()), `${label} hides on exit`);
+          }
+        }
+        await scroller.evaluate(el => el.style.removeProperty("--edge-scrollbar-color"));
         // WKWebView may consume pointer movement on the native track itself.
         await page.mouse.move(right - gutter - 6, y);
         assert.ok(!beforeHover.equals(await track()), "approaching the workbench edge paints the thumb without clicking");
@@ -1047,7 +1059,18 @@ test("sidebar scrollbars reveal before the resize handle and workbench hover sta
       await page.mouse.move(right - 30, y);
       assert.equal(await paint(), hidden, `${selector} leaves the reveal area`);
       assert.ok(beforeHover.equals(await track()), `${selector} hides when returning to content`);
-      if (!workbench) {
+      if (workbench) {
+        const { top, center } = await scroller.evaluate(el => ({
+          top: el.scrollTop,
+          center: el.getBoundingClientRect().top + (el.scrollTop + el.clientHeight / 2) * el.clientHeight / el.scrollHeight,
+        }));
+        await page.mouse.move(right - gutter / 2, center);
+        await page.mouse.down();
+        await page.mouse.move(right - gutter / 2, center + (center > y ? -60 : 60), { steps: 5 });
+        await page.mouse.up();
+        await expect.poll(() => scroller.evaluate(el => el.scrollTop), { message: "the revealed thumb supports native dragging" })
+          .not.toBe(top);
+      } else {
         await page.mouse.move(right - gutter / 2, (await scroller.boundingBox()).y + 12);
         assert.ok(!beforeHover.equals(await track()), `${selector} reveals again over the thumb`);
         // Simulate WebKit retaining the last inherited color when leaving the native thumb.
@@ -2190,11 +2213,10 @@ test("adding workspace and conversation cards opens space smoothly without opaci
   let releasePlanning;
   const planningGate = new Promise(resolve => { releasePlanning = resolve; });
   try {
-    await context.addInitScript(({ config }) => {
+    await context.addInitScript(() => {
       localStorage.setItem("pi_n_language_v1", "en");
       localStorage.setItem("pi_n_projects", JSON.stringify([]));
-      localStorage.setItem("pi_n_config", JSON.stringify({ ...config, repository: "" }));
-    }, { config });
+    });
     await context.route("**/api/*", async route => {
       const command = new URL(route.request().url()).pathname.slice(5);
       const body = route.request().postDataJSON();
@@ -2221,7 +2243,6 @@ test("adding workspace and conversation cards opens space smoothly without opaci
         list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] },
         provider_auth: { providers: [{ id: "test", name: "Test", configured: true, methods: [] }], models: [], warning: null },
         pi_extensions: { globalDirectory: "mock", extensions: [] },
-        environment_capabilities: { platform: "darwin", arch: "arm64", nativeWorkspace: true },
         composer_command: { instance: "i", commands: [] },
         get_planning_output: { content: "", startOffset: 0, nextOffset: 0, totalBytes: 0, complete: true, running: false },
         get_execution_output: { content: "", startOffset: 0, nextOffset: 0, totalBytes: 0, complete: true, running: false },
@@ -2339,7 +2360,7 @@ for (const reducedMotion of ["no-preference"]) {
     const ws2 = "/mock/ws-beta";
     const wsConfig = { ...config, repository: ws1 };
     try {
-      await context.addInitScript(({ ws1, ws2, wsConfig }) => {
+      await context.addInitScript(({ ws1, ws2 }) => {
         if (localStorage.getItem("__archive_test_seeded")) return;
         localStorage.setItem("__archive_test_seeded", "1");
         localStorage.setItem("pi_n_language_v1", "en");
@@ -2347,8 +2368,7 @@ for (const reducedMotion of ["no-preference"]) {
           { id: ws1, path: ws1, name: "Alpha", branch: "main", clean: true, lastOpened: 200 },
           { id: ws2, path: ws2, name: "Beta", branch: "main", clean: true, lastOpened: 100 },
         ]));
-        localStorage.setItem("pi_n_config", JSON.stringify(wsConfig));
-      }, { ws1, ws2, wsConfig });
+      }, { ws1, ws2 });
       await context.route("**/api/*", async route => {
         const command = new URL(route.request().url()).pathname.slice(5);
         const body = route.request().postDataJSON();
@@ -2377,7 +2397,6 @@ for (const reducedMotion of ["no-preference"]) {
           list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] },
           provider_auth: { providers: [{ id: "test", name: "Test", configured: true, methods: [] }], models: [], warning: null },
           pi_extensions: { globalDirectory: "mock", extensions: [] },
-          environment_capabilities: { platform: "darwin", arch: "arm64", nativeWorkspace: true },
           composer_command: { instance: "i", commands: [] },
           get_planning_output: { content: "", startOffset: 0, nextOffset: 0, totalBytes: 0, complete: true, running: false },
           get_execution_output: { content: "", startOffset: 0, nextOffset: 0, totalBytes: 0, complete: true, running: false },
@@ -2587,11 +2606,10 @@ test("accepted serial and graph follow-ups move conversations to the top without
     { updatedAt: yesterday.getTime(), runId: "conv-1", repository, title: "Oldest serial conversation", phase: "completed", planType: "serial" },
   ];
   try {
-    await context.addInitScript(({ repository, config }) => {
+    await context.addInitScript(({ repository }) => {
       localStorage.setItem("pi_n_language_v1", "en");
       localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "Repo", branch: "main", clean: true, lastOpened: 1 }]));
-      localStorage.setItem("pi_n_config", JSON.stringify(config));
-    }, { repository, config });
+    }, { repository });
     await context.route("**/api/*", async route => {
       const command = new URL(route.request().url()).pathname.slice(5);
       const body = route.request().postDataJSON();
@@ -2625,7 +2643,6 @@ test("accepted serial and graph follow-ups move conversations to the top without
         list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] },
         provider_auth: { providers: [{ id: "test", name: "Test", configured: true, methods: [] }], models: [], warning: null },
         pi_extensions: { globalDirectory: "mock", extensions: [] },
-        environment_capabilities: { platform: "darwin", arch: "arm64", nativeWorkspace: true },
         composer_command: { instance: "i", commands: [] },
         get_planning_output: { runId: body?.runId ?? "", planningId: body?.planningId ?? "", role: "planner", content: "", startOffset: 0, nextOffset: 0, totalBytes: 0, complete: true, running: false },
         get_execution_output: { runId: body?.runId ?? "", executionId: body?.executionId ?? "", content: "", startOffset: 0, nextOffset: 0, totalBytes: 0, complete: true, running: false, status: "completed" },
@@ -2891,15 +2908,14 @@ test("conversations can be pinned with customizable dot colors, stay above new c
   }]));
   let newRunCounter = 0;
   try {
-    await context.addInitScript(({ ws, wsConfig }) => {
+    await context.addInitScript(({ ws }) => {
       if (localStorage.getItem("__pin_test_seeded")) return;
       localStorage.setItem("__pin_test_seeded", "1");
       localStorage.setItem("pi_n_language_v1", "en");
       localStorage.setItem("pi_n_projects", JSON.stringify([
         { id: ws, path: ws, name: "Pin Repo", branch: "main", clean: true, lastOpened: 10 },
       ]));
-      localStorage.setItem("pi_n_config", JSON.stringify(wsConfig));
-    }, { ws, wsConfig });
+    }, { ws });
     await context.route("**/api/*", async route => {
       const command = new URL(route.request().url()).pathname.slice(5);
       const body = route.request().postDataJSON();
@@ -2938,7 +2954,6 @@ test("conversations can be pinned with customizable dot colors, stay above new c
         list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] },
         provider_auth: { providers: [{ id: "test", name: "Test", configured: true, methods: [] }], models: [], warning: null },
         pi_extensions: { globalDirectory: "mock", extensions: [] },
-        environment_capabilities: { platform: "darwin", arch: "arm64", nativeWorkspace: true },
         composer_command: { instance: "i", commands: [] },
         get_planning_output: { runId: body?.runId ?? "", planningId: body?.planningId ?? "", role: "planner", content: "", startOffset: 0, nextOffset: 0, totalBytes: 0, complete: true, running: false },
         get_execution_output: { runId: body?.runId ?? "", executionId: body?.executionId ?? "", content: "", startOffset: 0, nextOffset: 0, totalBytes: 0, complete: true, running: false, status: "completed" },
@@ -3158,7 +3173,7 @@ test("workspace and conversation cards can be reordered by dragging without acci
     );
   };
   try {
-    await context.addInitScript(({ ws1, ws2, ws3, wsConfig }) => {
+    await context.addInitScript(({ ws1, ws2, ws3 }) => {
       if (localStorage.getItem("__drag_test_seeded")) return;
       localStorage.setItem("__drag_test_seeded", "1");
       localStorage.setItem("pi_n_language_v1", "en");
@@ -3167,10 +3182,9 @@ test("workspace and conversation cards can be reordered by dragging without acci
         { id: ws2, path: ws2, name: "Beta", branch: "main", clean: true, lastOpened: 200 },
         { id: ws3, path: ws3, name: "Gamma", branch: "main", clean: true, lastOpened: 100 },
       ]));
-      localStorage.setItem("pi_n_config", JSON.stringify(wsConfig));
       localStorage.setItem("pi-n-format-1:/mock:pi_n_pinned_runs", JSON.stringify({ p1: "blue", p2: "yellow" }));
       localStorage.setItem("pi-n-format-1:/mock:pi_n_workspace_run_order", JSON.stringify({ [ws1]: ["p1", "p2", "u1", "u2"] }));
-    }, { ws1, ws2, ws3, wsConfig });
+    }, { ws1, ws2, ws3 });
     await context.route("**/api/*", async route => {
       const command = new URL(route.request().url()).pathname.slice(5);
       const body = route.request().postDataJSON();
@@ -3183,7 +3197,6 @@ test("workspace and conversation cards can be reordered by dragging without acci
         list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] },
         provider_auth: { providers: [{ id: "test", name: "Test", configured: true, methods: [] }], models: [], warning: null },
         pi_extensions: { globalDirectory: "mock", extensions: [] },
-        environment_capabilities: { platform: "darwin", arch: "arm64", nativeWorkspace: true },
         get_file_changes: { runId: body?.runId, executionId: null, executionIds: null, summary: { files: [], totalFiles: 0, addedCount: 0, modifiedCount: 0, deletedCount: 0, renamedCount: 0, totalAdditions: 0, totalDeletions: 0, isRunning: false } },
       };
       if (!Object.hasOwn(defaults, command)) errors.push(`Unexpected API: ${command}`);

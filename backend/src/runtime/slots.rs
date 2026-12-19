@@ -227,7 +227,6 @@ impl Runtime {
             .find(|path| !self.allocation_workspace_reserved(path, None))
     }
 
-    /// Keep only live worker workspaces and the just-completed handoff workspace.
     /// Git refs and commits are durable; a physical slot is still retained
     /// while it is needed by an active writer, feedback request, or recovery.
     /// Atomically parks stale slots under `.reclaim-*` so heavy tree deletion

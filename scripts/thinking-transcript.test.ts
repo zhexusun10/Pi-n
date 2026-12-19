@@ -180,7 +180,7 @@ test("session JSONL toolCall and toolResult records replay as tool cards", () =>
   assert.doesNotMatch(html, /\{"type":"message"/);
 });
 
-test("Code Mode retains nested calls and distinguishes handled failures from a failed script", () => {
+test("Code Mode shows handled failures as errors without changing the recorded script status", () => {
   const parent = { toolName: "codemode", toolCallId: "script" };
   const child = { toolName: "read", toolCallId: "script/1", parentToolCallId: "script" };
   const calls = [{ status: "ok", args: "PRIVATE_ARGS" }, { status: "error" }, { status: "cancelled" }];
@@ -207,7 +207,10 @@ test("Code Mode retains nested calls and distinguishes handled failures from a f
   const html = card(items[0]);
   assert.ok(html.includes(t("{0} 次子调用", 3)));
   assert.ok(html.includes(t("{0} 次失败或取消", 2)));
-  assert.match(html, /tool-status warning/);
+  assert.match(html, /tool-call-card codemode error/);
+  assert.match(html, /tool-status error/);
+  assert.ok(html.includes(`<span>${t("失败")}</span>`));
+  assert.doesNotMatch(html, /tool-status (warning|success)/);
   assert.match(html, /0.5s/);
   assert.match(html, /const n = 1;\nreturn n/);
 
@@ -233,6 +236,11 @@ test("Code Mode groups interleaved nested cards without mutating parsed rows or 
   assert.deepEqual(grouped.map(row => row.id), ["card-a", "d", "card-b"]);
   assert.deepEqual(grouped[0].codeModeChildren, [read, third]);
   assert.equal(grouped[0].codeModeChildren?.[0], read);
+  const html = renderToStaticMarkup(createElement(ToolCallCard, { item: grouped[0], expanded: true }));
+  assert.match(html, /tool-call-card codemode error/);
+  assert.match(html, /tool-call-card file error nested-call/);
+  assert.equal(html.match(/tool-status error/g)?.length, 2);
+  assert.doesNotMatch(html, /tool-status warning/);
   assert.equal(grouped[1], direct);
   assert.deepEqual(grouped[2].codeModeChildren, [second]);
   assert.equal(a.codeModeChildren, undefined);
@@ -273,6 +281,8 @@ test("Code Mode summarizes activity and keeps handled failures on the script car
   assert.doesNotMatch(preview, /@options/);
   assert.ok(preview.includes(t("{0} 次运行中", 1)));
   assert.ok(preview.includes(t("{0} 次失败或取消", 1)));
+  assert.match(preview, /tool-call-card codemode running/);
+  assert.doesNotMatch(preview, /tool-status error/, "an unfinished script has no terminal verdict yet");
   const open = card(true);
   assert.equal(toolCount(open), 11);
   assert.match(open, /24 ms/);

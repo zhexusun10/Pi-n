@@ -425,6 +425,9 @@ fn codemode_call_summary(details: &Value, has_child_events: bool) -> Option<Valu
     let mut summary = json!({ "total": total, "failed": failed });
     let mut issues = Vec::new();
     let mut remaining = DISPLAY_TOOL_PREVIEW_BYTES;
+    // Older hidden stop records contain unfiltered child errors. Do not
+    // copy them into a fork. Existing display events keep their diagnostics.
+    let include_errors = has_child_events || details["backgroundStatus"] != "stopped";
     for (index, call) in records.into_iter().flatten().enumerate() {
         if issues.len() >= 256 || issues.len() as u64 >= failed {
             break;
@@ -444,7 +447,7 @@ fn codemode_call_summary(details: &Value, has_child_events: bool) -> Option<Valu
             continue;
         }
         let mut issue = json!({"index": ordinal, "name": truncate_inline(name, MAX_COMPACT_ARG_CHARS).0, "status": status});
-        if let Some(error) = call["error"].as_str() {
+        if let Some(error) = call["error"].as_str().filter(|_| include_errors) {
             issue["error"] = truncate_inline(error, 500).0.into();
         }
         if let Some(ms) = call["durationMs"].as_f64().filter(|ms| *ms >= 0.0) {
@@ -1137,37 +1140,25 @@ fn compact_message_update(
             if content_index > MAX_TOOLCALL_CONTENT_INDEX {
                 return None;
             }
+            // Pi JSON/RPC sends identity on the start event itself. Older
+            // logs only have it in the cumulative assistant snapshot.
             let part = inner
                 .get("partial")
-                .and_then(|p| p.get("content"))
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.get(content_index as usize))
-                .and_then(Value::as_object);
-            let tool_call_id = part
-                .and_then(|tool| tool.get("id"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let mut partial_content = vec![Value::Null; content_index as usize];
-            if let Some(tool) = part {
-                let mut stub = Map::new();
-                stub.insert("type".into(), Value::String("toolCall".into()));
-                if let Some(id) = tool.get("id").and_then(Value::as_str) {
-                    stub.insert("id".into(), Value::String(id.to_string()));
+                .and_then(|p| p.get("content")?.get(content_index as usize));
+            let mut start = json!({ "type": kind, "contentIndex": content_index });
+            for (key, legacy_key) in [("id", "id"), ("toolName", "name")] {
+                if let Some(value) = inner
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| part?.get(legacy_key)?.as_str())
+                {
+                    start[key] = value.into();
                 }
-                if let Some(name) = tool.get("name").and_then(Value::as_str) {
-                    stub.insert("name".into(), Value::String(name.to_string()));
-                }
-                partial_content.push(Value::Object(stub));
             }
+            let tool_call_id = start["id"].as_str().map(str::to_owned);
             Some((
-                json!({
-                    "type": "message_update",
-                    "assistantMessageEvent": {
-                        "type": "toolcall_start",
-                        "contentIndex": content_index,
-                        "partial": { "content": partial_content },
-                    }
-                }),
+                json!({ "type": "message_update", "assistantMessageEvent": start }),
                 UpdateKind::ToolCall {
                     content_index: Some(content_index),
                     tool_call_id,
@@ -2499,6 +2490,34 @@ mod tests {
             assert!(events[4]["piNFileChanges"][1].is_null());
             assert!(events[5]["piNFileChanges"].is_null());
             assert_eq!(events[6]["message"]["details"]["piNCreatedFile"], true);
+        }
+    }
+
+    #[test]
+    fn toolcall_start_preserves_identity_before_arguments_arrive() {
+        let start = json!({
+            "type": "toolcall_start", "contentIndex": 1, "id": "call-1", "toolName": "bash"
+        });
+        let legacy = json!({
+            "type": "toolcall_start", "contentIndex": 1,
+            "partial": { "content": [
+                { "type": "thinking", "thinking": "omit" },
+                { "type": "toolCall", "id": "call-1", "name": "bash", "arguments": { "command": "omit" } }
+            ] }
+        });
+        let mut mixed = legacy.clone();
+        mixed["id"] = json!("call-1");
+        mixed["partial"]["content"][1]["id"] = json!("stale");
+        for update in [&start, &legacy, &mixed] {
+            let raw = json!({ "type": "message_update", "assistantMessageEvent": update }).to_string();
+            for (mode, settled) in [
+                (TranscriptProjection::Summary, false),
+                (TranscriptProjection::CardShell, true),
+            ] {
+                let projected = compact_transcript_chunk_with_options(&raw, 0, false, mode, settled);
+                let event: Value = serde_json::from_str(&projected).unwrap();
+                assert_eq!(event["assistantMessageEvent"], start);
+            }
         }
     }
 
