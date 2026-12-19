@@ -46,7 +46,14 @@ export function fileReference(source: string, explicit = false): FileReference |
 
 // Consume a whole candidate once. In particular, never restart halfway
 // through a rejected URL or traversal and turn its last segment into a link.
-const proseCandidate = /(?:^|[\s(（【「，。：；、\p{Script=Han}])((?:~\/)?[a-z0-9_./@+\\:#-]+(?:[ \t]*[(（](?:line\s+|第\s*)\d+(?:\s*行)?[)）])?)(?=$|[\s)）】」，。：；、,;!?\p{Script=Han}]|\.(?:\s|$))/giu;
+// Allow Unicode after a separator. Stop before Han prose following an
+// extension, otherwise consume the rest even for a path without an extension.
+const prosePath = /[a-z0-9_.@+:#~-]*[\\/][\p{L}\p{N}_./@+\\:#-]*?(?:\.[a-z0-9:#-]+(?=\p{Script=Han})|(?=$|[^\p{L}\p{N}_./@+\\:#-]))/u;
+const proseCandidate = new RegExp(
+  String.raw`(?:^|[\s(（【「，。：；、\p{Script=Han}])((?:${prosePath.source}|[a-z0-9_./@+\\:#-]+)` +
+  String.raw`(?:[ \t]*[(（](?:line\s+|第\s*)\d+(?:\s*行)?[)）])?)(?=$|[\s)）】」，。：；、,;!?\p{Script=Han}]|\.(?:\s|$))`,
+  "giu",
+);
 
 export function* proseFileReferences(text: string) {
   if (!/\.|Dockerfile|Makefile|Gemfile|Rakefile|LICENSE|README|CHANGELOG/.test(text)) return;

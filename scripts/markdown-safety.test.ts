@@ -236,6 +236,18 @@ test("assistant file previews retain inert targets, including streamed table row
   ]);
 });
 
+test("prose previews preserve Unicode paths and never link a rejected path's suffix", () => {
+  const text = "参见~/Desktop/报告.md和/tmp/结果/report.md:42，另见 C:\\输出\\log.txt。";
+  const links = [...proseFileReferences(text)];
+  assert.deepEqual(links.map(link => link.reference), [
+    { path: "~/Desktop/报告.md" }, { path: "/tmp/结果/report.md", line: 42 }, { path: "C:/输出/log.txt" },
+  ]);
+  for (const { value, index } of links) assert.equal(text.slice(index, index + value.length), value);
+  for (const target of ["https://example.org/报告/file.md", "~/报告/../README.md", "/tmp/中文/.git/info.txt"]) {
+    assert.deepEqual([...proseFileReferences(target)], [], target);
+  }
+});
+
 test("Workspace paths degrade to readable text and raw-HTML paths stay inert", () => {
   const cache = new StreamingMarkdownCache();
   const output = cache.render('[下一步探索文档](docs/strategy_exploration_next_steps.md)\n\n'

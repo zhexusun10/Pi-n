@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- File previews now keep the full path when a reply mentions a file such as `~/Desktop/报告.md` in plain text.
 - Code Mode summary bars no longer show the nested call total. The count remains on the tool card.
 - Removed the colored outline from the selected **Issues only** filter on Code Mode cards.
 - Planner now receives Pi’s guidance to batch independent tool calls, chain operations, and filter large results when Code Mode is active.
