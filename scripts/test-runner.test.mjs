@@ -3,8 +3,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
-import { checkInventory, root, runSteps } from './test.mjs';
+import { watchLibtestProgress } from './cargo.mjs';
+import { checkInventory, root, runSteps, sanitizedTestEnv } from './test.mjs';
 import { suiteSteps } from './test-suites.mjs';
 
 function fixture(t) {
@@ -34,6 +36,72 @@ test('every script test has an executable suite and every suite has an npm entry
   const inventory = checkInventory();
   assert.ok(inventory.suites > 0);
   assert.ok(inventory.tests > 0);
+});
+
+test('libtest progress survives a slow build and a suite longer than ten minutes', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stdout = new PassThrough();
+  const stalls = [];
+  const minute = 60_000;
+  watchLibtestProgress(stdout, 5 * minute, info => stalls.push(info));
+  stdout.write('   Compiling pi-n\r\n');
+  t.mock.timers.tick(7 * minute);
+  stdout.write('running 3 tests\r\n');
+  for (const result of ['\x1b[32mok\x1b[0m', 'ignored, fixture unavailable', 'ok']) {
+    t.mock.timers.tick(4 * minute);
+    stdout.write('test runtime::case ... ');
+    stdout.write(result + '\r\n');
+  }
+  t.mock.timers.tick(6 * minute);
+  assert.deepEqual(stalls, []);
+  stdout.end();
+});
+
+test('libtest progress catches a stall before the first case finishes', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stdout = new PassThrough();
+  const stalls = [];
+  watchLibtestProgress(stdout, 300_000, info => stalls.push(info));
+  stdout.write('running 1 test\r\n');
+  t.mock.timers.tick(300_000);
+  assert.deepEqual(stalls, [{ completed: 0, total: 1, last: undefined }]);
+  stdout.end();
+});
+
+test('libtest progress reports a stalled run despite warnings and partial lines', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stdout = new PassThrough();
+  const stalls = [];
+  watchLibtestProgress(stdout, 300_000, info => stalls.push(info));
+  stdout.write('running 3 tests\ntest a ... ok\n');
+  t.mock.timers.tick(240_000);
+  stdout.write('test b ... FAILED\n');
+  t.mock.timers.tick(240_000);
+  stdout.write('test c has been running for over 60 seconds\ntest c ... ');
+  t.mock.timers.tick(59_999);
+  assert.deepEqual(stalls, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(stalls, [{ completed: 2, total: 3, last: 'b' }]);
+  stdout.end();
+});
+
+test('libtest progress preserves Cargo output and failure status without leaking the setting', t => {
+  const cwd = fixture(t);
+  // Stand in for `cargo test` with `node test`.
+  writeFileSync(join(cwd, 'test'), `
+    console.log('running 1 test');
+    console.log('test regression ... FAILED');
+    console.error('assertion failed');
+    process.exitCode = process.env.PI_N_TEST_LIBTEST_IDLE_MINUTES ? 2 : 101;
+  `);
+  const env = sanitizedTestEnv({ ...process.env, CARGO: process.execPath, PI_N_TEST_LIBTEST_IDLE_MINUTES: '5' });
+  assert.equal(env.PI_N_TEST_LIBTEST_IDLE_MINUTES, '5');
+  const result = spawnSync(process.execPath, [join(root, 'scripts/cargo.mjs'), 'test'], {
+    cwd, env, encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(result.status, 101, result.stderr);
+  assert.match(result.stdout, /test regression \.\.\. FAILED/);
+  assert.match(result.stderr, /assertion failed/);
 });
 
 test('suite expansion preserves step order and does not mutate shared commands', () => {

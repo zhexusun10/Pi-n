@@ -67,7 +67,8 @@ mod recovery_workspace;
 #[path = "serial_workspace_tests.rs"]
 mod serial_workspace;
 
-fn setup(git: bool, graph: Graph) -> (TempDir, PathBuf, Runtime) {
+/// Prepare the project and prompts before choosing a Run's workspace policy.
+fn runtime_fixture(git: bool, graph: &Graph) -> (TempDir, PathBuf, Runtime, Config) {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source");
     fs::create_dir(&source).unwrap();
@@ -77,15 +78,13 @@ fn setup(git: bool, graph: Graph) -> (TempDir, PathBuf, Runtime) {
         workspace::git(&source, &["init", "-q"]).unwrap();
         workspace::git(&source, &["add", "-A"]).unwrap();
         workspace::git(&source, &["commit", "-q", "-m", "base"]).unwrap();
-    } else {
-        workspace::verify(&source).unwrap();
     }
     let config: Config = serde_json::from_value(serde_json::json!({
         "repository": source, "model": "test/model", "maxParallel": 2, "maxFeedback": 1,
         "feedbackEnabled": graph.edges.iter().any(|edge| edge.feedback)
     }))
     .unwrap();
-    let mut runtime = Runtime::open(&temp.path().join("runtime")).unwrap();
+    let runtime = Runtime::open(&temp.path().join("runtime")).unwrap();
     fs::create_dir_all(runtime.root.join("prompts")).unwrap();
     fs::write(
         runtime.root.join("prompts/feedback-returned.md"),
@@ -97,6 +96,14 @@ fn setup(git: bool, graph: Graph) -> (TempDir, PathBuf, Runtime) {
         "{{node}}\n[fixture: upstream {{target}} updated]",
     )
     .unwrap();
+    (temp, source, runtime, config)
+}
+
+fn setup(git: bool, graph: Graph) -> (TempDir, PathBuf, Runtime) {
+    let (temp, source, mut runtime, config) = runtime_fixture(git, &graph);
+    if !git {
+        workspace::verify(&source).unwrap();
+    }
     // Exercise a current recorded private scope without launching native workers.
     let nodes = graph.nodes.iter().map(|node| node.id.clone()).collect();
     runtime.create(graph, config).unwrap();

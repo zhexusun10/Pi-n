@@ -167,7 +167,7 @@ jobs:
   windows-terminal:
     name: Windows PTY lifecycle
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       PI_N_ENV_TEST_PARENT: 'C:\g-env-tests'
     steps:
@@ -198,7 +198,10 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify Compile node scheduling and write-back on Windows
-        timeout-minutes: 10
+        # Git-heavy fixtures vary with the runner and the number of cases.
+        # Bound stalls between results. The job deadline also covers compilation.
+        env:
+          PI_N_TEST_LIBTEST_IDLE_MINUTES: '5'
         run: npm run test:compile-scheduling
       # Real-interpreter recovery stays serial on NTFS and only runs on pushes to main.
       - run: npm run pi:setup

@@ -47,14 +47,10 @@ fn graph(names: &[&str], edges: &[(&str, &str)]) -> Graph {
 }
 
 fn adaptive(git: bool, plan: Graph, isolate: bool, limit: usize) -> (TempDir, PathBuf, Runtime) {
-    let (temp, source, mut runtime) = setup(git, plan.clone());
-    if !git {
-        workspace::remove_shadow_repo(&source).unwrap();
-    }
-    let mut config = runtime.state.config.clone().unwrap();
+    // Let dispatch create the first snapshot only if a private node needs it.
+    let (temp, source, mut runtime, mut config) = runtime_fixture(git, &plan);
     config.isolate_parallel_nodes = isolate;
     config.max_parallel = limit;
-    config.feedback_enabled = plan.edges.iter().any(|edge| edge.feedback);
     runtime.create(plan, config).unwrap();
     runtime.set_route("graph").unwrap();
     runtime.approve().unwrap();
