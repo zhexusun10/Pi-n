@@ -329,7 +329,6 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
 
     const meta = getToolMeta();
     const purpose = scriptPurpose(script);
-    const summaryTitle = purpose ? `${meta.summary} · ${purpose}` : toolName === "codemode" || nested ? meta.summary : undefined;
 
     const handleCopy = (e: React.MouseEvent) => {
       e.stopPropagation();
@@ -400,8 +399,8 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
                 </span>
               )}
               {meta.icon}
-              <span className="tool-badge" title={nested ? toolName : toolName === "codemode" ? item.toolCallId : undefined}>{meta.badge}</span>
-              <span className="tool-summary" title={summaryTitle}>
+              <span className="tool-badge" title={nested ? toolName : undefined}>{meta.badge}</span>
+              <span className="tool-summary" title={nested ? meta.summary : undefined}>
                 {meta.summary}{purpose && <span className="codemode-purpose"> · {purpose}</span>}
               </span>
             </div>
@@ -415,7 +414,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
                 </span>
               )}
               {status === "running" && (
-                <span className="tool-status running" title={runningCalls ? t("{0} 次运行中", runningCalls) : undefined}>
+                <span className="tool-status running">
                   <Loader2 size={12} className="spin" />
                   {runningCalls > 0 && <b className="codemode-count compact-only" aria-hidden="true">{runningCalls}</b>}
                   <span>{runningCalls ? t("{0} 次运行中", runningCalls)

@@ -2,30 +2,19 @@ import { quantizeTransitionStep, scrollPixelStep } from "../../services/pixelQua
 
 export type CardsTransitionPhase = "idle" | "collapsing" | "expanding";
 
-// Give compact groups a few frames to accelerate without prolonging tall reveals.
-export const CARDS_TRANSITION_DURATION_MS = 220;
+// Use the same rhythm in both directions, including a single folded card.
+export const CARDS_TRANSITION_DURATION_MS = 240;
 export const CARDS_TRANSITION_MAX_DURATION_MS = 270;
-const CARDS_COLLAPSE_MIN_DURATION_MS = 175;
-const CARDS_COLLAPSE_RAMP_START_PX = 48;
 export const LIVE_GROWTH_MIN_DURATION_MS = 80;
 export const LIVE_GROWTH_MAX_DURATION_MS = 180;
 export const LIVE_GROWTH_MAX_EXTEND_MS = 160;
 export const VIEWPORT_BUDGET_MARGIN_PX = 28;
-// A conservative lower bound for a full header plus the list gap. Keep enough
-// cards to cover the entire clipped track even when all their bodies are folded.
-export const MIN_TRANSITION_CARD_STRIDE_PX = 24;
+// Even a compact notice has an 18px line, 16px padding and a 10px row gap.
+// Leave a few pixels of headroom for fractional borders and display scaling.
+export const MIN_TRANSITION_CARD_STRIDE_PX = 40;
 
-export function resolveCardsTransitionDuration(totalAnimatedPx: number, collapsing = false): number {
-  if (collapsing && totalAnimatedPx < 260) {
-    if (totalAnimatedPx <= CARDS_COLLAPSE_RAMP_START_PX) return CARDS_COLLAPSE_MIN_DURATION_MS;
-    const ratio = (totalAnimatedPx - CARDS_COLLAPSE_RAMP_START_PX) / (260 - CARDS_COLLAPSE_RAMP_START_PX);
-    return Math.round(
-      CARDS_COLLAPSE_MIN_DURATION_MS +
-      (CARDS_TRANSITION_DURATION_MS - CARDS_COLLAPSE_MIN_DURATION_MS) * ratio,
-    );
-  }
-  if (totalAnimatedPx <= 260) return CARDS_TRANSITION_DURATION_MS;
-  const ratio = Math.min(1, (totalAnimatedPx - 260) / 500);
+export function resolveCardsTransitionDuration(totalAnimatedPx: number): number {
+  const ratio = Math.min(1, Math.max(0, (totalAnimatedPx - 460) / 300));
   return Math.round(
     CARDS_TRANSITION_DURATION_MS +
     (CARDS_TRANSITION_MAX_DURATION_MS - CARDS_TRANSITION_DURATION_MS) * ratio,
@@ -68,6 +57,7 @@ export type ActiveTransitionRow = {
   fullBodyHeight: number;
   maxBodyHeight: number;
   bottomAlign: boolean;
+  alignToEasedBottom: boolean;
   skipHeaderCollapse: boolean;
   snapCollapsed: boolean;
   collapsing: boolean;
@@ -100,7 +90,8 @@ export const TAIL_ROOM = "--cards-transition-tail-room";
 // padding + negative margin on `bodyClip` instead of
 // `overflow-clip-margin`, which Safari/WKWebView ignores.
 export const SHADOW_CLIP_PAD_PX = 16;
-const CARD_EDGE_FADE_PX = 16;
+const CARD_EDGE_HIDDEN_PX = 10;
+const CARD_EDGE_FADE_PX = 36;
 
 export function noticeGapTarget(root: HTMLElement): HTMLElement {
   return root.parentElement?.hasAttribute("data-transcript-id") ? root.parentElement : root;
@@ -136,8 +127,8 @@ export function syncBodyClip(row: ActiveTransitionRow, headerHeight: number, bod
   }
   clip.style.visibility = "";
   const bottomClipped = !row.bottomAlign && row.fullBodyHeight > row.bodyHeight + 0.5;
-  const topFree = !row.bottomAlign && (!row.headerTrack || headerHeight <= 0.5);
   const bottomFree = !row.bottomAlign && !bottomClipped && bodyHeight >= row.bodyHeight - 0.5;
+  const topFree = !row.bottomAlign && (!row.alignToEasedBottom || bottomFree) && (!row.headerTrack || headerHeight <= 0.5);
   if (topFree && bottomFree) {
     // Fully revealed unclipped track: drop clipping entirely so cards, borders,
     // and shadows match the settled idle transcript bit-for-bit across handoff.
@@ -151,8 +142,6 @@ export function syncBodyClip(row: ActiveTransitionRow, headerHeight: number, bod
   // Expand the clip box into the surrounding whitespace only where a card edge
   // is actually present: sides whenever visible, top once the summary header
   // closes, and bottom when the last card's bottom border sits at the clip edge.
-  // Fade just the exposed edge, not the whole card. Use the same height in
-  // both directions so reversing the toggle also preserves ink and shadow.
   const padTop = topFree ? SHADOW_CLIP_PAD_PX : 0;
   const wantBottomPad = row.bottomAlign || (!bottomClipped && bodyHeight >= row.bodyHeight - 0.5);
   const padBottom = wantBottomPad
@@ -160,8 +149,11 @@ export function syncBodyClip(row: ActiveTransitionRow, headerHeight: number, bod
     : 0;
   clip.style.padding = `${padTop}px ${SHADOW_CLIP_PAD_PX}px ${padBottom}px`;
   clip.style.margin = `${-padTop}px ${-SHADOW_CLIP_PAD_PX}px ${-padBottom}px`;
+  // Dissolve the last header before its border becomes a colored stripe.
+  // Keep the remaining layout travel (and the curve on reversal) unchanged.
   if (bodyHeight < CARD_EDGE_FADE_PX) {
-    clip.style.opacity = (bodyHeight / CARD_EDGE_FADE_PX).toFixed(3);
+    const reveal = (bodyHeight - CARD_EDGE_HIDDEN_PX) / (CARD_EDGE_FADE_PX - CARD_EDGE_HIDDEN_PX);
+    clip.style.opacity = easeCardsTransition(reveal, 0).toFixed(3);
   } else if (clip.style.opacity) {
     clip.style.opacity = "";
   }
@@ -190,6 +182,13 @@ export function writeRowHeights(
     } else if (safeBody !== row.lastBodyHeight) {
       row.bodyTrack.style.height = `${safeBody}px`;
       row.lastBodyHeight = safeBody;
+    }
+    if (row.alignToEasedBottom) {
+      // Match the clipped tail of a tall group. Align to the eased height,
+      // not the live DOM height: a new streaming card must not shove the
+      // visible stack up an entire row before its growth ramp starts.
+      const offset = safeBody - row.bodyHeight;
+      row.bodyInner.style.marginTop = offset < 0 ? `${offset}px` : "";
     }
     row.bodyTrack.style.visibility = safeBody > 0 ? "" : "hidden";
     syncBodyClip(row, safeHeader, safeBody);
@@ -280,6 +279,13 @@ export function applyRowAt(
     return;
   }
   const canRelease = !row.collapsing && row.liveTargetDurationMs === 0;
+  if (row.alignToEasedBottom) {
+    // The row's total travel above is already on the device grid. Only the
+    // seam between content and summary moves here, not the card's glyphs.
+    // A 4px grid at 125% would leave just a handful of steps for one card.
+    anchorBottom = true;
+    step = 1;
+  }
 
   // Keep headerHeight + bodyHeight === targetTotal while keeping both tracks
   // monotonic, non-negative, and aligned to the card interior's device-pixel

@@ -389,6 +389,7 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
   return (
     <div
       ref={rowRef}
+      inert={isGlobalTransition}
       className={`activity-summary-row${isExpanded ? " expanded" : ""}${summary.isRunning ? " running" : ""}${summary.icon === "error" ? " has-error" : ""}${transitionPhase !== "idle" ? ` ${transitionPhase}` : ""}`}
       data-testid="activity-summary-row"
       data-transition={transitionPhase !== "idle" ? transitionPhase : undefined}

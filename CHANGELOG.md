@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Expand cards** and **Collapse cards** in the conversation footer start more gently, with a subtle fade at the card edge.
+- Hovering over a Code Mode card header no longer shows tooltips for the call ID, summary, or running count.
+- The conversation footer reveals small and large card groups from the same edge at a more consistent pace. Long groups render fewer offscreen cards, and the last card fades before it narrows to a colored strip.
 - Code Mode cards count failed child calls immediately and show the script’s failure label once execution ends. Nested calls use the same card borders and failure labels as standalone tools, including on narrow screens.
 - Compile checks private workspaces in the background. Once the source snapshot is ready, shared nodes can run while the private environment initializes. Independent private branches can check their own inputs concurrently.
 - Opening conversations and following live Planner previews reuse versioned snapshots. Busy Runs back off independently, startup recovery checks only active Planner turns, and idle Git and workspace checks share one request.
@@ -29,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Thinking cards now match the inline layout of running tool calls while keeping their coral status color. The spinner appears only in the header while waiting for the first text. The copy button stays beside it and becomes available as soon as text arrives.
+- Expanding cards keeps the selected message in view. Temporary card controls no longer take keyboard focus during the transition.
 - Running tool cards and streaming thinking cards now have an even border in both light and dark modes.
 - **Expand cards** no longer opens completed reasoning that was hidden in a summary. Live reasoning still follows the auto-expand setting, and manually opened cards stay open.
 - In Direct, **Stop** during startup preserves the opening message and attachments for **Continue**, even when several conversations are starting. A late Stop no longer marks a finished reply as paused.

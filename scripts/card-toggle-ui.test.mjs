@@ -63,6 +63,72 @@ async function fixture(height = 760, deviceScaleFactor = 1, { softwareRaster = f
   return { page, context };
 }
 
+test("temporary footer cards cannot take focus from a draft or leave focus on a removed control", async () => {
+  const { page, context } = await fixture();
+  try {
+    const input = page.locator(".pane-bottom-chat textarea");
+    const toggle = page.getByTestId("collapse-cards-trigger");
+    const clickToggle = async () => {
+      const box = await toggle.boundingBox();
+      await page.mouse.click(box.x + 8, box.y + 8);
+      await page.clock.runFor(128);
+    };
+    await input.fill("Keep editing this draft");
+    await input.evaluate(el => el.setSelectionRange(5, 12));
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+    await clickToggle();
+    const controls = page.locator(".activity-summary-row.expanding :is(button, [tabindex])");
+    assert.ok(await controls.count() > 1);
+    await controls.evaluateAll(elements => elements.forEach(el => el.focus()));
+    await page.clock.runFor(400);
+    assert.deepEqual(await input.evaluate(el => [el === document.activeElement, el.selectionStart, el.selectionEnd]), [true, 5, 12]);
+    for (const selector of [".tool-call-header", ".activity-summary-trigger"]) {
+      await page.locator(selector).first().focus();
+      await clickToggle();
+      await page.clock.runFor(400);
+      assert.ok(await toggle.evaluate(el => document.activeElement === el), `keep a keyboard target after replacing ${selector}`);
+    }
+    const header = page.locator(".tool-call-header").first();
+    await header.focus();
+    assert.ok(await header.evaluate(el => document.activeElement === el), "settled cards are keyboard accessible");
+  } finally { await context.close(); }
+});
+
+test("expanding cards above and below selected text keeps the reading row in view through virtualization", async () => {
+  const { page, context } = await fixture(600, 1.5);
+  try {
+    await page.evaluate(() => {
+      const tools = (name, length) => Array.from({ length }, (_, i) => ({
+        id: `tool_${name}_${i}`, type: "tool_call", toolName: "bash", args: { command: `echo ${name}-${i}` }, status: "success",
+      }));
+      window.changesAudit.setPlannerItems([
+        ...tools("before", 6),
+        { id: "reading", type: "text", role: "assistant", content: "Keep this sentence in view.", status: "success" },
+        ...tools("after", 60),
+      ]);
+    });
+    const text = page.locator('[data-transcript-id="reading"] p');
+    await text.waitFor();
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+    const top = await text.evaluate(el => {
+      window.getSelection().selectAllChildren(el);
+      return el.getBoundingClientRect().top;
+    });
+    const box = await page.getByTestId("collapse-cards-trigger").boundingBox();
+    await page.mouse.click(box.x + 8, box.y + 8);
+    for (const ms of [32, 96, 112, 80, 240]) {
+      await page.clock.runFor(ms);
+      const sample = await page.evaluate(() => ({
+        text: window.getSelection().toString(), top: document.querySelector('[data-transcript-id="reading"] p')?.getBoundingClientRect().top,
+      }));
+      assert.deepEqual(sample, { text: "Keep this sentence in view.", top });
+    }
+    assert.equal(await page.getByTestId("activity-summary-row").count(), 0);
+  } finally { await context.close(); }
+});
+
 test("only the summary label changes color on hover", async () => {
   const { page, context } = await fixture();
   try {
@@ -262,6 +328,41 @@ test("summary label and icon paint in place during both footer toggles at fracti
       assert.ok(settled.equals(await page.screenshot({ clip })), `summary ink shifted during ${expanding ? "expand" : "collapse"}`);
       await page.clock.runFor(400);
     }
+  } finally { await context.close(); }
+});
+
+test("a footer expansion shares one viewport of cards across large summary groups", async () => {
+  const { page, context } = await fixture(850, 1.5);
+  try {
+    await page.evaluate(() => window.changesAudit.setPlannerItems(Array.from({ length: 7 }, (_, group) => [
+      ...Array.from({ length: 36 }, (_, i) => ({
+        id: `tool_${group}_${i}`, type: "tool_call", toolName: "bash", args: { command: `echo ${group}-${i}` }, status: "success",
+      })),
+      { id: `reply_${group}`, type: "text", role: "assistant", content: `Result ${group}`, status: "success" },
+    ]).flat()));
+    await page.locator('[data-transcript-id="reply_6"]').waitFor();
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+    await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+    await page.clock.runFor(80);
+    const mounted = await page.locator(".activity-summary-body-track .tool-call-card").count();
+    assert.ok(mounted >= 14 && mounted <= 24, `expected one viewport plus a buffer, mounted ${mounted} cards`);
+    const tail = page.getByTestId("tool-call-card").last();
+    assert.match(await tail.textContent(), /echo 6-35/);
+    for (let frame = 0; frame < 20 && await page.locator(".activity-summary-body-track").count(); frame++) {
+      await page.clock.runFor(16);
+    }
+    assert.equal(await page.locator(".activity-summary-body-track").count(), 0);
+    assert.ok(await page.getByTestId("tool-call-card").count() <= 24, "handoff should not mount the entire overscan");
+    assert.match(await tail.textContent(), /echo 6-35/);
+    await page.clock.runFor(80);
+    await page.locator(".initial-query-scroll").evaluate(el => {
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -800, bubbles: true }));
+      el.scrollTop = 0;
+      el.dispatchEvent(new Event("scroll"));
+    });
+    await page.clock.runFor(150);
+    assert.match(await page.getByTestId("tool-call-card").first().textContent(), /echo 0-0/);
   } finally { await context.close(); }
 });
 
@@ -1356,7 +1457,8 @@ test("footer toggles ease into compact and tall card groups without a first-fram
   try {
     await page.clock.install();
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
-    for (const count of [2, 4, 14]) {
+    for (const count of [1, 2, 4, 14, 24]) {
+      let expandFrames;
       await page.evaluate(count => window.changesAudit.setPlannerItems(Array.from({ length: count }, (_, i) => ({
         id: `tool_${i}`, type: "tool_call", toolName: "bash", args: { command: `echo ${i}` }, result: "ok", status: "success",
       }))), count);
@@ -1368,21 +1470,29 @@ test("footer toggles ease into compact and tall card groups without a first-fram
           await page.clock.runFor(16);
           const frame = await page.evaluate(() => {
             const track = document.querySelector(".activity-summary-body-track");
-            return track && {
-              height: track.getBoundingClientRect().height,
+            if (!track) return null;
+            const { height, bottom } = track.getBoundingClientRect();
+            const last = [...track.querySelectorAll(".tool-call-card")].at(-1);
+            return {
+              height, tailOffset: last.getBoundingClientRect().bottom - bottom,
               opacity: Number(getComputedStyle(track.parentElement).opacity),
             };
           });
           if (!frame) break;
-          if (frame.height > 0 && frame.height < 16) {
-            assert.ok(frame.opacity > 0 && frame.opacity < 1, `${action}: soften the ${frame.height}px card edge`);
-          } else if (frame.height >= 16) {
+          assert.ok(Math.abs(frame.tailOffset) < 0.5, `${action} ${count} cards: tail slipped by ${frame.tailOffset}px`);
+          if (frame.height > 0 && frame.height <= 10) {
+            assert.equal(frame.opacity, 0, `${action}: no stripe in the last ${frame.height}px`);
+          } else if (frame.height > 10 && frame.height < 36) {
+            assert.ok(frame.opacity > 0 && frame.opacity < 1, `${action}: fade before the card becomes a slit`);
+          } else if (frame.height >= 36) {
             assert.equal(frame.opacity, 1, `${action}: keep the revealed cards opaque`);
           }
           frames.push(frame.height);
         }
         const motion = `${action} ${count} cards: ${frames.join(", ")}`;
-        assert.ok(frames.length >= 6 && frames.length < 22, motion);
+        assert.ok(frames.length >= 15 && frames.length < 22, motion);
+        if (action === "expand") expandFrames = frames.length;
+        else assert.ok(Math.abs(frames.length - expandFrames) <= 1, `match the expand rhythm: ${motion}`);
         const travel = Math.abs(frames.at(-1) - frames[0]);
         const steps = frames.slice(1).map((height, i) => Math.abs(height - frames[i]));
         const peak = Math.max(...steps);
@@ -1557,7 +1667,10 @@ test("Code Mode expands a single script card and retains nested tool results thr
     ]));
     await page.getByTestId("activity-summary-trigger").first().click();
     const script = page.locator(".tool-call-card.codemode");
-    await script.locator("> .tool-call-header").click();
+    const header = script.locator("> .tool-call-header");
+    await header.waitFor();
+    assert.equal(await header.locator(".tool-badge[title], .tool-summary[title], .tool-status[title]").count(), 0);
+    await header.click();
     await script.locator(".tool-call-card.terminal .tool-call-header").click();
     await page.evaluate(() => window.changesAudit.setPlannerItems(items => items.map(item => ({
       ...item, result: item.id === "inner" ? "/project" : "done", status: "success", durationMs: 300,

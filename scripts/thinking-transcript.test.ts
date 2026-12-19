@@ -923,14 +923,19 @@ test("settled empty blocks keep their card and explain the missing text while pe
   const running = renderToStaticMarkup(createElement(ThinkingCard, { content: "", isStreaming: true }));
   assert.match(running, /thinking-card streaming expanded/);
   assert.ok(running.includes(t("思考中...")), "pending reasoning shows progress in the active locale");
+  assert.match(running, /thinking-status streaming.*?\bspin\b.*?thinking-copy-btn" disabled/);
+  const streaming = renderToStaticMarkup(createElement(ThinkingCard, { content: "Partial text", isStreaming: true }));
+  assert.match(streaming, /thinking-status streaming.*?thinking-copy-btn/);
+  assert.doesNotMatch(streaming, /thinking-copy-btn"[^>]*disabled/);
   assert.match(running, /thinking-shimmer/);
-  assert.doesNotMatch(running, /thinking-no-output/);
+  assert.doesNotMatch(running, /shimmer-line|thinking-no-output/);
 
   // When auto-expand is disabled, cards stay collapsed without mounting their body.
   withFoldedCot(() => {
     const collapsed = renderToStaticMarkup(createElement(ThinkingCard, { content: "", isStreaming: true }));
     assert.match(collapsed, /thinking-card streaming collapsed/);
     assert.ok(collapsed.includes(t("思考中...")));
+    assert.match(collapsed, /thinking-copy-btn" disabled/);
     assert.doesNotMatch(collapsed, /thinking-shimmer|thinking-no-output/);
 
     const settled = renderToStaticMarkup(createElement(ThinkingCard, { content: "", isStreaming: false }));

@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
-import { ChevronDown, ChevronRight, Copy, Check, Sparkles } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, Check, Loader2, Sparkles } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { TranscriptItem } from "../types";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -287,7 +287,7 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
             aria-expanded={isExpanded}
             tabIndex={0}
             onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
+              if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
                 e.preventDefault();
                 toggleExpand();
               }
@@ -319,14 +319,16 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.15 }}
                   >
+                    <Loader2 size={12} className="spin" />
                     <span>{t("思考中...")}</span>
                   </motion.span>
                 )}
               </AnimatePresence>
-              {charCount > 0 && (
+              {(isVisuallyStreaming || charCount > 0) && (
                 <button
                   type="button"
                   className="thinking-copy-btn"
+                  disabled={!hasVisibleContent}
                   onClick={handleCopy}
                   aria-label={t("复制思维链内容")}
                 >
@@ -358,7 +360,7 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
                 </div>
               ) : isStreaming || item?.hydrating || hasVisibleContent ? (
                 <div className="thinking-shimmer">
-                  <span className="shimmer-line" />
+                  {!isStreaming && !hasVisibleContent && <span className="shimmer-line" />}
                   <span className="thinking-shimmer-text">
                     {isStreaming || hasVisibleContent ? t("模型正在生成分析与推演逻辑...") : t("正在加载历史记录…")}
                   </span>

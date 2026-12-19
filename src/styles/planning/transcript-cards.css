@@ -263,44 +263,14 @@
 }
 
 .thinking-status {
-  font-size: 12px;
-  padding: 2px 7px;
-  border-radius: var(--radius-compact);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  color: #d46555;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
-.thinking-status.streaming {
-  color: #d46555;
-  background: rgba(240, 144, 130, 0.12);
-  font-weight: 500;
-}
-
-.thinking-header-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.thinking-copy-btn {
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  padding: 4px;
-  border-radius: 4px;
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-  transition: color 0.15s ease, background 0.15s ease;
-}
-
-.thinking-copy-btn:hover {
-  color: var(--text-primary);
-  background: var(--bg-surface-hover);
+.thinking-copy-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 
 .thinking-card-body {

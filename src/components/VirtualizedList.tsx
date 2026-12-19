@@ -6,7 +6,10 @@ import { scrollPixelStep } from "../services/pixelQuantization";
 import { HistoryRow } from "../services/cardAnimations";
 import { FOLLOW_LATEST_EVENT, TRANSCRIPT_CONTENT_GROWTH_EVENT, TRANSCRIPT_READING_TARGET_EVENT, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, isNestedScrollGesture, isScrollbarPointer, observeScrollGestures, scrollKeyDirection, transcriptReadingTarget, transcriptScrollParent } from "../services/transcriptScroll";
 import { observeElementResize } from "../services/sharedResizeObserver";
-import { hasActiveCardsTransitionAnchor, isAboveActiveCardsTransitionTrigger, syncCardsTransitionAnchorScroll } from "./ActivitySummaryRow";
+import {
+  cardsTransitionReadingAnchor, getTransitionTailCardLimit, hasActiveCardsTransitionAnchor,
+  isAboveActiveCardsTransitionTrigger, syncCardsTransitionAnchorScroll,
+} from "./activity-summary/transitionCoordinator";
 import { CONVERSATION_BOTTOM_THRESHOLD, distanceFromBottom, gestureAnchorTop, type TranscriptRestoreAnchor } from "../services/conversationScroll";
 
 // Budget for compact rows even when the last measured replies were much taller.
@@ -51,7 +54,7 @@ function rowHeightKind(id: string): string {
 /** Window document-flow rows using the *shared parent's* viewport, not a private scroll area.
  * The conversation remains responsible for following output and revealing expanded cards.
  */
-export function VirtualizedList<T extends { id: string; type?: string; role?: string; defaultExpanded?: boolean }>({ items, renderRow, gap = 0, overscan = 16, transitionPhase = "idle", sourceStarts = [], rowHeights, restoreAnchor, onRestoreScroll, onDeferredReveal }: {
+export function VirtualizedList<T extends { id: string; type?: string; role?: string; defaultExpanded?: boolean; summaryItems?: { id: string }[] }>({ items, renderRow, gap = 0, overscan = 16, transitionPhase = "idle", sourceStarts = [], rowHeights, restoreAnchor, onRestoreScroll, onDeferredReveal }: {
   items: T[]; renderRow: (item: T, index: number, allowTransition?: boolean) => React.ReactNode; gap?: number;
   overscan?: number;
   transitionPhase?: "idle" | "collapsing" | "expanding";
@@ -403,6 +406,7 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
       }
     }
   }
+  if (externalTransitionAnchor) anchor = cardsTransitionReadingAnchor(ref.current) ?? anchor;
   const anchorIndex = anchor ? ids.indexOf(anchor.id) : -1;
   if (anchorIndex < 0) anchor = null;
   if (anchor && !structureChanged && transitionPhase === "idle" && !rowElements.current.get(anchor.id)?.isConnected) {
@@ -847,6 +851,22 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
     range.start = Math.max(range.start, prevStart - batch);
     range.paddingTop = offsets[range.start];
   }
+  const tailLimit = externalTransitionAnchor ? getTransitionTailCardLimit() : null;
+  // On the first detailed paint, don't replace a clipped group with nearly
+  // three screens of new DOM. Count only known card headers; mixed text can
+  // be shorter than its estimate. Normal scrollback refills the overscan.
+  if (tailLimit !== null && transitionPhase === "idle" && virtual &&
+      top + height >= totalHeight && !readingHistory && !restoreRef.current) {
+    let remaining = tailLimit;
+    for (let i = range.end - 1; i > range.start; i--) {
+      if (items[i].type !== "tool_call" && items[i].type !== "thinking") continue;
+      if (--remaining === 0) {
+        range.start = i;
+        range.paddingTop = offsets[i];
+        break;
+      }
+    }
+  }
   if (transitionPhase !== "idle" && transitionInitialIdsRef.current === null) {
     const selected = new Set<string>();
     const margin = 120;
@@ -854,14 +874,19 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
       const parentBounds = parent.getBoundingClientRect();
       const viewTop = parentBounds.top - margin;
       const viewBottom = parentBounds.bottom + margin;
+      // Budget from the footer upward *before* mounting children. Once the
+      // lower groups fill the viewport, earlier strips can stay summaries
+      // until handoff. Without a bottom pin either end can be visible.
+      let remaining = tailLimit ?? Infinity;
       if (transitionPhase === "expanding") {
-        for (let index = range.start; index < range.end; index++) {
+        for (let index = range.end - 1; index >= range.start && remaining > 0; index--) {
           const id = ids[index];
           const el = rowElements.current.get(id);
           if (!el || !el.isConnected) continue;
           const rect = el.getBoundingClientRect();
           if (rect.bottom >= viewTop && rect.top <= viewBottom) {
             selected.add(id);
+            remaining -= items[index].summaryItems?.length ?? 0;
           }
         }
       } else {
@@ -874,12 +899,11 @@ export function VirtualizedList<T extends { id: string; type?: string; role?: st
           }
         }
         if (visibleBeforeIds.size > 0) {
-          for (let index = range.start; index < range.end; index++) {
-            const item = items[index] as T & { summaryItems?: Array<{ id: string }> };
-            if (visibleBeforeIds.has(item.id)) {
+          for (let index = range.end - 1; index >= range.start && remaining > 0; index--) {
+            const item = items[index];
+            if (visibleBeforeIds.has(item.id) || item.summaryItems?.some(child => visibleBeforeIds.has(child.id))) {
               selected.add(item.id);
-            } else if (item.summaryItems?.some(child => visibleBeforeIds.has(child.id))) {
-              selected.add(item.id);
+              remaining -= item.summaryItems?.length ?? 0;
             }
           }
         }

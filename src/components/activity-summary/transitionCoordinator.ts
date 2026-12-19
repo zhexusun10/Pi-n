@@ -78,15 +78,34 @@ function projectScrollRange(overflow: number) {
 // on the tracks' own clock without changing either settled layout.
 function prepareTransitionTailRoom() {
   const anchor = activeTransitionAnchor;
-  if (!anchor?.pinToBottom) return;
-  const { scroller } = anchor;
+  if (!anchor) return;
+  const { scroller, trigger } = anchor;
   const viewport = scroller.clientHeight;
   const measured = scroller.scrollHeight - viewport;
+  if (!anchor.pinToBottom && (measured || !trigger?.dataset.transcriptId)) return;
   let overflow = measured - anchor.carriedRoom;
   if (!measured) {
     // Measure the unclamped content extent without resizing the scroller itself.
     scroller.style.setProperty(TAIL_ROOM, `${viewport}px`);
     overflow = scroller.scrollHeight - 2 * viewport;
+  }
+  if (!anchor.pinToBottom && trigger) {
+    // For a short conversation, reserve the missing scroll range until the
+    // cards below the reading row fill it. Otherwise content above pushes
+    // the row down and it snaps back when the scroller first overflows.
+    let below = overflow;
+    for (const row of activeTransitionRows) {
+      if (trigger.compareDocumentPosition(row.bodyTrack) & Node.DOCUMENT_POSITION_FOLLOWING) {
+        below += getRowTotalDelta(row);
+      }
+    }
+    if (below >= 0) {
+      anchor.tailRoom = Math.max(0, -overflow);
+      scroller.style.setProperty(TAIL_ROOM, `${anchor.tailRoom}px`);
+    } else {
+      scroller.style.removeProperty(TAIL_ROOM);
+    }
+    return;
   }
   const { from, to } = projectScrollRange(overflow);
   if (anchor.carriedRoom || Math.max(from, to) > 0) {
@@ -351,6 +370,7 @@ function flushPendingTransitionRows(syncAnchor = true) {
       fullBodyHeight: item.fullBodyHeight,
       maxBodyHeight: item.maxBodyHeight,
       bottomAlign: item.bottomAlign,
+      alignToEasedBottom: !item.bottomAlign && !!anchor?.pinToBottom && !!item.entry.headerTrack && !item.entry.keepBodyOpen,
       skipHeaderCollapse: item.skipHeaderCollapse,
       snapCollapsed: item.snapCollapsed,
       collapsing: item.entry.collapsing,
@@ -369,10 +389,10 @@ function flushPendingTransitionRows(syncAnchor = true) {
     };
     if (!item.entry.headerTrack?.style.height) active.startHeaderHeight = active.collapsing ? 0 : active.headerHeight;
     if (!item.entry.bodyTrack.style.height) active.startBodyHeight = active.collapsing ? active.bodyHeight : 0;
-    if (active.bottomAlign && !active.keepBodyOpen) {
+    if ((active.bottomAlign || active.alignToEasedBottom) && !active.keepBodyOpen) {
       active.bodyTrack.style.display = "flex";
       active.bodyTrack.style.flexDirection = "column";
-      active.bodyTrack.style.justifyContent = "flex-end";
+      active.bodyTrack.style.justifyContent = active.bottomAlign ? "flex-end" : "";
     } else {
       active.bodyTrack.style.display = "";
       active.bodyTrack.style.flexDirection = "";
@@ -399,14 +419,12 @@ function flushPendingTransitionRows(syncAnchor = true) {
 
   if (transitionStartedAt === 0) {
     let totalAnimatedPx = 0;
-    let allCollapsing = true;
     for (const row of activeTransitionRows) {
-      if (!row.collapsing) allCollapsing = false;
       if (!row.keepBodyOpen && !row.skipHeaderCollapse && !row.snapCollapsed) {
         totalAnimatedPx += row.collapsing ? row.startBodyHeight : row.bodyHeight;
       }
     }
-    transitionDurationMs = resolveCardsTransitionDuration(totalAnimatedPx, allCollapsing);
+    transitionDurationMs = resolveCardsTransitionDuration(totalAnimatedPx);
     transitionSoftness = totalAnimatedPx <= 220 ? 0 : Math.min(1, (totalAnimatedPx - 220) / 380);
   }
 
@@ -463,6 +481,15 @@ export function prepareLiveCardsExpand(maxWaitMs = LIVE_EXPAND_PREFETCH_WAIT_MS)
 
 export function hasActiveCardsTransitionAnchor() {
   return activeTransitionAnchor !== null;
+}
+
+// The selected message can sit in the middle of the list. Project the
+// virtual window around it instead of around the list's bottom at handoff.
+export function cardsTransitionReadingAnchor(list: HTMLElement | null) {
+  const anchor = activeTransitionAnchor;
+  const row = anchor?.trigger;
+  if (!anchor || !row?.dataset.transcriptId || row.parentElement !== list) return null;
+  return { id: row.dataset.transcriptId, visualTop: anchor.targetTop };
 }
 
 export function isAboveActiveCardsTransitionTrigger(element: HTMLElement): boolean {
@@ -526,11 +553,13 @@ export function finishCardsTransitionAnchor() {
 
 export function beginCardsTransitionAnchor(
   scroller: HTMLElement | null,
-  trigger: HTMLElement | null,
+  footer: HTMLElement | null,
   pinToBottom: boolean,
   onComplete?: () => void,
   onUserInterrupt?: () => void,
+  readingRow?: HTMLElement | null,
 ) {
+  const trigger = readingRow ?? footer;
   const previous = activeTransitionAnchor;
   const targetTop = trigger?.getBoundingClientRect().top ?? 0;
   const carriedRoom = pinToBottom && scroller && previous?.scroller === scroller && previous.tailRoom
@@ -556,7 +585,7 @@ export function beginCardsTransitionAnchor(
     const cancel = (event: Event) => {
       // Clicking the same footer reverses the transition; keep its displayed
       // scroll range intact between pointerdown and the next click handler.
-      if (event.type === "pointerdown" && event.target instanceof Node && trigger?.contains(event.target)) return;
+      if (event.type === "pointerdown" && event.target instanceof Node && footer?.contains(event.target)) return;
       detachCardsTransitionAnchor();
       onUserInterrupt?.();
     };
@@ -647,9 +676,10 @@ function tickCardsTransition(now: number) {
   }
   const elapsed = Math.max(0, now - transitionStartedAt);
   const progress = Math.min(1, elapsed / transitionDurationMs);
-  // Small reveals need a little initial speed to clear the pixel grid.
-  // Viewport-sized groups can start from rest without delaying feedback.
-  const eased = easeCardsTransition(progress, 0.46 * (1 - transitionSoftness));
+  // Start close to rest, with just enough speed to clear the coarser pixel
+  // grids at fractional display scales. Tall groups need no extra push.
+  const step = scrollPixelStep();
+  const eased = easeCardsTransition(progress, step / 8 * (1 - transitionSoftness));
   lastAppliedEased = eased;
 
   // Pass 1 (READ ONLY): refresh live target heights so a streaming thinking
@@ -660,7 +690,6 @@ function tickCardsTransition(now: number) {
   // Keep collapsing body heights fixed so shrinking cards never bounce larger.
   let anyLiveTargetPending = false;
   const maxLiveEndAt = transitionStartedAt + transitionDurationMs + LIVE_GROWTH_MAX_EXTEND_MS;
-  const step = scrollPixelStep();
   for (const row of activeTransitionRows) {
     if (row.skipHeaderCollapse || row.snapCollapsed) continue;
     if (!row.collapsing && !row.keepBodyOpen) {
@@ -855,6 +884,7 @@ export function registerCardsTransitionRow(entry: PendingTransitionRow): () => v
   return () => {
     pendingTransitionRows.delete(entry);
     if (entry.active) {
+      if (entry.active.alignToEasedBottom) entry.bodyInner.style.marginTop = "";
       activeTransitionRows.delete(entry.active);
       entry.active = null;
     }

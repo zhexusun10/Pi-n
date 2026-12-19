@@ -853,6 +853,10 @@ fn unstarted_node_models_follow_settings_in_drafts_and_before_dispatch() {
                 runtime.approve().unwrap();
                 runtime.pause(true).unwrap();
             }
+            // Direct can continue a paused opening before its first dispatch.
+            // Saving model settings must neither create nor remove that option.
+            let paused_direct = approved && route == "serial";
+            assert_eq!(runtime.state.can_resume(), paused_direct);
             let original = runtime.state.config.clone().unwrap();
             let before = serde_json::to_value(&runtime.state).unwrap();
             let mut config = replacement(&original);
@@ -869,10 +873,10 @@ fn unstarted_node_models_follow_settings_in_drafts_and_before_dispatch() {
                 runtime.state.executions.is_empty(),
                 "saving never dispatches work"
             );
-            assert!(
-                !runtime.state.can_resume(),
-                "unstarted overrides are not failure recovery"
-            );
+            assert_eq!(runtime.state.can_resume(), paused_direct);
+            assert_eq!(runtime.state.can_resume_node("task"), paused_direct);
+            assert!(runtime.state.failed_retry_nodes().is_empty());
+            assert!(runtime.state.preparation_failed_nodes().is_empty());
             let version = runtime.snapshot_version();
             runtime.update_node_models(&config).unwrap();
             assert_eq!(runtime.snapshot_version(), version);

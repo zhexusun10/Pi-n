@@ -6,6 +6,7 @@ import {
   beginCardsTransitionAnchor, cancelCardsTransitionAnchor, finishCardsTransitionAnchor,
   prepareLiveCardsExpand, CARDS_TRANSITION_MAX_DURATION_MS, type CardsTransitionPhase,
 } from "../../ActivitySummaryRow";
+import { getConversationViewport } from "../../AnimatedDisclosure";
 import { setCollapseCards } from "../../../services/displayPreferences";
 import {
   COMPOSER_HEIGHT_SYNC_EVENT, HISTORY_PREPEND_EVENT, TRANSCRIPT_CONTENT_GROWTH_EVENT,
@@ -19,6 +20,17 @@ import { waitForTranscriptImages } from "./pendingTranscriptImages";
 import { useConversationPaneReflow } from "./useConversationPaneReflow";
 import { useRecordExpansion } from "./useRecordExpansion";
 import { observeWorkbenchScrollbar } from "../../ui/edgeScrollbar";
+
+// Only a persistent message can anchor the swap between summaries and cards.
+// Ignore selections outside the viewport (including behind the composer).
+function visibleReadingRow(scroller: HTMLElement) {
+  const target = transcriptReadingTarget(scroller);
+  const row = target?.closest(".chat-message-row")?.closest<HTMLElement>("[data-transcript-id]");
+  if (!row || !target) return null;
+  const rect = target.getBoundingClientRect();
+  const view = getConversationViewport(scroller);
+  return rect.bottom > view.top && rect.top < view.bottom ? row : null;
+}
 
 interface ConversationViewportOptions {
   state: Snapshot;
@@ -1062,9 +1074,17 @@ export function useConversationViewport({
       const el = chatScrollRef.current;
       const triggerEl = (clickedTrigger && clickedTrigger.isConnected ? clickedTrigger : null)
         ?? el?.querySelector<HTMLElement>('[data-testid="collapse-cards-trigger"]') ?? null;
+      // Check at commit, after any live prefetch. Never refocus the composer
+      // or override a focus change made while waiting for the cards.
+      const focused = el?.ownerDocument.activeElement;
+      if (focused && el?.contains(focused) &&
+          focused.closest(".activity-summary-row, .tool-call-card, .thinking-card, .compacted-card, .transcript-notice-card")) {
+        triggerEl?.focus({ preventScroll: true });
+      }
+      const readingRow = el && visibleReadingRow(el);
       const distanceFromBottom = el ? remainingScroll(el) : 0;
-      const pinToBottom = distanceFromBottom <= 4
-        || (shouldFollowOutput() && !userScrolledAwayRef.current && !historyReadingRef.current);
+      const pinToBottom = !readingRow && (distanceFromBottom <= 4
+        || (shouldFollowOutput() && !userScrolledAwayRef.current && !historyReadingRef.current));
       if (el) {
         if (pinToBottom) {
           setUserScrolledUp(false);
@@ -1097,11 +1117,13 @@ export function useConversationViewport({
         };
         beginCardsTransitionAnchor(el, triggerEl, pinToBottom, finish, () => {
           releaseCardsScrollSuppression(true);
-        });
+        }, readingRow);
         setCardsTransition(nextCollapsed ? "collapsing" : "expanding");
         cardsTransitionTimerRef.current = setTimeout(finish, CARDS_TRANSITION_MAX_DURATION_MS + 400);
       } else {
-        cancelCardsTransitionAnchor();
+        // An instant swap still needs the same virtualized reading row.
+        if (readingRow) beginCardsTransitionAnchor(el, triggerEl, false, finishCardsTransitionAnchor, undefined, readingRow);
+        else cancelCardsTransitionAnchor();
         releaseCardsScrollSuppression(true);
         setCardsTransition("idle");
       }

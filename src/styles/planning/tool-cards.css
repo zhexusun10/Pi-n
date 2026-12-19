@@ -253,6 +253,7 @@ button.transcript-error-toggle {
   font-family: var(--font-mono, monospace);
 }
 
+.thinking-header-right,
 .tool-header-right {
   display: flex;
   align-items: center;
@@ -260,6 +261,7 @@ button.transcript-error-toggle {
   flex-shrink: 0;
 }
 
+.thinking-status,
 .tool-status {
   display: inline-flex;
   align-items: center;
@@ -361,6 +363,7 @@ button.transcript-error-toggle {
   color: var(--text-primary);
 }
 
+.thinking-copy-btn,
 .tool-copy-btn {
   border: none;
   background: transparent;
@@ -373,6 +376,7 @@ button.transcript-error-toggle {
   transition: color 0.15s ease, background 0.15s ease;
 }
 
+.thinking-copy-btn:enabled:hover,
 .tool-copy-btn:hover {
   color: var(--text-primary);
   background: var(--bg-surface-hover);
