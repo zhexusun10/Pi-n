@@ -73,6 +73,10 @@ export function isDarkMode(): boolean {
   return themePreference === "system" ? !!systemTheme?.matches : themePreference === "dark";
 }
 
+export function themeCanvasColor(dark: boolean): string {
+  return dark ? "#1c1c1e" : "#FFFFFF";
+}
+
 function applyTheme() {
   if (typeof document === "undefined") return;
   // A second toggle may have arrived while the browser captured the old view.
@@ -90,7 +94,7 @@ function applyTheme() {
     }
   }
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta) meta.content = dark ? "#1c1c1e" : "#FFFFFF";
+  if (meta) meta.content = themeCanvasColor(dark);
   for (const listener of themeListeners) listener();
 }
 

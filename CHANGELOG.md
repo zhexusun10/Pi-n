@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed a white flash when resizing the desktop window in dark mode on macOS and Windows.
+
 ## [2.8.2] - 2026-12-18
 
 ### Added

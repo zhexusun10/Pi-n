@@ -199,6 +199,7 @@ async function setupContext({
         maximized: false,
         calls: [],
         themes: [],
+        backgrounds: {},
         shownShells: [],
         showAttempts: 0,
         showFailuresRemaining: initialWindowShowFailures,
@@ -228,6 +229,11 @@ async function setupContext({
             if (keepAwake.failWrite) return Promise.reject("Power request failed");
             keepAwake.enabled = args.enabled;
             return Promise.resolve();
+          }
+          if (cmd === "plugin:window|set_background_color" || cmd === "plugin:webview|set_webview_background_color") {
+            const layer = cmd.startsWith("plugin:window|") ? "window" : "webview";
+            windowState.backgrounds[layer] = args.value.toLowerCase();
+            return Promise.resolve(null);
           }
           if (cmd === "plugin:window|set_theme") {
             windowState.themes.push(args.value);
@@ -1238,6 +1244,8 @@ test("Windows Mica titlebar exposes the native backdrop and keeps the canvas opa
     await page.reload();
     await page.waitForFunction(() => window.__TEST_WINDOW__.state.shownShells.length === 1);
     assert.deepEqual(await themes(), ["dark"], "apply the saved tint before revealing the window");
+    assert.deepEqual(await page.evaluate(() => window.__TEST_WINDOW__.state.backgrounds),
+      { window: "#1c1c1e" }, "keep the Mica webview transparent over a dark resize background");
     await page.evaluate(() => { window.__TEST_WINDOW__.state.failTheme = true; });
     await page.locator(".sidebar-theme-btn").click();
     await page.waitForFunction(() => window.__TEST_WINDOW__.state.themes.at(-1) === "light");
@@ -1252,6 +1260,30 @@ test("Windows Mica titlebar exposes the native backdrop and keeps the canvas opa
 });
 
 for (const [platform, uaPlatform] of [["MacIntel", "macOS"], ["Win32", "Windows"]]) {
+  test(`${uaPlatform} native resize backgrounds follow the system and manual theme`, async () => {
+    const { context, page, pageErrors } = await setupContext({
+      tauriMode: true,
+      platformOverride: { platform, uaPlatform, userAgent: `Mozilla/5.0 (${platform})` },
+    });
+    try {
+      const waitForBackgrounds = color => page.waitForFunction(expected => {
+        const { backgrounds } = window.__TEST_WINDOW__.state;
+        return backgrounds.window === expected && backgrounds.webview === expected;
+      }, color);
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.goto(origin);
+      await page.locator(".sidebar-theme-btn").waitFor();
+      await waitForBackgrounds("#ffffff");
+      await page.emulateMedia({ colorScheme: "dark" });
+      await waitForBackgrounds("#1c1c1e");
+      await page.locator(".sidebar-theme-btn").click();
+      await waitForBackgrounds("#ffffff");
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
   test(`SettingsModal keep screen on is opt-in, immediate and reversible on ${uaPlatform}`, async () => {
     const { context, page, pageErrors } = await setupContext({
       tauriMode: true,

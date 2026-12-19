@@ -244,6 +244,8 @@ test('Tauri v2 capability grants least-privilege backend_url, autostart, updater
   assert.deepEqual(macosWindowCap.platforms, ['macOS']);
   assert.deepEqual(macosWindowCap.windows, ['main']);
   assert.deepEqual(macosWindowCap.permissions, [
+    'core:window:allow-set-background-color',
+    'core:webview:allow-set-webview-background-color',
     'core:window:allow-start-dragging',
     'core:window:allow-internal-toggle-maximize',
     'core:window:allow-is-fullscreen',
@@ -258,6 +260,8 @@ test('Tauri v2 capability grants least-privilege backend_url, autostart, updater
   assert.deepEqual(windowsWindowCap.permissions, [
     'core:window:allow-show',
     'core:window:allow-set-theme',
+    'core:window:allow-set-background-color',
+    'core:webview:allow-set-webview-background-color',
     'core:window:allow-start-dragging',
     'core:window:allow-internal-toggle-maximize',
     'core:window:allow-minimize',

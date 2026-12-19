@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { isMacosTauriDesktop, isWindowsTauriDesktop } from "../../services/apiBase";
-import { useThemePreference } from "../../services/displayPreferences";
+import { themeCanvasColor, useDarkMode, useThemePreference } from "../../services/displayPreferences";
 
 export type DesktopTitlebarPlatform = "macos" | "windows" | null;
 
@@ -29,7 +29,9 @@ export function useDesktopTitlebar(): DesktopTitlebarState {
   const [isMaximized, setIsMaximized] = useState(false);
   const syncSeqRef = useRef(0);
   const theme = useThemePreference();
+  const dark = useDarkMode();
   const nativeThemeReady = useRef<Promise<void> | null>(null);
+  const nativeBackgroundReady = useRef<Promise<void> | null>(null);
 
   const visible = platform !== null && !isFullscreen;
 
@@ -44,6 +46,28 @@ export function useDesktopTitlebar(): DesktopTitlebarState {
       root.style.setProperty("--desktop-titlebar-inset", "0px");
     };
   }, [platform, visible]);
+
+  // Live resize can expose both native layers before the page paints the new area.
+  useLayoutEffect(() => {
+    if (!platform) return;
+    let active = true;
+    nativeBackgroundReady.current = (async () => {
+      try {
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        if (!active) return;
+        const webview = getCurrentWebview();
+        const canvas = themeCanvasColor(dark);
+        await webview.window.setBackgroundColor(canvas);
+        // Mica needs a transparent WebView2 surface behind the titlebar.
+        if (active && !document.documentElement.hasAttribute("data-windows-titlebar-mica")) {
+          await webview.setBackgroundColor(canvas);
+        }
+      } catch {
+        // An older host may not support changing the native background.
+      }
+    })();
+    return () => { active = false; };
+  }, [platform, dark]);
 
   useLayoutEffect(() => {
     if (platform !== "windows") return;
@@ -78,7 +102,7 @@ export function useDesktopTitlebar(): DesktopTitlebarState {
     const reveal = async (attempt = 0) => {
       try {
         const { getCurrentWindow } = await import("@tauri-apps/api/window");
-        await nativeThemeReady.current;
+        await Promise.all([nativeThemeReady.current, nativeBackgroundReady.current]);
         if (active) await getCurrentWindow().show();
       } catch (error) {
         if (!active) return;
